@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.api.tasks.bundling.Jar
 group = "app.aidan"
 
 patches {
@@ -395,6 +396,17 @@ sourceSets["main"].resources.srcDir(emojiFontDir)
 sourceSets["main"].resources.srcDir(nhlAdblockNativeDir)
 sourceSets["main"].resources.srcDir(adobeScanPdfNativeDir)
 
+// The generator must not put compiled patch implementations on its parent classpath.
+val patchListGeneratorJar = tasks.register<Jar>("patchListGeneratorJar") {
+    archiveClassifier.set("patch-list-generator")
+    // Outside build/libs: the plugin's Jar configuration names every jar
+    // *.mpp, and release/CI globs must only match the real patch bundle.
+    destinationDirectory.set(layout.buildDirectory.dir("generator"))
+    from(sourceSets["main"].output) {
+        include("util/**")
+    }
+}
+
 tasks {
     clean {
         doLast {
@@ -425,8 +437,20 @@ tasks {
 
         dependsOn("buildAndroid")
 
-        classpath = sourceSets["main"].runtimeClasspath + patchListGeneratorClasspath
+        classpath = files(patchListGeneratorJar) +
+            (sourceSets["main"].runtimeClasspath - sourceSets["main"].output) +
+            patchListGeneratorClasspath
         mainClass.set("util.PatchListGeneratorKt")
+        doFirst {
+            // buildAndroid mutates the jar task's output in place.
+            val outputs = named("jar", Jar::class.java).get().outputs.files.files
+            val bundle = outputs.singleOrNull()
+                ?: throw GradleException("Expected exactly one jar task output, found: $outputs")
+            if (!bundle.isFile || bundle.extension != "mpp") {
+                throw GradleException("Expected the built .mpp bundle at $bundle")
+            }
+            setArgs(listOf(bundle.absolutePath))
+        }
     }
 
     // Used by gradle-semantic-release-plugin.
