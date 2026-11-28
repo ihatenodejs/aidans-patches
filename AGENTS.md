@@ -216,18 +216,19 @@ All patch definitions and Java extension changes must use the canonical app scop
 
 Repository tooling, infrastructure, and shared modules must use only these fixed canonical scopes (no subdirectories or path prefixes):
 
-| Scope           | Allowed boundary                                                    | Forbidden variants                    |
-| --------------- | ------------------------------------------------------------------- | ------------------------------------- |
-| `apk-lab`       | APK Lab Rust CLI, toolchain, analysis, deployment, decompilation    | `tools/apk-lab`, `skills/apk-lab`     |
-| `site`          | Astro static website, UI components, site data loaders, site tests  | `web`, `frontend`                     |
-| `worker`        | Cloudflare Worker control plane, scraping, KV compatibility state   | `cf`, `backend`                       |
-| `audit`         | Unified audit orchestrator (`scripts/audit.ts`), lint/format setups | `scripts`                             |
-| `ci`            | GitHub Actions workflows, matrix checks, compatibility pipelines    | `workflows`, `ci/workflows`, `deploy` |
-| `release`       | Semantic release configuration, packaging plugins, release scripts  | `build(release)`                      |
-| `docs`          | General repository documentation, root README, architecture specs   | `docs(docs)`, `specs`                 |
-| `icons`         | Application icon synchronization pipeline and icons data            | `chore(app-icons)`                    |
-| `deps`          | Dependency upgrades across Bun, Gradle, or Rust                     | `dependencies`                        |
-| `play-metadata` | Google Play metadata resolution CLI and gpapi client                | `tools/play-metadata`                 |
+| Scope           | Allowed boundary                                                       | Forbidden variants                    |
+| --------------- | ---------------------------------------------------------------------- | ------------------------------------- |
+| `apk-lab`       | APK Lab Rust CLI, toolchain, analysis, deployment, decompilation       | `tools/apk-lab`, `skills/apk-lab`     |
+| `site`          | Astro static website, UI components, site data loaders, site tests     | `web`, `frontend`                     |
+| `worker`        | Cloudflare Worker control plane, scraping, KV compatibility state      | `cf`, `backend`                       |
+| `audit`         | Unified audit orchestrator (`scripts/audit.ts`), lint/format setups    | `scripts`                             |
+| `ci`            | GitHub Actions workflows, matrix checks, compatibility pipelines       | `workflows`, `ci/workflows`, `deploy` |
+| `release`       | Semantic release configuration, packaging plugins, release scripts     | `build(release)`                      |
+| `docs`          | General repository documentation, root README, architecture specs      | `docs(docs)`, `specs`                 |
+| `icons`         | Application icon synchronization pipeline and icons data               | `chore(app-icons)`                    |
+| `deps`          | Dependency upgrades across Bun, Gradle, or Rust                        | `dependencies`                        |
+| `play-metadata` | Google Play metadata resolution CLI and gpapi client                   | `tools/play-metadata`                 |
+| `insights`      | Insights research dataset, schema, discovery/planning scripts, reports | `research`, `backfill`                |
 
 #### Summary Description Rules
 

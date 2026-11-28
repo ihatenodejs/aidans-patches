@@ -26,7 +26,8 @@
             { "scope": "release", "release": false },
             { "scope": "icons", "release": false },
             { "scope": "deps", "release": false },
-            { "scope": "play-metadata", "release": false }
+            { "scope": "play-metadata", "release": false },
+            { "scope": "insights", "release": false }
         ]
         }
     ],
@@ -45,6 +46,7 @@
                 { "type": "fix", "scope": "icons", "hidden": true },
                 { "type": "fix", "scope": "deps", "hidden": true },
                 { "type": "fix", "scope": "play-metadata", "hidden": true },
+                { "type": "fix", "scope": "insights", "hidden": true },
                 { "type": "feat", "scope": "site", "hidden": true },
                 { "type": "feat", "scope": "worker", "hidden": true },
                 { "type": "feat", "scope": "apk-lab", "hidden": true },
@@ -55,6 +57,7 @@
                 { "type": "feat", "scope": "icons", "hidden": true },
                 { "type": "feat", "scope": "deps", "hidden": true },
                 { "type": "feat", "scope": "play-metadata", "hidden": true },
+                { "type": "feat", "scope": "insights", "hidden": true },
                 { "type": "bump", "scope": "site", "hidden": true },
                 { "type": "bump", "scope": "worker", "hidden": true },
                 { "type": "bump", "scope": "apk-lab", "hidden": true },
@@ -65,6 +68,7 @@
                 { "type": "bump", "scope": "icons", "hidden": true },
                 { "type": "bump", "scope": "deps", "hidden": true },
                 { "type": "bump", "scope": "play-metadata", "hidden": true },
+                { "type": "bump", "scope": "insights", "hidden": true },
                 { "type": "perf", "scope": "site", "hidden": true },
                 { "type": "perf", "scope": "worker", "hidden": true },
                 { "type": "perf", "scope": "apk-lab", "hidden": true },
@@ -75,6 +79,7 @@
                 { "type": "perf", "scope": "icons", "hidden": true },
                 { "type": "perf", "scope": "deps", "hidden": true },
                 { "type": "perf", "scope": "play-metadata", "hidden": true },
+                { "type": "perf", "scope": "insights", "hidden": true },
                 { "type": "fix", "section": "🐛 Bug Fixes", "hidden": false },
                 { "type": "feat", "section": "✨ New Features", "hidden": false },
                 { "type": "bump", "section": "🚀 Updated App Support", "hidden": false },
