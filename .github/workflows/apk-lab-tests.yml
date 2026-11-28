@@ -31,6 +31,7 @@ jobs:
       icons: ${{ steps.filter.outputs.icons }}
       metadata: ${{ steps.filter.outputs.metadata }}
       android: ${{ steps.filter.outputs.android }}
+      insights_inventory: ${{ steps.filter.outputs.insights_inventory }}
       rust_apk_lab: ${{ steps.filter.outputs.rust_apk_lab }}
       rust_asset_prep: ${{ steps.filter.outputs.rust_asset_prep }}
       rust_play_metadata: ${{ steps.filter.outputs.rust_play_metadata }}
@@ -44,10 +45,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      # A path belongs in exactly one narrow group. Groups only widen when a
-      # check genuinely consumes the file (see worker/site/icon imports of
-      # patches-list.json). Anything unmatched fails the gate instead of
-      # silently passing.
+      # Groups overlap when a check genuinely consumes the same file.
+      # Anything unmatched fails the gate instead of silently passing.
       - name: Filter Changed Paths
         uses: dorny/paths-filter@v4.0.3
         id: filter
@@ -55,6 +54,8 @@ jobs:
           filters: |
             docs:
               - 'docs/**'
+              - 'insights/**/*.md'
+              - 'scripts/docs/**'
               - '*.md'
               - '.markdownlint-cli2.jsonc'
             worker:
@@ -63,6 +64,7 @@ jobs:
               - 'site/**'
             scripts:
               - 'scripts/**'
+              - 'insights/**'
               - 'package.json'
               - 'bun.lock'
               - 'dependency-policy.json'
@@ -79,6 +81,10 @@ jobs:
               - 'site/public/icons/**'
               - 'tools/asset-prep/**'
             metadata:
+              - 'patches-list.json'
+            insights_inventory:
+              - 'insights/**'
+              - 'scripts/insights/**'
               - 'patches-list.json'
             android:
               - 'patches/**'
@@ -112,6 +118,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          set -euo pipefail
           # A manual dispatch is the full-suite escape hatch. PRs, including
           # dev -> main integration PRs, run the checks implied by their
           # changed paths; the release gate independently re-verifies the
@@ -242,7 +249,10 @@ jobs:
   test-android:
     name: Android Verification
     needs: detect-changes
-    if: needs.detect-changes.outputs.is_full_run == 'true' || needs.detect-changes.outputs.android == 'true'
+    if: >-
+      needs.detect-changes.outputs.is_full_run == 'true' ||
+      needs.detect-changes.outputs.android == 'true' ||
+      needs.detect-changes.outputs.insights_inventory == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -273,7 +283,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .tools/ktlint
-          key: ktlint-1.5.0
+          key: ktlint-1.8.0
 
       - name: Install root dependencies
         run: bun install --frozen-lockfile
@@ -306,6 +316,31 @@ jobs:
 
       - name: Audit android domain
         run: bun scripts/audit.ts all --domain android
+
+      - name: Generate compiled patch metadata
+        run: |
+          rm -- patches-list.json
+          ./gradlew generatePatchesList
+
+      - name: Inventory research (pre-baseline warning stage)
+        run: |
+          set -euo pipefail
+          # Optional, tracked snapshots are named by their exact SHA-256.
+          # Missing referenced snapshots remain inventory errors; no network
+          # lookup or release-provenance assertion is made here.
+          args=(--metadata patches-list.json --dataset insights)
+          git ls-files -z -- 'insights/metadata-snapshots/*' > "$RUNNER_TEMP/insights-snapshots"
+          LC_ALL=C sort -z -o "$RUNNER_TEMP/insights-snapshots" "$RUNNER_TEMP/insights-snapshots"
+          mapfile -d '' -t snapshots < "$RUNNER_TEMP/insights-snapshots"
+          for path in "${snapshots[@]}"; do
+            name=${path#insights/metadata-snapshots/}
+            if [[ ! "$name" =~ ^[0-9a-f]{64}\.json$ ]]; then
+              echo "Invalid historical metadata snapshot path: $path" >&2
+              exit 1
+            fi
+            args+=(--historical-metadata "${name%.json}=$path")
+          done
+          bun scripts/insights/ci-inventory.ts "${args[@]}"
 
   test-rust:
     name: Rust Verification
@@ -411,10 +446,13 @@ jobs:
           FULL_RUN: ${{ needs.detect-changes.outputs.is_full_run }}
           DOCS_CHANGED: ${{ needs.detect-changes.outputs.docs }}
           CI_CHANGED: ${{ needs.detect-changes.outputs.ci }}
+          ICONS_CHANGED: ${{ needs.detect-changes.outputs.icons }}
+          METADATA_CHANGED: ${{ needs.detect-changes.outputs.metadata }}
           WORKER_CHANGED: ${{ needs.detect-changes.outputs.worker }}
           SITE_CHANGED: ${{ needs.detect-changes.outputs.site }}
           SCRIPTS_CHANGED: ${{ needs.detect-changes.outputs.scripts }}
           ANDROID_CHANGED: ${{ needs.detect-changes.outputs.android }}
+          INSIGHTS_INVENTORY_CHANGED: ${{ needs.detect-changes.outputs.insights_inventory }}
           RUST_CHANGED: ${{ needs.detect-changes.outputs.rust }}
           NATIVE_CHANGED: ${{ needs.detect-changes.outputs.native }}
           DETECT_RESULT: ${{ needs.detect-changes.result }}
@@ -424,6 +462,7 @@ jobs:
           RUST_RESULT: ${{ needs.test-rust.result }}
           NATIVE_RESULT: ${{ needs.test-native.result }}
         run: |
+          set -euo pipefail
           echo "### Test & Build Gate Verification Summary" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "| Domain / Job | Status | Outcome |" >> "$GITHUB_STEP_SUMMARY"
@@ -436,6 +475,7 @@ jobs:
             local name="$1"
             local result="$2"
             local detail="$3"
+            local selected="$4"
             local icon outcome
 
             case "$result" in
@@ -454,8 +494,14 @@ jobs:
                 FAILED=1
                 ;;
               skipped)
-                icon="⚪"
-                outcome="Skipped ($detail)"
+                if [ "$selected" = "true" ]; then
+                  icon="🔴"
+                  outcome="Required job skipped ($detail)"
+                  FAILED=1
+                else
+                  icon="⚪"
+                  outcome="Skipped ($detail)"
+                fi
                 ;;
               *)
                 icon="🔴"
@@ -463,6 +509,11 @@ jobs:
                 FAILED=1
                 ;;
             esac
+            if [ "$result" = "success" ] && [ "$selected" != "true" ]; then
+              icon="🔴"
+              outcome="Unexpected execution ($detail)"
+              FAILED=1
+            fi
 
             echo "| **$name** | $icon $result | $outcome |" >> "$GITHUB_STEP_SUMMARY"
           }
@@ -473,17 +524,33 @@ jobs:
             esac
           }
 
-          check_job "Detect Changes" "$DETECT_RESULT" "change detection did not complete"
+          selected() {
+            local value
+            for value in "$@"; do
+              if [ "$value" = "true" ]; then
+                echo true
+                return
+              fi
+            done
+            echo false
+          }
+
+          check_job "Detect Changes" "$DETECT_RESULT" "change detection did not complete" true
           check_job "Web (Worker / Site / Scripts)" "$WEB_RESULT" \
-            "is_full_run=$FULL_RUN worker=$WORKER_CHANGED site=$SITE_CHANGED scripts=$SCRIPTS_CHANGED"
+            "is_full_run=$FULL_RUN worker=$WORKER_CHANGED site=$SITE_CHANGED scripts=$SCRIPTS_CHANGED" \
+            "$(selected "$FULL_RUN" "$WORKER_CHANGED" "$SITE_CHANGED" "$SCRIPTS_CHANGED")"
           check_job "Docs & Config (Docs / Workflows / Metadata / Icons)" "$LIGHT_RESULT" \
-            "is_full_run=$FULL_RUN docs=$DOCS_CHANGED ci=$CI_CHANGED"
-          check_job "Android (Patches / Extension)" "$ANDROID_RESULT" \
-            "is_full_run=$FULL_RUN android=$ANDROID_CHANGED"
+            "is_full_run=$FULL_RUN docs=$DOCS_CHANGED ci=$CI_CHANGED icons=$ICONS_CHANGED metadata=$METADATA_CHANGED" \
+            "$(selected "$FULL_RUN" "$DOCS_CHANGED" "$CI_CHANGED" "$ICONS_CHANGED" "$METADATA_CHANGED")"
+          check_job "Android (Patches / Extension / Insights Inventory)" "$ANDROID_RESULT" \
+            "is_full_run=$FULL_RUN android=$ANDROID_CHANGED insights_inventory=$INSIGHTS_INVENTORY_CHANGED" \
+            "$(selected "$FULL_RUN" "$ANDROID_CHANGED" "$INSIGHTS_INVENTORY_CHANGED")"
           check_job "Rust (Changed Crates)" "$RUST_RESULT" \
-            "is_full_run=$FULL_RUN rust=$RUST_CHANGED"
+            "is_full_run=$FULL_RUN rust=$RUST_CHANGED" \
+            "$(selected "$FULL_RUN" "$RUST_CHANGED")"
           check_job "Native (Adobe Scan C++)" "$NATIVE_RESULT" \
-            "is_full_run=$FULL_RUN native=$NATIVE_CHANGED"
+            "is_full_run=$FULL_RUN native=$NATIVE_CHANGED" \
+            "$(selected "$FULL_RUN" "$NATIVE_CHANGED")"
 
           count_domain "$WEB_RESULT"
           count_domain "$LIGHT_RESULT"
@@ -506,8 +573,14 @@ jobs:
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "Add the changed paths to a domain filter so this change cannot merge unverified." >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "Detected changes: docs=$DOCS_CHANGED ci=$CI_CHANGED worker=$WORKER_CHANGED site=$SITE_CHANGED scripts=$SCRIPTS_CHANGED android=$ANDROID_CHANGED rust=$RUST_CHANGED native=$NATIVE_CHANGED is_full_run=$FULL_RUN." >> "$GITHUB_STEP_SUMMARY"
+            echo "Detected changes: docs=$DOCS_CHANGED ci=$CI_CHANGED worker=$WORKER_CHANGED site=$SITE_CHANGED scripts=$SCRIPTS_CHANGED icons=$ICONS_CHANGED metadata=$METADATA_CHANGED insights_inventory=$INSIGHTS_INVENTORY_CHANGED android=$ANDROID_CHANGED rust=$RUST_CHANGED native=$NATIVE_CHANGED is_full_run=$FULL_RUN." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-          echo "✅ **All required domain verification gates passed cleanly.**" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ **Selected verification jobs passed; unselected jobs were skipped.**" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ANDROID_RESULT" = "success" ]; then
+            echo "The Insights inventory is a pre-baseline warning stage, not research or publication approval; INS014 remains blocking for normal commands." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The Android Insights inventory did not run; its pre-baseline warning stage is not research or publication approval." >> "$GITHUB_STEP_SUMMARY"
+          fi
