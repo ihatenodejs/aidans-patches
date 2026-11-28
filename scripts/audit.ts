@@ -455,6 +455,7 @@ async function runFormat(
       'site/src/**/*.{ts,astro}',
       'site/test/**/*.ts',
       'scripts/**/*.{ts,json}',
+      'insights/**/*.md',
       'package.json',
       'dependency-policy.json',
       '.prettierrc.json',
@@ -1316,6 +1317,7 @@ async function runTest(
       'scripts/install-hooks.test.ts',
       'scripts/reconcile-release-notes.test.ts',
       'scripts/audit.test.ts',
+      'scripts/insights',
     ]);
     const dtPassed = dtRes.code === 0;
     const dtSummaryMatch = dtRes.stdout.match(/([0-9]+ pass[^\n]*)/);
