@@ -1,0 +1,33 @@
+{
+  "documentType": "provider-registry",
+  "providers": [
+    {
+      "aliases": [],
+      "corporateRelationships": [],
+      "id": "google",
+      "name": "Google",
+      "officialLinks": [
+        "https://about.google/"
+      ]
+    },
+    {
+      "aliases": [],
+      "corporateRelationships": [],
+      "id": "meta",
+      "name": "Meta",
+      "officialLinks": [
+        "https://about.meta.com/"
+      ]
+    },
+    {
+      "aliases": [],
+      "corporateRelationships": [],
+      "id": "sidelineswap",
+      "name": "SidelineSwap",
+      "officialLinks": [
+        "https://sidelineswap.com/"
+      ]
+    }
+  ],
+  "schemaVersion": 1
+}
