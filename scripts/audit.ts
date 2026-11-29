@@ -58,6 +58,7 @@ export type AuditScope =
   | 'ci'
   | 'icons'
   | 'metadata'
+  | 'insights-review'
   | 'android'
   | 'rust:apk-lab'
   | 'rust:asset-prep'
@@ -73,6 +74,7 @@ const WEB_SCOPES: readonly AuditScope[] = [
   'ci',
   'icons',
   'metadata',
+  'insights-review',
 ];
 
 const RUST_SCOPES: readonly AuditScope[] = RUST_PROJECTS.map(
@@ -94,6 +96,7 @@ const SCOPE_DOMAIN: Record<AuditScope, AuditDomain> = {
   ci: 'web',
   icons: 'web',
   metadata: 'web',
+  'insights-review': 'web',
   android: 'android',
   'rust:apk-lab': 'rust',
   'rust:asset-prep': 'rust',
@@ -455,6 +458,8 @@ async function runFormat(
       'site/src/**/*.{ts,astro}',
       'site/test/**/*.ts',
       'scripts/**/*.{ts,json}',
+      'tools/insights-review/src/**/*.{ts,json}',
+      'tools/insights-review/**/*.{md,json,jsonc}',
       'insights/**/*.md',
       'package.json',
       'dependency-policy.json',
@@ -631,13 +636,16 @@ async function runLint(
   const ktlintPath = selects(selection, 'android') ? await ensureKtlint() : '';
 
   // 1. Oxlint (Web / TypeScript / Astro)
-  if (selects(selection, 'worker', 'site', 'scripts')) {
+  if (selects(selection, 'worker', 'site', 'scripts', 'insights-review')) {
     process.stdout.write(
       `  ${sym.arrow} Linting TypeScript, Worker & Site (Oxlint)... `,
     );
     const oxlintArgs = ['oxlint', '--format', 'json'];
     if (autoFix) oxlintArgs.push('--fix');
     oxlintArgs.push('worker', 'site', 'scripts');
+    if (selects(selection, 'insights-review')) {
+      oxlintArgs.push('tools/insights-review/src');
+    }
 
     const oxRes = await execCommand('bunx', oxlintArgs);
     const oxDiags: Diagnostic[] = [];
@@ -927,6 +935,34 @@ async function runTypecheck(
     });
   }
 
+  // 2b. Insights Review Engine (tsc over the isolated workspace)
+  if (selects(selection, 'insights-review')) {
+    process.stdout.write(
+      `  ${sym.arrow} Checking Insights Review Engine types (tsc)... `,
+    );
+    const rRes = await execCommand('bun', [
+      'run',
+      '--cwd',
+      'tools/insights-review',
+      'typecheck',
+    ]);
+    const rPassed = rRes.code === 0;
+    console.log(rPassed ? sym.ok : sym.err);
+    if (!rPassed) {
+      printRawCommandOutput(rRes.stdout, rRes.stderr);
+    }
+    results.push({
+      title: 'Insights Review Engine (tsc)',
+      tool: 'tsc',
+      domain: 'web',
+      success: rPassed,
+      durationMs: rRes.durationMs,
+      summary: rPassed
+        ? 'Clean, no type diagnostics'
+        : 'TypeScript errors encountered',
+    });
+  }
+
   // 3. Morphe Patches & Extensions (Gradle compileKotlin + compileReleaseJavaWithJavac)
   // In `all`, the test invocation compiles both modules and builds the bundle,
   // so a separate compile process is pure duplication.
@@ -1108,6 +1144,38 @@ async function runTest(
       success: sPassed,
       durationMs: sRes.durationMs,
       summary: sSummary,
+    });
+  }
+
+  // 2b. Insights Review Engine test suite (Bun test)
+  if (selects(selection, 'insights-review')) {
+    process.stdout.write(
+      `  ${sym.arrow} Running Insights Review Engine tests (Bun test)... `,
+    );
+    const rRes = await execCommand('bun', [
+      'run',
+      '--cwd',
+      'tools/insights-review',
+      'test',
+    ]);
+    const rPassed = rRes.code === 0;
+    const rSummaryMatch = rRes.stdout.match(/([0-9]+ pass[^\n]*)/);
+    const rSummary = rSummaryMatch
+      ? rSummaryMatch[1].trim()
+      : rPassed
+        ? 'All tests passed'
+        : 'Tests failed';
+    console.log(rPassed ? sym.ok : sym.err);
+    if (!rPassed) {
+      printRawCommandOutput(rRes.stdout, rRes.stderr);
+    }
+    results.push({
+      title: 'Insights Review Engine (Bun test)',
+      tool: 'bun test',
+      domain: 'web',
+      success: rPassed,
+      durationMs: rRes.durationMs,
+      summary: rSummary,
     });
   }
 

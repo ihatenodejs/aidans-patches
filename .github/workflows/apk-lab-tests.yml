@@ -70,6 +70,10 @@ jobs:
               - 'dependency-policy.json'
               - '.prettierrc.json'
               - '.oxlintrc.json'
+            insights_review:
+              - 'tools/insights-review/**'
+              - 'scripts/audit.ts'
+              - 'scripts/dependencies/**'
             ci:
               - '.github/**'
               - '.agents/**'
@@ -136,7 +140,8 @@ jobs:
       needs.detect-changes.outputs.is_full_run == 'true' ||
       needs.detect-changes.outputs.worker == 'true' ||
       needs.detect-changes.outputs.site == 'true' ||
-      needs.detect-changes.outputs.scripts == 'true'
+      needs.detect-changes.outputs.scripts == 'true' ||
+      needs.detect-changes.outputs.insights_review == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -153,15 +158,17 @@ jobs:
           WORKER: ${{ needs.detect-changes.outputs.worker }}
           SITE: ${{ needs.detect-changes.outputs.site }}
           SCRIPTS: ${{ needs.detect-changes.outputs.scripts }}
+          INSIGHTS_REVIEW: ${{ needs.detect-changes.outputs.insights_review }}
         run: |
           set -euo pipefail
           scopes=()
           if [ "$FULL_RUN" = "true" ]; then
-            scopes=(worker site scripts)
+            scopes=(worker site scripts insights-review)
           else
             if [ "$WORKER" = "true" ]; then scopes+=("worker"); fi
             if [ "$SITE" = "true" ]; then scopes+=("site"); fi
             if [ "$SCRIPTS" = "true" ]; then scopes+=("scripts"); fi
+            if [ "$INSIGHTS_REVIEW" = "true" ]; then scopes+=("insights-review"); fi
           fi
           printf 'value=%s\n' "$(IFS=,; echo "${scopes[*]}")" >> "$GITHUB_OUTPUT"
 
@@ -176,6 +183,11 @@ jobs:
       - name: Install site dependencies
         if: needs.detect-changes.outputs.site == 'true' || needs.detect-changes.outputs.is_full_run == 'true'
         working-directory: site
+        run: bun install --frozen-lockfile
+
+      - name: Install insights-review dependencies
+        if: needs.detect-changes.outputs.insights_review == 'true' || needs.detect-changes.outputs.is_full_run == 'true'
+        working-directory: tools/insights-review
         run: bun install --frozen-lockfile
 
       - name: Audit selected web scopes
