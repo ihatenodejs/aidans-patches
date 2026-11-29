@@ -68,7 +68,7 @@ const realInsights = join(repoRoot, 'insights');
 const realMetadataPath = join(repoRoot, 'patches-list.json');
 const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
-// Approved seed baseline digests (maintainer-approved in session, 2026-11-27).
+// Approved seed baseline digests.
 const approvedMetadataSha256 =
   '6af178e136ff9be82d9b00326f295987ecca04d366a09a65379b7fa1aa90ed18';
 const approvedBaselineDocuments: Record<string, string> = {

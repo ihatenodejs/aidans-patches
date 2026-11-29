@@ -653,7 +653,11 @@ describe('insights CLI discovery and planning', () => {
     const { root } = fixture();
     const dataset = join(root, 'dataset');
     cpSync(realDataset, dataset, { recursive: true });
-    let manifestPath = '';
+    const manifestPath = join(dataset, 'historical', 'backfill-manifest.json');
+    // The canonical dataset ships a manifest built from the real repository.
+    // Remove it here so the first --write exercises creating a manifest from
+    // absence, and the second exercises an unchanged repeat.
+    rmSync(manifestPath, { force: true });
     await withReleaseRepo('cli-write', async (repo) => {
       const args = [
         'discover',
@@ -670,7 +674,6 @@ describe('insights CLI discovery and planning', () => {
       const first = runWithGit(root, ...args);
       expect(first.status).toBe(0);
       const firstOutput = JSON.parse(first.stdout);
-      manifestPath = join(dataset, 'historical', 'backfill-manifest.json');
       expect(firstOutput.discoveryWrite).toMatchObject({
         path: manifestPath,
         previousDigest: null,
