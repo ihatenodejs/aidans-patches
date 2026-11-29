@@ -97,6 +97,14 @@ A gate-eligible report must also clear the configured per-case thresholds and
 the baseline comparison; the check tolerates no failures and cannot pass on an
 absent or self-declared baseline.
 
+Coverage is per role chain, not per selector. Only each chain's **primary**
+selector must appear in a replayed report (`REPORT_SELECTOR_NOT_MEASURED`);
+fallback selectors never gate, so an unmeasured or unapproved fallback is not a
+coverage failure. A waiver may name only a configured fallback and must carry a
+reason; waiving a gating selector is rejected (`WAIVED_SELECTOR_IS_GATING`).
+Report and bundle bytes are bounded at 16 MiB, enough for one full ten-member
+matrix round and still a hard ceiling before parsing.
+
 ### Deterministic discovery
 
 `discoverTasks` is model-free and reads only canonical inputs plus the

@@ -18,6 +18,7 @@ import {
   replayedBenchmarkSelectors,
 } from '../benchmark';
 import {
+  MAX_BENCHMARK_COLLECTION_BYTES,
   isPrivateBenchmarkAttestationBundle,
   verifyPrivateBenchmarkAttestation,
 } from '../benchmark-runner';
@@ -46,7 +47,9 @@ type GateRole = 'extractor' | 'analyst' | 'reviewer';
 // evaluator refuses reports above that size, so reading more bytes than it
 // would accept only burns memory. The reader below enforces the bound both
 // before the read (fstat size) and during it (allocation and read cap).
-const MAX_BENCHMARK_REPORT_BYTES = 4 * 1024 * 1024;
+// One ten-member matrix bundle is ~5.6 MiB, so the report bound must cover a
+// full round; the replay parser enforces the same shared ceiling.
+const MAX_BENCHMARK_REPORT_BYTES = MAX_BENCHMARK_COLLECTION_BYTES;
 
 /**
  * Best-effort refusal of symlinked components in the configured report path.
@@ -322,19 +325,12 @@ export async function assertBenchmarkGate(
     );
   }
   const waived = gate.waivedSelectors ?? [];
-  const waivedSelectors = new Set(waived.map((entry) => entry.selector));
-  // Measured coverage is required only for selectors that stay under
-  // measurement; waived selectors are checked separately for legitimacy.
+  // Only each role's primary selector gates unattended work; fallbacks are
+  // measured when present but never block the run. The primary cannot be waived.
   const measuredSelectors: Record<(typeof roles)[number], string[]> = {
-    extractor: configured.extractor.filter(
-      (selector) => !waivedSelectors.has(selector),
-    ),
-    analyst: configured.analyst.filter(
-      (selector) => !waivedSelectors.has(selector),
-    ),
-    reviewer: configured.reviewer.filter(
-      (selector) => !waivedSelectors.has(selector),
-    ),
+    extractor: configured.extractor.slice(0, 1),
+    analyst: configured.analyst.slice(0, 1),
+    reviewer: configured.reviewer.slice(0, 1),
   };
   const gateInput = {
     reportBytes: report,

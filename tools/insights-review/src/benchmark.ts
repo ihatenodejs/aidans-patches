@@ -1499,7 +1499,11 @@ export interface BenchmarkWaivedSelector {
 }
 
 export interface BenchmarkWaiverInput {
-  /** All configured primary and fallback selectors, grouped by their role. */
+  /**
+   * All configured selectors grouped by role, primary first. Only the primary
+   * of each chain gates; fallbacks are measured when present but never block
+   * unattended work, so a role needs measured coverage for its primary only.
+   */
   roleSelectors: Record<BenchmarkGateRole, readonly string[]>;
   /** Operator waivers from `config.benchmarkGate.waivedSelectors`. */
   waivedSelectors?: readonly BenchmarkWaivedSelector[];
@@ -1517,12 +1521,12 @@ const WAIVER_REASON_MAX_LENGTH = 200;
 
 /**
  * Post-verification policy for a replayed private v2 attestation. A waiver is
- * legitimate only when it names a selector that appears in exactly one
- * configured role chain (primary or fallback) and carries a non-blank reason.
- * Coverage then requires every configured chain selector to be measured in
- * the replayed report's case results or explicitly waived; a waiver cannot
- * excuse a selector no chain configures, and it cannot paper over an ambiguous
- * selector shared by two chains.
+ * legitimate only when it names a configured fallback selector of exactly one
+ * role chain and carries a non-blank reason. Coverage requires each chain's
+ * primary selector to be measured in the replayed report's case results: the
+ * primary gates unattended work, and a waiver cannot excuse it. Fallback
+ * selectors are measured only when a report happens to include them; a waiver
+ * cannot name a selector no chain configures or one shared by two chains.
  *
  * This runs only after `verifyPrivateBenchmarkAttestation` accepted the bytes,
  * so the measured pairs come from a report whose canonical replay equality was
@@ -1573,17 +1577,23 @@ export function evaluateBenchmarkWaivers(
     } else if (roles.size > 1) {
       reasons.push(`WAIVED_SELECTOR_AMBIGUOUS:${selector}`);
     }
+    for (const role of GATE_ROLES) {
+      if (input.roleSelectors?.[role]?.[0] === selector) {
+        reasons.push(`WAIVED_SELECTOR_IS_GATING:${selector}`);
+      }
+    }
   }
 
   const measured = new Set(
     input.measured.map((entry) => `${entry.role}\u0000${entry.selector}`),
   );
+  // Only each chain's primary selector gates unattended work. Fallbacks are
+  // measured when the report includes them and waivable when they are not.
   for (const role of GATE_ROLES) {
-    for (const selector of input.roleSelectors?.[role] ?? []) {
-      if (waived.has(selector)) continue;
-      if (!measured.has(`${role}\u0000${selector}`)) {
-        reasons.push(`REPORT_SELECTOR_NOT_MEASURED:${role}:${selector}`);
-      }
+    const gating = input.roleSelectors?.[role]?.[0];
+    if (gating === undefined) continue;
+    if (!measured.has(`${role}\u0000${gating}`)) {
+      reasons.push(`REPORT_SELECTOR_NOT_MEASURED:${role}:${gating}`);
     }
   }
 

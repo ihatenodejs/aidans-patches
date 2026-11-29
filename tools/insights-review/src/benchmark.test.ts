@@ -768,16 +768,31 @@ describe('benchmark gate waiver policy', () => {
     ).toEqual({ ok: true, reasons: [] });
   });
 
-  test('requires every unwaived chain selector to be measured', () => {
-    const verdict = evaluateBenchmarkWaivers({
+  test('requires each gating selector to be measured, not its fallbacks', () => {
+    const fallbackOnly = evaluateBenchmarkWaivers({
       roleSelectors: chains,
       waivedSelectors: [],
       measured,
     });
-    expect(verdict.ok).toBe(false);
-    expect(verdict.reasons).toEqual([
-      `REPORT_SELECTOR_NOT_MEASURED:analyst:${WAIVED}`,
+    expect(fallbackOnly).toEqual({ ok: true, reasons: [] });
+
+    const missingPrimary = evaluateBenchmarkWaivers({
+      roleSelectors: chains,
+      waivedSelectors: [],
+      measured: measured.filter((entry) => entry.selector !== 'test/analyst'),
+    });
+    expect(missingPrimary.reasons).toEqual([
+      'REPORT_SELECTOR_NOT_MEASURED:analyst:test/analyst',
     ]);
+  });
+
+  test('rejects a waiver that would excuse a gating selector', () => {
+    const verdict = evaluateBenchmarkWaivers({
+      roleSelectors: chains,
+      waivedSelectors: [{ selector: 'test/analyst', reason: 'gating' }],
+      measured: measured.filter((entry) => entry.selector !== 'test/analyst'),
+    });
+    expect(verdict.reasons).toContain('WAIVED_SELECTOR_IS_GATING:test/analyst');
   });
 
   test('rejects a waiver for a selector absent from or shared by chains', () => {

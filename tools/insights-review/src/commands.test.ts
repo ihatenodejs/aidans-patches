@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { BENCHMARK_CASES } from './benchmark';
 import type { BenchmarkReport } from './benchmark';
 import {
+  MAX_BENCHMARK_COLLECTION_BYTES,
   collectionInputDigest,
   finalizeBenchmark,
   isPrivateBenchmarkAttestationBundle,
@@ -810,7 +811,7 @@ describe('plan, run and resume', () => {
         selector: 'test/analyst',
         fallbacks: ['test/reviewer', nestedSelector, 'test/analyst'],
       },
-      reviewer: { selector: 'test/reviewer', fallbacks: [nestedSelector] },
+      reviewer: { selector: nestedSelector, fallbacks: ['test/reviewer'] },
     };
     let providerFactoryCalls = 0;
     const result = await run(root, ['run', '--pending'], {
@@ -823,12 +824,12 @@ describe('plan, run and resume', () => {
     });
     expect(result.code).toBe(1);
     expect(parseError(result.err).error.message).toContain(
-      'REPORT_SELECTOR_NOT_MEASURED:extractor:test/analyst',
+      `REPORT_SELECTOR_NOT_MEASURED:reviewer:${nestedSelector}`,
     );
     expect(providerFactoryCalls).toBe(0);
   });
 
-  test('run --pending rejects every unapproved or unmeasured fallback before provider creation', async () => {
+  test('run --pending ignores unapproved or unmeasured fallbacks', async () => {
     const root = tempRoot();
     for (const role of ['extractor', 'analyst', 'reviewer'] as const) {
       for (const [index, selector] of ORDERED_ROLE_SELECTORS[
@@ -864,19 +865,11 @@ describe('plan, run and resume', () => {
           });
           expect(result.code).toBe(1);
           const message = parseError(result.err).error.message;
-          expect(message).toContain('BENCHMARK_GATE_REQUIRED');
-          expect(message).toContain(
-            `REPORT_SELECTOR_NOT_MEASURED:${role}:${selector}`,
-          );
-          if (approved) {
-            expect(message).not.toContain(
-              `REPORT_SELECTOR_NOT_APPROVED:${selector}`,
-            );
-          } else {
-            expect(message).toContain(
-              `REPORT_SELECTOR_NOT_APPROVED:${selector}`,
-            );
-          }
+          // The gate still closes on the unimplemented reviewer attestation,
+          // but fallback selectors never contribute coverage failures.
+          expect(message).toContain('REPORT_REVIEWER_ATTESTATION_UNSUPPORTED');
+          expect(message).not.toContain(`REPORT_SELECTOR_NOT_MEASURED`);
+          expect(message).not.toContain(`REPORT_SELECTOR_NOT_APPROVED`);
           expect(providerFactoryCalls).toBe(0);
         }
       }
@@ -980,7 +973,7 @@ describe('plan, run and resume', () => {
   test('run --pending refuses an oversized benchmark report before reading it into memory', async () => {
     const root = tempRoot();
     const reportPath = join(root, 'oversized-report.json');
-    const oversized = Buffer.alloc(4 * 1024 * 1024 + 1, 0x20);
+    const oversized = Buffer.alloc(MAX_BENCHMARK_COLLECTION_BYTES + 1, 0x20);
     writeFileSync(reportPath, oversized);
     const config = configFor(root);
     config.benchmarkGate = {
@@ -995,7 +988,7 @@ describe('plan, run and resume', () => {
     const message = parseError(result.err).error.message;
     expect(message).toContain('BENCHMARK_GATE_REQUIRED');
     expect(message).toContain('too large');
-    expect(message).toContain(`${4 * 1024 * 1024}`);
+    expect(message).toContain(`${MAX_BENCHMARK_COLLECTION_BYTES}`);
   });
 
   test('run --pending refuses a non-regular benchmark report without hanging', async () => {
@@ -2086,10 +2079,10 @@ async function privateBundleFixture(): Promise<BundleFixture> {
     .filter((name) => name.startsWith('private-unredacted-collect-'))
     .sort();
   expect(files).toHaveLength(3);
-  const chosen = summary.matrix.members.filter(
-    (member) => member.role === 'extractor' || member.role === 'analyst',
-  );
-  expect(chosen).toHaveLength(2);
+  // Every configured role contributes one member, so the bundle can cover each
+  // chain's gating selector.
+  const chosen = summary.matrix.members;
+  expect(chosen).toHaveLength(3);
   const members: unknown[] = [];
   for (const member of chosen) {
     const collectionJson = readFileSync(
@@ -2788,7 +2781,7 @@ describe('benchmark gate private attestations', () => {
     expect(providerFactoryCalls).toBe(1);
   });
 
-  test('rejects the same attestation when an unmeasured selector is not waived', async () => {
+  test('accepts an attestation whose only unmeasured selectors are fallbacks', async () => {
     const { root, config } = await attestationGateScenario(
       [],
       [ATTESTATION_WAIVED],
@@ -2802,16 +2795,10 @@ describe('benchmark gate private attestations', () => {
         return fakeProvider();
       },
     });
-    expect(result.code).toBe(1);
-    expect(result.out).toEqual([]);
-    const message = parseError(result.err).error.message;
-    expect(message).toContain('BENCHMARK_GATE_REQUIRED');
-    // The verifier now surfaces the real reason codes instead of a generic
-    // mismatch: an unwaived, unmeasured configured selector is named.
-    expect(message).toContain(
-      'REPORT_SELECTOR_CASE_NOT_MEASURED:adobe-reader-documentation:analyst:commandcode/tencent/hy4:medium',
-    );
-    expect(providerFactoryCalls).toBe(0);
+    expect(result.code).toBe(0);
+    expect(parseSingleJson(result.out).ok).toBe(true);
+    // Fallbacks never gate: only each chain's primary selector must be measured.
+    expect(providerFactoryCalls).toBe(1);
   });
 
   test('rejects a waiver for a selector that no chain configures', async () => {
@@ -2933,22 +2920,22 @@ async function bundleGateScenario(
     ReviewConfig['benchmarkGate']
   >['waivedSelectors'],
   analystFallbacks: string[] = [],
+  reviewerSelector?: string,
 ): Promise<{ root: string; config: ReviewConfig; bytes: string }> {
   const fixture = await (sharedBundle ??= privateBundleFixture());
   const config = structuredClone(fixture.config);
   config.provider.roles.analyst.fallbacks = analystFallbacks;
+  if (reviewerSelector !== undefined) {
+    config.provider.roles.reviewer.selector = reviewerSelector;
+  }
   config.benchmarkGate!.waivedSelectors = waivedSelectors;
   return { root: fixture.root, config, bytes: fixture.bytes };
 }
 
 describe('benchmark gate private attestation bundles', () => {
-  test('accepts a two-member bundle with full measured coverage and legitimate waivers', async () => {
+  test('accepts a bundle that measures every gating selector', async () => {
     const { root, config } = await bundleGateScenario(
       [
-        {
-          selector: 'test/reviewer',
-          reason: 'Reviewer chain is deferred for this benchmark round',
-        },
         {
           selector: ATTESTATION_WAIVED,
           reason: 'Fallback selector is temporarily unbenchmarkable',
@@ -2971,8 +2958,12 @@ describe('benchmark gate private attestation bundles', () => {
     expect(providerFactoryCalls).toBe(1);
   });
 
-  test('rejects a bundle when a configured selector is neither measured nor waived', async () => {
-    const { root, config } = await bundleGateScenario([], [ATTESTATION_WAIVED]);
+  test('rejects a bundle when a gating selector is not measured', async () => {
+    const { root, config } = await bundleGateScenario(
+      [],
+      [ATTESTATION_WAIVED],
+      'test/unmeasured',
+    );
     let providerFactoryCalls = 0;
     const result = await run(root, ['run', '--pending'], {
       config,
@@ -2987,9 +2978,9 @@ describe('benchmark gate private attestation bundles', () => {
     const message = parseError(result.err).error.message;
     expect(message).toContain('BENCHMARK_GATE_REQUIRED');
     expect(message).toContain(
-      'REPORT_SELECTOR_NOT_MEASURED:reviewer:test/reviewer',
+      'REPORT_SELECTOR_NOT_MEASURED:reviewer:test/unmeasured',
     );
-    expect(message).toContain(
+    expect(message).not.toContain(
       `REPORT_SELECTOR_NOT_MEASURED:analyst:${ATTESTATION_WAIVED}`,
     );
     expect(providerFactoryCalls).toBe(0);

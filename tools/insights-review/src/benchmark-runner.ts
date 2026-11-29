@@ -93,8 +93,10 @@ const ISO_TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 const MAX_BENCHMARK_OUTPUT_BYTES = 64 * 1024;
-// Bound the complete private artifact before parsing, not only each reply.
-const MAX_BENCHMARK_COLLECTION_BYTES = 4 * 1024 * 1024;
+// Bound the complete private artifact before parsing, not only each reply. One
+// ten-member matrix round produced ~5.6 MiB; the ceiling leaves headroom and
+// still fails closed before an unbounded read.
+export const MAX_BENCHMARK_COLLECTION_BYTES = 16 * 1024 * 1024;
 const PROVIDER_ERROR = 'BENCHMARK_PROVIDER_ERROR';
 const PROVIDER_THROWN = 'BENCHMARK_PROVIDER_THROWN';
 const OUTPUT_TOO_LARGE = 'BENCHMARK_PROVIDER_OUTPUT_TOO_LARGE';
