@@ -81,11 +81,16 @@ SHA-256 of each exact output, so re-collecting invalidates them. Finalized
 reports are private, force `gateEligible: false`, and cannot unlock unattended
 work. Adjudication authorship is caller-supplied and self-reported.
 
-Accuracy is `supported / (findings + unexpected)`. An adjudication may supply a
-complete, disjoint proposal partition — `proposalIndices` on supported findings
-(attributed), `unexpectedProposalIndices` (in scope, asserting no finding), and
-`ignoredProposalIndices` (outside every scoped claim class the case asks about,
-e.g. documentary context). `unexpectedProposalCount` must equal the unexpected
+Accuracy is `supported / (findings + unexpected)`. `unexpected` measures
+correctness, not alignment with the sampled answer key: a proposal is unexpected
+only when it contradicts the evidence or asserts a claim the packet does not
+support. A true claim the packet supports but the ground truth does not
+enumerate is `ignored`, exactly like claims outside the case's scoped classes, so
+reporting more verified evidence never lowers accuracy and fabrication always
+does. An adjudication must still supply a complete, disjoint partition —
+`proposalIndices` on supported findings (attributed), `unexpectedProposalIndices`
+(contradicted or unsupported), and `ignoredProposalIndices` (supported but
+unscored). `unexpectedProposalCount` must equal the unexpected
 list's length, and every proposal must appear exactly once; an unclassified or
 overlapping partition fails the case closed. Adjudications without the index
 lists keep the older strict floor, where every unattributed proposal counts as
