@@ -29,15 +29,21 @@ Scoped claim classes:
    two versions;
 5. patch and support matrices: every documented patch and the exact versions it
    declares support for;
-6. per-version target tables: the documented per-version class and method tables
-   and how they are selected;
+6. per-version target tables: EVERY documented per-version class and method
+   table, for example tracking, emoji font, developer settings, ads, and update
+   prompts, together with how each is selected. Do not stop after the first
+   tables you find:
 7. manifest records: target identifiers, versions, predecessor, classification,
    evidence availability, and versionCode, including an explicit null when the
    evidence says so;
-8. provenance: the revisions the manifest and documentation cite.
+8. provenance: the manifest's recorded repository headRevision, the
+   documentation paths each target record lists as its provenance, and the
+   revisions the documents cite.
 
 Emit only the classes the packet actually supports. If a class is absent from the
-packet, omit it instead of adding inventory or commentary.
+packet, omit it instead of adding inventory or commentary. When you report a
+class, state every item the packet documents for it; a sampled answer is
+incomplete.
 
 Revision rule: `repository.headRevision` inside the manifest is a value the
 manifest records about the repository. It is not the pinned revision of this
