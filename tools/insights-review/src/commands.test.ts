@@ -2148,6 +2148,43 @@ async function privateBundleFixture(): Promise<BundleFixture> {
 let sharedBundle: Promise<BundleFixture> | null = null;
 
 describe('benchmark command', () => {
+  test('bounds per-case and aggregate budgets by the attempt caps', async () => {
+    const fixture = benchmarkFixture();
+    const spy = benchmarkProviderSpy('fake');
+    const collected = await runBenchmarkCommand(
+      fixture,
+      ['--mode', 'collect', '--authorize-real-execution'],
+      spy.deps,
+    );
+    expect(collected.code).toBe(0);
+    const files = readdirSync(fixture.outDir)
+      .filter((name) => name.startsWith('private-unredacted-collect-'))
+      .sort();
+    const artifact = JSON.parse(
+      readFileSync(join(fixture.outDir, files[0]!), 'utf8'),
+    ) as {
+      input: {
+        thresholds: {
+          maxTotalTokens: number;
+          maxTimeMs: number;
+          cases: Record<string, { maxTotalTokens: number; maxTimeMs: number }>;
+        };
+      };
+    };
+    const limits = fixture.config.limits;
+    const thresholds = artifact.input.thresholds;
+    const perCall =
+      limits.maxInputTokensPerRequest + limits.maxOutputTokensPerRequest;
+    const caseCount = BENCHMARK_CASES.length;
+    const fizz = thresholds.cases['fizz-multi-target']!;
+    expect(fizz.maxTotalTokens).toBe(perCall * limits.maxRequestsPerAttempt);
+    expect(fizz.maxTimeMs).toBe(limits.wallTimeMsPerAttempt);
+    expect(thresholds.maxTotalTokens).toBe(
+      perCall * limits.maxRequestsPerAttempt * caseCount,
+    );
+    expect(thresholds.maxTimeMs).toBe(limits.wallTimeMsPerAttempt * caseCount);
+  });
+
   test('collect without --authorize-real-execution is refused as a usage error', async () => {
     const fixture = benchmarkFixture();
     const spy = benchmarkProviderSpy('fake');

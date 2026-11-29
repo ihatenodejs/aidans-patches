@@ -2205,7 +2205,10 @@ export async function benchmarkCommand(
   const thresholds: BenchmarkRunInput['thresholds'] = {
     maxFailureRate: 0,
     maxTotalTokens: maxCaseTokens * BENCHMARK_CASE_IDS.length,
-    maxTimeMs: config.limits.wallTimeMsPerAttempt,
+    // The aggregate covers every case; one attempt's wall clock is only the
+    // per-case bound. A report with three full-length cases must not fail
+    // because the sum of their times exceeds a single attempt's budget.
+    maxTimeMs: config.limits.wallTimeMsPerAttempt * BENCHMARK_CASE_IDS.length,
     cases: Object.fromEntries(
       BENCHMARK_CASES.map((spec) => [
         spec.id,
