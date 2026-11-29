@@ -1,0 +1,269 @@
+// Read-only Git access for evidence snapshots and diffs. All invocations use
+// argument arrays with shell:false, never interpolate paths into a shell
+// string, and never fetch: GIT_NO_LAZY_FETCH is always set, matching the
+// repository's freshness/discovery conventions. Shallow or missing objects
+// fail with explicit errors — no silent substitution.
+//
+// Revisions must resolve to actual commit objects (tree, blob and tag object
+// IDs are rejected) and path lookups must resolve to regular file entries
+// (symlinks, gitlinks and directories are rejected). Replacement objects are
+// disabled so refs/replace/ can never substitute different content, and
+// inherited Git environment/config cannot redirect reads, spawn helper
+// processes, or alter diff output.
+
+import { spawnSync } from 'node:child_process';
+import { devNull } from 'node:os';
+
+export interface GitReadOptions {
+  repositoryRoot: string;
+}
+
+/**
+ * Inherited Git environment is stripped (GIT_DIR, GIT_WORK_TREE,
+ * GIT_OBJECT_DIRECTORY, GIT_CONFIG_* and friends could redirect reads away
+ * from the pinned repository), then the read-only, no-replace, no-fetch,
+ * no-prompt environment is set explicitly.
+ */
+function gitEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !key.startsWith('GIT_')) env[key] = value;
+  }
+  env.GIT_NO_LAZY_FETCH = '1';
+  env.GIT_NO_REPLACE_OBJECTS = '1';
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_OPTIONAL_LOCKS = '0';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : devNull;
+  return env;
+}
+
+/**
+ * Wrapper flags and config pins applied to every invocation: no pager, no
+ * replace-object substitution, and repo-local config that could spawn helper
+ * processes (fsmonitor) or change diff semantics (submodule summaries) is
+ * pinned to inert values.
+ */
+const SAFE_PREFIX = [
+  '--no-pager',
+  '--no-replace-objects',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.untrackedcache=false',
+  '-c',
+  'diff.submodule=short',
+] as const;
+
+function runGit(
+  root: string,
+  args: string[],
+): { ok: boolean; stdout: Buffer; stderr: string } {
+  const result = spawnSync('git', [...SAFE_PREFIX, ...args], {
+    cwd: root,
+    shell: false,
+    env: gitEnvironment(),
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return {
+    ok: result.status === 0,
+    stdout: result.stdout ?? Buffer.alloc(0),
+    stderr: (result.stderr ?? Buffer.alloc(0)).toString('utf8').trim(),
+  };
+}
+
+/** True only when revision resolves to an actual commit object. */
+function isCommitObject(root: string, revision: string): boolean {
+  const type = runGit(root, ['cat-file', '-t', revision]);
+  return type.ok && type.stdout.toString('utf8').trim() === 'commit';
+}
+
+function assertCommitObject(root: string, revision: string): void {
+  if (!isCommitObject(root, revision)) {
+    throw new Error(`revision is not a commit object: ${revision}`);
+  }
+}
+
+/** Tree entry lookup by literal path; never treats the path as a glob. */
+function treeEntryAt(
+  root: string,
+  revision: string,
+  path: string,
+): { mode: string; type: string } | null {
+  const result = runGit(root, [
+    'ls-tree',
+    '-z',
+    '--full-tree',
+    revision,
+    '--',
+    // `(top)` + `--full-tree` make the pathspec and printed path
+    // tree-root-relative: `git ls-tree` resolves bare pathspecs and prints
+    // entries relative to the process cwd, so a helper running from a
+    // subdirectory (the review workspace) would otherwise match nothing and
+    // misreport an existing blob as missing.
+    `:(top,literal)${path}`,
+  ]);
+  if (!result.ok) return null;
+  for (const record of result.stdout.toString('utf8').split('\0')) {
+    if (record.length === 0) continue;
+    const tab = record.indexOf('\t');
+    if (tab < 0) continue;
+    const name = record.slice(tab + 1);
+    if (name !== path) continue;
+    const [mode, type] = record.slice(0, tab).split(' ');
+    if (mode === undefined || type === undefined) return null;
+    return { mode, type };
+  }
+  return null;
+}
+
+/** Only regular file entries (100644/100755); symlinks are 120000. */
+function isRegularFileEntry(entry: { mode: string; type: string }): boolean {
+  return (
+    entry.type === 'blob' &&
+    (entry.mode === '100644' || entry.mode === '100755')
+  );
+}
+
+/** Full 40-hex commit validation; branch names, tags, HEAD and short SHAs are rejected. */
+export function assertFullCommit(revision: string): string {
+  if (!/^[0-9a-f]{40}$/.test(revision)) {
+    throw new Error(`revision must be a full 40-hex commit SHA: ${revision}`);
+  }
+  return revision;
+}
+
+export function commitExists(root: string, revision: string): boolean {
+  assertFullCommit(revision);
+  return isCommitObject(root, revision);
+}
+
+export function isShallow(root: string): boolean {
+  const probe = runGit(root, ['rev-parse', '--is-shallow-repository']);
+  return probe.ok && probe.stdout.toString('utf8').trim() === 'true';
+}
+
+/**
+ * Reads the exact bytes of a file at a pinned commit. Missing blobs throw;
+ * callers must not treat absence as empty content.
+ */
+export function readBlobAt(
+  root: string,
+  revision: string,
+  path: string,
+): Buffer {
+  assertFullCommit(revision);
+  if (path.includes('..') || path.startsWith('/')) {
+    throw new Error(`unsafe path rejected: ${path}`);
+  }
+  assertCommitObject(root, revision);
+  const entry = treeEntryAt(root, revision, path);
+  if (!entry) {
+    throw new Error(`missing object ${revision}:${path}`);
+  }
+  if (!isRegularFileEntry(entry)) {
+    throw new Error(
+      `entry is not a regular file: ${revision}:${path} (${entry.mode} ${entry.type})`,
+    );
+  }
+  const result = runGit(root, ['cat-file', 'blob', `${revision}:${path}`]);
+  if (!result.ok) {
+    throw new Error(`missing object ${revision}:${path}: ${result.stderr}`);
+  }
+  return result.stdout;
+}
+
+export function blobExistsAt(
+  root: string,
+  revision: string,
+  path: string,
+): boolean {
+  assertFullCommit(revision);
+  if (path.includes('..') || path.startsWith('/')) return false;
+  if (!isCommitObject(root, revision)) return false;
+  const entry = treeEntryAt(root, revision, path);
+  return entry !== null && isRegularFileEntry(entry);
+}
+
+export interface DiffPathChange {
+  path: string;
+  change: 'added' | 'modified' | 'deleted';
+}
+
+/** Name-status diff between two full commits under a path prefix (default all). */
+export function diffPaths(
+  root: string,
+  base: string,
+  head: string,
+  pathPrefix?: string,
+): DiffPathChange[] {
+  assertFullCommit(base);
+  assertFullCommit(head);
+  assertCommitObject(root, base);
+  assertCommitObject(root, head);
+  const args = [
+    'diff',
+    '--name-status',
+    '--no-renames',
+    '-z',
+    base,
+    head,
+    '--',
+  ];
+  if (pathPrefix) args.push(pathPrefix);
+  const result = runGit(root, args);
+  if (!result.ok) {
+    throw new Error(`git diff failed (${base}..${head}): ${result.stderr}`);
+  }
+  const parts = result.stdout.toString('utf8').split('\0');
+  const changes: DiffPathChange[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const status = parts[i]!;
+    const path = parts[i + 1]!;
+    if (status.length === 0 || path.length === 0) continue;
+    const change = status.startsWith('A')
+      ? 'added'
+      : status.startsWith('D')
+        ? 'deleted'
+        : 'modified';
+    changes.push({ path, change });
+  }
+  return changes;
+}
+
+/** Bounded unified diff text for one path between two commits. */
+export function diffHunkForPath(
+  root: string,
+  base: string,
+  head: string,
+  path: string,
+  maxBytes: number,
+): { hunk: string; truncated: boolean } {
+  assertFullCommit(base);
+  assertFullCommit(head);
+  assertCommitObject(root, base);
+  assertCommitObject(root, head);
+  const args = [
+    'diff',
+    '--no-renames',
+    '--unified=3',
+    '--no-textconv',
+    '--no-ext-diff',
+    '--no-prefix',
+    base,
+    head,
+    '--',
+    path,
+  ];
+  const result = runGit(root, args);
+  if (!result.ok) {
+    throw new Error(`git diff for ${path} failed: ${result.stderr}`);
+  }
+  let hunk = result.stdout.toString('utf8');
+  let truncated = false;
+  if (Buffer.byteLength(hunk, 'utf8') > maxBytes) {
+    hunk = Buffer.from(hunk, 'utf8').subarray(0, maxBytes).toString('utf8');
+    truncated = true;
+  }
+  return { hunk, truncated };
+}

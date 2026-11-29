@@ -21,6 +21,7 @@
     "insights:generate": "bun scripts/insights/cli.ts generate",
     "insights:discover": "bun scripts/insights/cli.ts discover",
     "insights:plan": "bun scripts/insights/cli.ts plan",
+    "insights-review": "bun tools/insights-review/src/cli.ts",
     "deps:security": "bun scripts/deps.ts security",
     "play-accounts": "cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- play-accounts",
     "sync:fizz-version": "bun scripts/sync-fizz-version.ts",
