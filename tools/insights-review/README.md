@@ -90,8 +90,11 @@ list's length, and every proposal must appear exactly once; an unclassified or
 overlapping partition fails the case closed. Adjudications without the index
 lists keep the older strict floor, where every unattributed proposal counts as
 unexpected. The partition changes which proposals count, never the evidence
-citation check: a supported verdict still requires every cited proposal to carry
-all of the finding's required evidence IDs.
+citation check: a supported verdict still requires every cited proposal to cover
+all of the finding's required evidence. A citation covers a required evidence ID
+when it names that ID or any packet entry that pins the same path at the same
+revision, so citing a line-range slice of a required document satisfies the
+requirement instead of being discarded as a different source.
 
 A gate-eligible report must also clear the configured per-case thresholds and
 the baseline comparison; the check tolerates no failures and cannot pass on an

@@ -18,6 +18,7 @@ import type {
 import {
   collectBenchmark,
   collectionInputDigest,
+  evidenceCovers,
   finalizeBenchmark,
   instructionsFor,
   isPrivateBenchmarkAttestationBundle,
@@ -2512,5 +2513,21 @@ describe('benchmark instruction policy', () => {
     expect(reviewer).toContain('PROPOSAL_JSON (DATA):');
     expect(reviewer).toContain('"decision":"accept"');
     expect(reviewer).not.toContain('{{proposalJson}}');
+  });
+});
+
+describe('evidence identity', () => {
+  test('a slice of the required evidence satisfies the citation requirement', () => {
+    const packet = {
+      evidenceIndex: [
+        { id: 'ev-a', path: 'docs/a.md', revision: 'c'.repeat(40) },
+        { id: 'ev-a-slice-1', path: 'docs/a.md', revision: 'c'.repeat(40) },
+        { id: 'ev-b', path: 'docs/b.md', revision: 'c'.repeat(40) },
+      ],
+    } as unknown as EvidencePacket;
+    expect(evidenceCovers(packet, 'ev-a', 'ev-a')).toBe(true);
+    expect(evidenceCovers(packet, 'ev-a-slice-1', 'ev-a')).toBe(true);
+    expect(evidenceCovers(packet, 'ev-b', 'ev-a')).toBe(false);
+    expect(evidenceCovers(packet, 'ev-missing', 'ev-a')).toBe(false);
   });
 });

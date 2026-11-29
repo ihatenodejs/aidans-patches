@@ -1595,12 +1595,38 @@ function clipReason(value: string): string {
   return clipped.length > 0 ? clipped : 'unspecified benchmark failure';
 }
 
+/**
+ * A finding's required evidence is satisfied by any packet entry that pins the
+ * same bytes at the same revision: the frozen evidence ID itself, a truncated
+ * snapshot of it, or a line-range slice of it. Slices bound packet size; citing
+ * the slice is citing the evidence, so ID equality alone would discard true
+ * findings whenever a case ships a sliced document.
+ */
+export function evidenceCovers(
+  packet: EvidencePacket,
+  citedId: string,
+  requiredId: string,
+): boolean {
+  if (citedId === requiredId) return true;
+  const cited = packet.evidenceIndex.find((entry) => entry.id === citedId);
+  const required = packet.evidenceIndex.find(
+    (entry) => entry.id === requiredId,
+  );
+  return (
+    cited !== undefined &&
+    required !== undefined &&
+    cited.path === required.path &&
+    cited.revision === required.revision
+  );
+}
+
 function measureClaims(
   output: WorkerOutput | null,
   rawOutput: string | null,
   groundTruth: BenchmarkGroundTruthCase,
   adjudication: BenchmarkCaseAdjudication | undefined,
   failureReasons: string[],
+  packet: EvidencePacket,
 ): {
   matchedFindingIds: string[];
   missingFindingIds: string[];
@@ -1676,7 +1702,9 @@ function measureClaims(
     }
     const cited = verdict.proposalIndices!.every((index) =>
       finding.requiredEvidenceIds.every((evidenceId) =>
-        output.proposals[index]!.evidenceIds.includes(evidenceId),
+        output.proposals[index]!.evidenceIds.some((citedId) =>
+          evidenceCovers(packet, citedId, evidenceId),
+        ),
       ),
     );
     if (!cited) {
@@ -1882,6 +1910,7 @@ function executeCase(
       groundTruth,
       adjudication,
       failureReasons,
+      caseInput.packet,
     );
   }
   if (elapsedMs > limits.wallTimeMs) {
