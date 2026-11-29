@@ -66,6 +66,7 @@ import type {
   BenchmarkThresholds,
 } from './benchmark';
 import { validateWorkerOutput } from './outputs';
+import { redactDiagnostic } from './provider/omp';
 import { sliceLines } from './evidence';
 import { commitExists, readBlobAt } from './git';
 import { parseReviewDecision } from './controller';
@@ -2280,6 +2281,13 @@ export interface BenchmarkCollection {
     result: ProviderJobResult | null;
     thrown: typeof PROVIDER_THROWN | null;
     outputDigest: string | null;
+    /**
+     * Private, redacted and bounded diagnostic for a failed OMP result. The
+     * replay snapshot collapses `result.error` to a stable code so reports and
+     * reruns stay comparable; without this field the real cause would be lost
+     * before it reaches the private artifact. Never emitted in a report.
+     */
+    errorDetail?: string | null;
   }>;
 }
 
@@ -2402,6 +2410,13 @@ export async function collectBenchmark(
         if (!caseId) throw new Error('unexpected benchmark collection request');
         try {
           const result = await provider.run(request);
+          // The OMP adapter already redacts diagnostics; keep a bounded copy
+          // for the private artifact before the replay snapshot collapses the
+          // error to a stable code. Other providers are not trusted with text.
+          const errorDetail =
+            provider.kind === 'omp' && isPlainObject(result)
+              ? redactDiagnostic(result.error, 1000)
+              : null;
           // Snapshot immediately: providers may reuse and mutate result objects.
           const snapshot = snapshotProviderResult(result);
           if (snapshot?.error === OUTPUT_TOO_LARGE) oversizedOutput = true;
@@ -2415,6 +2430,7 @@ export async function collectBenchmark(
               typeof snapshot?.rawOutput === 'string'
                 ? sha256Hex(snapshot.rawOutput)
                 : null,
+            errorDetail,
           });
           return snapshot as ProviderJobResult;
         } catch {
@@ -2425,6 +2441,7 @@ export async function collectBenchmark(
             result: null,
             thrown: PROVIDER_THROWN,
             outputDigest: null,
+            errorDetail: null,
           });
           throw new Error(PROVIDER_THROWN);
         }
@@ -2577,7 +2594,8 @@ export async function finalizeBenchmark(
     const member = members[Math.floor(i / BENCHMARK_CASE_IDS.length)];
     if (
       !isPlainObject(entry) ||
-      Object.keys(entry).length !== 6 ||
+      Object.keys(entry).length < 6 ||
+      Object.keys(entry).length > 7 ||
       Object.keys(entry).some(
         (key) =>
           ![
@@ -2587,8 +2605,13 @@ export async function finalizeBenchmark(
             'result',
             'thrown',
             'outputDigest',
+            'errorDetail',
           ].includes(key),
       ) ||
+      (Object.hasOwn(entry, 'errorDetail') &&
+        entry.errorDetail !== null &&
+        (typeof entry.errorDetail !== 'string' ||
+          entry.errorDetail.length > 1200)) ||
       !member ||
       entry.caseId !== BENCHMARK_CASE_IDS[i % BENCHMARK_CASE_IDS.length] ||
       entry.role !== member.role ||

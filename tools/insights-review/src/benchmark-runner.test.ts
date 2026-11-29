@@ -2414,3 +2414,83 @@ describe('scoped adjudication partition', () => {
     }
   });
 });
+
+describe('private collection diagnostics', () => {
+  test('keeps a redacted OMP failure cause without leaking secrets', async () => {
+    const secret = 'Bearer abcdefghijklmnopqrstuvwxyz012345';
+    const clock = new ManualClock();
+    const provider: ReviewProvider = {
+      kind: 'omp',
+      dispose: async () => {},
+      run: async () => ({
+        status: 'failed',
+        terminal: true,
+        rawOutput: null,
+        usage: {
+          requests: 1,
+          inputTokens: 10,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 10,
+          toolCalls: 0,
+          costUsd: null,
+          costUnknown: true,
+        },
+        resolvedModel: null,
+        error: `session aborted by provider gateway (${secret})`,
+      }),
+    };
+    const input = makeInput(provider, clock);
+    input.provenance = { ...input.provenance, providerKind: 'omp' };
+    const collected = await collectBenchmark(input);
+    expect(collected.reasons).toEqual([]);
+    const artifact = JSON.parse(collected.collectionJson!) as {
+      outputs: Array<{
+        errorDetail?: string | null;
+        result: { error: string };
+      }>;
+    };
+    const detail = artifact.outputs[0]!.errorDetail;
+    expect(detail).toContain('session aborted by provider gateway');
+    expect(detail).not.toContain('abcdefghijklmnopqrstuvwxyz');
+    expect(detail).toContain('[redacted]');
+    // The replay snapshot still carries only the stable code.
+    expect(artifact.outputs[0]!.result.error).toBe('BENCHMARK_PROVIDER_ERROR');
+  });
+
+  test('does not record provider text from a non-OMP provider', async () => {
+    const secret = 'secret-provider-error';
+    const clock = new ManualClock();
+    const provider: ReviewProvider = {
+      kind: 'fake',
+      dispose: async () => {},
+      run: async () => ({
+        status: 'failed',
+        terminal: true,
+        rawOutput: null,
+        usage: {
+          requests: 1,
+          inputTokens: 1,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 1,
+          toolCalls: 0,
+          costUsd: null,
+          costUnknown: true,
+        },
+        resolvedModel: null,
+        error: secret,
+      }),
+    };
+    const collected = await collectBenchmark(makeInput(provider, clock));
+    expect(collected.collectionJson).not.toContain(secret);
+    const artifact = JSON.parse(collected.collectionJson!) as {
+      outputs: Array<{ errorDetail?: string | null }>;
+    };
+    expect(artifact.outputs.every((entry) => !entry.errorDetail)).toBe(true);
+  });
+});
