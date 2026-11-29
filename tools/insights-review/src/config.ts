@@ -387,7 +387,7 @@ export function validateConfig(input: unknown): ReviewConfig {
       'benchmarkGate',
       'apply',
     ],
-    [],
+    ['artifacts'],
     'config',
   );
   if (input.schemaVersion !== 1) fail('schemaVersion must be 1');
@@ -407,6 +407,18 @@ export function validateConfig(input: unknown): ReviewConfig {
   if (!isPlainObject(provider.roles)) fail('provider.roles must be an object');
   const roles = provider.roles;
   exactKeys(roles, ['extractor', 'analyst', 'reviewer'], [], 'provider.roles');
+
+  let artifacts: ReviewConfig['artifacts'] = null;
+  if (input.artifacts !== undefined && input.artifacts !== null) {
+    if (!isPlainObject(input.artifacts)) fail('artifacts must be an object');
+    exactKeys(input.artifacts, ['evidencePath'], [], 'artifacts');
+    artifacts = {
+      evidencePath: assertSafeRootPath(
+        input.artifacts.evidencePath,
+        'artifacts.evidencePath',
+      ),
+    };
+  }
 
   if (!isPlainObject(input.apply)) fail('apply must be an object');
   const apply = input.apply;
@@ -428,6 +440,7 @@ export function validateConfig(input: unknown): ReviewConfig {
       workDir,
     },
     limits: validateLimits(input.limits),
+    artifacts,
     benchmarkGate: validateBenchmarkGate(input.benchmarkGate),
     apply: { allowedPaths },
   };

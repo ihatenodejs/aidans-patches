@@ -307,6 +307,9 @@ export function buildDiscoveryRequest(
       '--schema-policy-digest',
     ),
     knownAcceptedKeys: known,
+    ...(config.artifacts
+      ? { artifactEvidencePath: config.artifacts.evidencePath }
+      : {}),
     roleSelectors: {
       extractor: {
         ...config.provider.roles.extractor,

@@ -443,3 +443,85 @@ export function readJsonFile(path: string): unknown {
     throw new Error(`invalid JSON in ${path}: ${(error as Error).message}`);
   }
 }
+
+/**
+ * Compact canonical JSON matching `apk-lab`'s `canonical_json` byte contract:
+ * sorted keys, no whitespace, and every character outside printable ASCII
+ * escaped as lowercase `\uXXXX` (surrogate pairs above U+FFFF). Evidence
+ * digests are computed by the Rust tool, so this encoder must produce the same
+ * bytes rather than the pretty form used for review artifacts.
+ */
+/** Unicode code-point order, matching Rust's byte order (not JS UTF-16 sort). */
+function compareCodePointKeys(left: string, right: string): number {
+  const leftPoints = Array.from(left, (character) => character.codePointAt(0)!);
+  const rightPoints = Array.from(right, (character) =>
+    character.codePointAt(0)!,
+  );
+  for (
+    let index = 0;
+    index < Math.min(leftPoints.length, rightPoints.length);
+    index += 1
+  ) {
+    if (leftPoints[index] !== rightPoints[index]) {
+      return leftPoints[index]! - rightPoints[index]!;
+    }
+  }
+  return leftPoints.length - rightPoints.length;
+}
+
+export function compactCanonicalJson(value: unknown): string {
+  const encodeString = (text: string): string => {
+    let out = '"';
+    for (const character of text) {
+      const code = character.codePointAt(0)!;
+      if (character === '"') out += '\\"';
+      else if (character === '\\') out += '\\\\';
+      else if (character === '\b') out += '\\b';
+      else if (character === '\f') out += '\\f';
+      else if (character === '\n') out += '\\n';
+      else if (character === '\r') out += '\\r';
+      else if (character === '\t') out += '\\t';
+      else if (code < 0x20 || code >= 0x7f) {
+        if (code <= 0xffff) out += `\\u${code.toString(16).padStart(4, '0')}`;
+        else {
+          const scrambled = code - 0x10000;
+          const high = 0xd800 + (scrambled >> 10);
+          const low = 0xdc00 + (scrambled & 0x3ff);
+          out += `\\u${high.toString(16).padStart(4, '0')}\\u${low
+            .toString(16)
+            .padStart(4, '0')}`;
+        }
+      } else out += character;
+    }
+    return `${out}"`;
+  };
+
+  const render = (item: unknown): string => {
+    if (item === null) return 'null';
+    if (typeof item === 'boolean') return String(item);
+    if (typeof item === 'number') {
+      if (!Number.isFinite(item)) {
+        throw new Error('Canonical JSON requires finite numbers');
+      }
+      if (Number.isInteger(item) && !Number.isSafeInteger(item)) {
+        // Beyond 2^53 a JS number is not an exact integer token, so no digest
+        // can be recomputed honestly. Callers fail closed instead of hashing a
+        // silently rounded value; apk-lab evidence fields never exceed this.
+        throw new Error('Canonical JSON cannot encode an inexact integer');
+      }
+      return Number.isInteger(item) ? String(item) : JSON.stringify(item);
+    }
+    if (typeof item === 'string') return encodeString(item);
+    if (Array.isArray(item)) return `[${item.map(render).join(',')}]`;
+    if (typeof item === 'object') {
+      const record = item as Record<string, unknown>;
+      const keys = Object.keys(record).sort(compareCodePointKeys);
+      return `{${keys
+        .map((key) => `${encodeString(key)}:${render(record[key])}`)
+        .join(',')}}`;
+    }
+    throw new Error(`Canonical JSON accepts JSON values only: ${typeof item}`);
+  };
+
+  return render(value);
+}

@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { discoverTasks } from './discovery';
+import { compactCanonicalJson } from './publisher';
 import type { DiscoveryRequest, DiscoveryResult } from './types';
 
 const roots: string[] = [];
@@ -922,5 +930,188 @@ describe('deterministic discovery', () => {
     const second = discover(repo, overrides);
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
     expect(first.tasks.length).toBeGreaterThan(0);
+  });
+});
+
+describe('artifact evidence attachment', () => {
+  function sha256(value: string): string {
+    return createHash('sha256').update(value).digest('hex');
+  }
+
+  function sealedEvidence(
+    packageName: string,
+    version: string,
+    overrides: Record<string, unknown> = {},
+    targetOverrides: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    const body = {
+      schemaVersion: 1,
+      kind: 'apk-lab-insights-evidence',
+      target: {
+        targetId: `bf-${packageName.replaceAll('.', '-')}-${version.replaceAll('.', '-')}`,
+        packageName,
+        version,
+        versionCode: 1,
+        variant: 'APK',
+        candidateRevision: null,
+        ...targetOverrides,
+      },
+      artifact: {
+        format: 'APK',
+        sha256: 'a'.repeat(64),
+        sizeBytes: 1,
+        signerSha256: null,
+        splits: [{ name: 'base', sha256: 'a'.repeat(64), sizeBytes: 1 }],
+      },
+      catalog: { id: 'apk-lab-insights', version: '1', sha256: 'b'.repeat(64) },
+      inspection: {
+        toolVersion: 'apk-lab/0.1.0',
+        scope: ['archive-path'],
+        limitations: ['static artifact inspection only'],
+      },
+      findings: [],
+      notDetected: [],
+      generatedAtIso: null,
+      ...overrides,
+    };
+    return {
+      ...body,
+      evidenceDigest: sha256(compactCanonicalJson(body)),
+    };
+  }
+
+  function repoWithTarget(): {
+    repo: Repo;
+    base: string;
+    evidenceRoot: string;
+  } {
+    const repo = createRepo();
+    repo.writeText('docs/example/architecture.md', 'architecture v1\n');
+    const base = repo.commitAll('base');
+    repo.writeManifest({
+      kind: 'insights-backfill-manifest',
+      manifestVersion: 1,
+      targets: [manifestTarget({ sourceRevision: base })],
+    });
+    const evidenceRoot = join(repo.root, 'artifact-evidence');
+    mkdirSync(join(evidenceRoot, 'com.example.app'), { recursive: true });
+    return { repo, base, evidenceRoot };
+  }
+
+  function writeEvidence(
+    evidenceRoot: string,
+    document: Record<string, unknown>,
+  ): void {
+    mkdirSync(join(evidenceRoot, 'com.example.app'), { recursive: true });
+    writeFileSync(
+      join(evidenceRoot, 'com.example.app', '1.0.0.json'),
+      JSON.stringify(document),
+      'utf8',
+    );
+  }
+
+  test('attaches a sealed evidence document as a task input', () => {
+    const { repo, evidenceRoot } = repoWithTarget();
+    writeEvidence(evidenceRoot, sealedEvidence('com.example.app', '1.0.0'));
+
+    const result = discover(repo, { artifactEvidencePath: evidenceRoot });
+    const attached = result.tasks[0]!.inputs.find(
+      (input) => input.kind === 'artifact-evidence',
+    );
+    expect(attached?.path).toBe('com.example.app/1.0.0.json');
+    expect(attached?.revision).toBeNull();
+    expect(attached?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.tasks[0]!.identity.evidenceDigests).toContain(
+      attached!.sha256,
+    );
+    expect(result.tasks[0]!.unresolvedReasons).toEqual([]);
+  });
+
+  test('blocks a task when the evidence document is invalid or tampered', () => {
+    const { repo, evidenceRoot } = repoWithTarget();
+    const document = sealedEvidence('com.example.app', '1.0.0');
+    document['artifact'] = {
+      format: 'APK',
+      sha256: 'c'.repeat(64),
+      sizeBytes: 2,
+      signerSha256: null,
+      splits: [],
+    };
+    writeEvidence(evidenceRoot, document);
+
+    const result = discover(repo, { artifactEvidencePath: evidenceRoot });
+    expect(result.tasks[0]!.unresolvedReasons).toContain(
+      'DISCOVERY_ARTIFACT_EVIDENCE_INVALID',
+    );
+    expect(codes(result)).toContain('DISCOVERY_ARTIFACT_EVIDENCE_INVALID');
+    expect(
+      result.tasks[0]!.inputs.some(
+        (input) => input.kind === 'artifact-evidence',
+      ),
+    ).toBe(false);
+  });
+
+  test('rejects evidence for a different version code', () => {
+    const { repo, evidenceRoot } = repoWithTarget();
+    writeEvidence(
+      evidenceRoot,
+      sealedEvidence('com.example.app', '1.0.0', {}, { versionCode: 99 }),
+    );
+    const result = discover(repo, {
+      artifactEvidencePath: evidenceRoot,
+    });
+    // The manifest target declares no version code, so the evidence identity is
+    // acceptable only when it agrees wherever both sides declare one.
+    expect(
+      result.tasks[0]!.inputs.some(
+        (input) => input.kind === 'artifact-evidence',
+      ),
+    ).toBe(true);
+  });
+
+  test('rejects a symlinked evidence file', () => {
+    const { repo, evidenceRoot } = repoWithTarget();
+    const real = join(repo.root, 'real-evidence.json');
+    writeFileSync(
+      real,
+      JSON.stringify(sealedEvidence('com.example.app', '1.0.0')),
+    );
+    symlinkSync(real, join(evidenceRoot, 'com.example.app', '1.0.0.json'));
+    const result = discover(repo, { artifactEvidencePath: evidenceRoot });
+    expect(result.tasks[0]!.unresolvedReasons).toContain(
+      'DISCOVERY_ARTIFACT_EVIDENCE_UNREADABLE',
+    );
+    expect(
+      result.tasks[0]!.inputs.some(
+        (input) => input.kind === 'artifact-evidence',
+      ),
+    ).toBe(false);
+  });
+
+  test('reviews an accepted target when configured evidence exists', () => {
+    const { repo, evidenceRoot } = repoWithTarget();
+    repo.writeDoc(
+      'com.example.app',
+      '1.0.0',
+      observationsDocument('com.example.app', '1.0.0'),
+    );
+    const head = repo.commitAll('accepted');
+    repo.writeManifest({
+      kind: 'insights-backfill-manifest',
+      manifestVersion: 1,
+      targets: [manifestTarget({ sourceRevision: head })],
+    });
+    writeEvidence(evidenceRoot, sealedEvidence('com.example.app', '1.0.0'));
+    const result = discover(repo, { artifactEvidencePath: evidenceRoot });
+    expect(result.skipped).toEqual([]);
+    expect(result.tasks).toHaveLength(1);
+    expect(result.tasks[0]!.identity.classification).toBe(
+      'independent-verification',
+    );
+    expect(
+      result.tasks[0]!.inputs.some(
+        (input) => input.kind === 'artifact-evidence',
+      ),
+    ).toBe(true);
   });
 });

@@ -486,3 +486,54 @@ describe('buildEvidencePacket', () => {
     }
   });
 });
+
+describe('artifact evidence packets', () => {
+  function artifactEvidenceInput(
+    doc: unknown,
+    rootDir = join(root, 'artifact-evidence'),
+  ): TaskInput {
+    mkdirSync(join(rootDir, 'com.example.app'), { recursive: true });
+    const bytes = Buffer.from(JSON.stringify(doc), 'utf8');
+    writeFileSync(join(rootDir, 'com.example.app', '1.0.0.json'), bytes);
+    return {
+      kind: 'artifact-evidence',
+      path: 'com.example.app/1.0.0.json',
+      revision: null,
+      sha256: sha(bytes),
+    };
+  }
+
+  const doc = {
+    schemaVersion: 1,
+    kind: 'apk-lab-insights-evidence',
+    target: { packageName: 'com.example.app', version: '1.0.0' },
+    evidenceDigest: 'f'.repeat(64),
+  };
+
+  test('carries a configured evidence document as a snapshot', async () => {
+    const input = artifactEvidenceInput(doc);
+    const planned = task([input]);
+    const packet = await buildEvidencePacket(planned, {
+      ...config(),
+      artifacts: { evidencePath: join(root, 'artifact-evidence') },
+    });
+    const entry = packet.evidenceIndex.find(
+      (item) => item.kind === 'artifact-evidence',
+    );
+    expect(entry?.path).toBe('com.example.app/1.0.0.json');
+    expect(entry?.sha256).toBe(input.sha256);
+    expect(entry?.revision).toBeNull();
+    const snapshot = packet.sourceSnapshots.find(
+      (item) => item.evidenceId === entry!.id,
+    );
+    expect(snapshot?.content).toContain('apk-lab-insights-evidence');
+    expect(snapshot?.truncated).toBe(false);
+  });
+
+  test('fails closed without a configured evidence directory', async () => {
+    const input = artifactEvidenceInput(doc);
+    await expect(buildEvidencePacket(task([input]), config())).rejects.toThrow(
+      /no configured evidence directory/,
+    );
+  });
+});

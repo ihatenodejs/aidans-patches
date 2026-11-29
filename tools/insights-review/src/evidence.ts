@@ -12,7 +12,7 @@
 // the entry (`truncated`) and in `limitations`; nothing is silently dropped.
 
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readBlobAt } from './git';
@@ -220,6 +220,47 @@ function readDatasetBytes(datasetPath: string, path: string): Buffer {
   return readFileSync(current);
 }
 
+/**
+ * Reads one artifact evidence document under the operator-configured directory,
+ * refusing symlinked segments and escapes exactly like dataset reads. Raw
+ * artifacts never enter this path; only the deterministic evidence JSON does.
+ */
+function readArtifactEvidence(rootPath: string, path: string): Buffer {
+  assertSafeRelativePath(path);
+  // Identity is the canonical root: macOS `/tmp` is itself a symlink, so
+  // requiring a symlink-free path here would reject legitimate temp dirs.
+  // Descendants are still checked below, which is where an escape would occur.
+  let root: string;
+  try {
+    root = realpathSync(rootPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new Error(
+      code === 'ENOENT'
+        ? `artifact evidence directory missing: ${rootPath}`
+        : `artifact evidence directory is unreadable: ${rootPath}`,
+    );
+  }
+  let current = root;
+  for (const part of path.split('/')) {
+    current = join(current, part);
+    let stat: Stats;
+    try {
+      stat = lstatSync(current);
+    } catch {
+      throw new Error(`artifact evidence file missing: ${path}`);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`artifact evidence path traverses a symlink: ${path}`);
+    }
+  }
+  const rel = relative(root, current);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(`artifact evidence path escapes its directory: ${path}`);
+  }
+  return readFileSync(current);
+}
+
 /** Collect implementation IDs cited by prior accepted documents, recursively. */
 function collectImplementationIds(value: unknown, out: Set<string>): void {
   if (Array.isArray(value)) {
@@ -379,15 +420,33 @@ export async function buildEvidencePacket(
     assertSafeRelativePath(input.path);
     const datasetRelative = datasetRelativePath(input.path);
     // A pinned revision is read from Git history regardless of kind; only a
-    // null revision reads the dataset worktree.
+    // null revision reads the dataset worktree. Artifact evidence lives in the
+    // operator-configured directory and is never Git content.
     const revision = input.revision === null ? null : pinnedRevision(input);
-    const bytes =
-      revision === null
+    const isArtifactEvidence = input.kind === 'artifact-evidence';
+    if (isArtifactEvidence && revision !== null) {
+      throw new Error(
+        `artifact evidence ${input.path} must not claim a Git revision`,
+      );
+    }
+    if (isArtifactEvidence && config.artifacts == null) {
+      throw new Error(
+        `artifact evidence ${input.path} has no configured evidence directory`,
+      );
+    }
+    const bytes = isArtifactEvidence
+      ? readArtifactEvidence(config.artifacts!.evidencePath, input.path)
+      : revision === null
         ? readDatasetBytes(datasetPath, datasetRelative)
         : readBlobAt(repositoryRoot, revision, input.path);
     // Index paths identify the bytes they describe: repository-relative when
-    // pinned, dataset-relative when read from the worktree.
-    const indexPath = revision === null ? datasetRelative : input.path;
+    // pinned, dataset-relative when read from the worktree, and the evidence
+    // document's own relative path under the configured directory.
+    const indexPath = isArtifactEvidence
+      ? input.path
+      : revision === null
+        ? datasetRelative
+        : input.path;
     const inputSlices =
       input.kind === 'docs-snapshot' || input.kind === 'source-snapshot'
         ? slicesByInput.get(`${input.path}\u0000${input.revision ?? ''}`)
@@ -537,6 +596,46 @@ export async function buildEvidencePacket(
         sha256: digest,
         note: `prior accepted document for ${task.identity.packageName}`,
       });
+      continue;
+    }
+
+    if (isArtifactEvidence) {
+      if (sourceSnapshots.length >= caps.maxSnapshotsPerPacket) {
+        omittedSnapshots += 1;
+        limitations.push(
+          `omitted artifact evidence ${input.path}: snapshot cap ${caps.maxSnapshotsPerPacket} reached`,
+        );
+        continue;
+      }
+      const allowed = Math.min(caps.maxBytesPerSnapshot, remainingBytes());
+      if (allowed <= 0) {
+        omittedSnapshots += 1;
+        limitations.push(
+          `omitted artifact evidence ${input.path}: total packet byte cap ${caps.maxTotalBytes} reached`,
+        );
+        continue;
+      }
+      const truncated = bytes.byteLength > allowed;
+      const content = truncated
+        ? bytes.subarray(0, allowed).toString('utf8')
+        : bytes.toString('utf8');
+      totalBytes += Buffer.byteLength(content, 'utf8');
+      const evidenceId = nextId();
+      evidenceIndex.push({
+        id: evidenceId,
+        kind: 'artifact-evidence',
+        revision: null,
+        path: indexPath,
+        lineRange: null,
+        sha256: digest,
+        note: 'static artifact evidence document (apk-lab insights)',
+      });
+      sourceSnapshots.push({ evidenceId, content, lineRange: null, truncated });
+      if (truncated) {
+        limitations.push(
+          `truncated artifact evidence ${input.path} to ${allowed} of ${bytes.byteLength} bytes (packet caps)`,
+        );
+      }
       continue;
     }
 

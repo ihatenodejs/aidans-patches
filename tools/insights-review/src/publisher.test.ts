@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -17,6 +18,7 @@ import {
   parseApplyManifest,
   readJsonFile,
   writeDraftReport,
+  compactCanonicalJson,
 } from './publisher';
 import { sha256Hex } from './paths';
 
@@ -326,5 +328,42 @@ describe('draft publishing', () => {
         report: {},
       }),
     ).toThrow(/does not exist/);
+  });
+});
+
+const CANONICAL_FIXTURES = join(
+  import.meta.dir,
+  '..',
+  '..',
+  'apk-lab',
+  'tests',
+  'fixtures',
+  'insights',
+);
+
+function sha256Text(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+describe('compact canonical JSON', () => {
+  test('matches the Rust encoder byte for byte', () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        join(CANONICAL_FIXTURES, 'canonical-sample-safe.json'),
+        'utf8',
+      ),
+    ) as { document: unknown; canonical: string; digest: string };
+    const canonical = compactCanonicalJson(fixture.document);
+    expect(canonical).toBe(fixture.canonical);
+    expect(sha256Text(canonical)).toBe(fixture.digest);
+  });
+
+  test('refuses an integer beyond exact IEEE-754 range', () => {
+    const fixture = JSON.parse(
+      readFileSync(join(CANONICAL_FIXTURES, 'canonical-sample.json'), 'utf8'),
+    ) as { document: unknown };
+    expect(() => compactCanonicalJson(fixture.document)).toThrow(
+      /inexact integer/,
+    );
   });
 });

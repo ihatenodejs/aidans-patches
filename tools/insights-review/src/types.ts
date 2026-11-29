@@ -65,7 +65,11 @@ export interface TaskKey {
 /** Concrete immutable input behind one evidence digest (plan 06 bounded packets). */
 export interface TaskInput {
   kind:
-    'source-snapshot' | 'prior-accepted' | 'docs-snapshot' | 'registry-subset';
+    | 'source-snapshot'
+    | 'prior-accepted'
+    | 'docs-snapshot'
+    | 'registry-subset'
+    | 'artifact-evidence';
   /** Repository-relative path (dataset docs) or exact file path; no traversal. */
   path: string;
   /**
@@ -124,7 +128,8 @@ export type EvidenceKind =
   | 'metadata-subset'
   | 'registry-subset'
   | 'diff-hunk'
-  | 'docs-snapshot';
+  | 'docs-snapshot'
+  | 'artifact-evidence';
 
 export interface EvidenceIndexEntry {
   /** `ev-<seq3>` unique within the packet. */
@@ -560,6 +565,12 @@ export interface DiscoveryRequest {
     string,
     { role: ModelRole; selector: string; modelId: string | null }
   >;
+  /**
+   * Directory holding `apk-lab insights` evidence documents as
+   * `<packageName>/<version>.json`. Absent means every task is
+   * historical-documented and no artifact evidence is attached.
+   */
+  artifactEvidencePath?: string;
   nowMs: number;
 }
 
@@ -611,6 +622,12 @@ export interface ReviewConfig {
     workDir: string;
   };
   limits: ProviderLimitsConfig;
+  /**
+   * Static artifact evidence produced by `apk-lab insights`. Evidence documents
+   * are read from this operator-supplied directory; raw artifacts and the
+   * directory itself never enter Git.
+   */
+  artifacts?: { evidencePath: string } | null;
   /**
    * Benchmark gate (plan 08): unattended bulk runs (`run --pending`) refuse to
    * start until an operator-approved benchmark record is present and its

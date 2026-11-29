@@ -7,8 +7,8 @@
 // dropped. All Git access goes through ./git.ts; the manifest is never written.
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   assertFullCommit,
   blobExistsAt,
@@ -18,6 +18,7 @@ import {
   readBlobAt,
 } from './git';
 import type { DiffPathChange } from './git';
+import { compactCanonicalJson } from './publisher';
 import { computeTaskKey } from './taskkey';
 import type {
   DiscoveryRequest,
@@ -859,6 +860,368 @@ function inputKindForPath(path: string): 'docs-snapshot' | 'source-snapshot' {
   return path.startsWith('docs/') ? 'docs-snapshot' : 'source-snapshot';
 }
 
+/**
+ * Reads one `apk-lab insights` evidence document for a target under the
+ * operator-configured directory. Present-but-invalid documents are a blocker,
+ * never silent absence; absence means historical-documented only.
+ */
+type ArtifactEvidenceStatus =
+  | { state: 'absent' }
+  | { state: 'valid'; relative: string; sha256: string }
+  | { state: 'invalid'; relative: string; code: string };
+
+function readArtifactEvidenceStatus(
+  evidencePath: string | undefined,
+  target: TargetRecord,
+): ArtifactEvidenceStatus {
+  if (evidencePath === undefined) return { state: 'absent' };
+  const relativePath = `${target.packageName}/${target.version}.json`;
+  const parts = [target.packageName, `${target.version}.json`];
+  // The configured root may be reached through an OS symlink (macOS `/tmp`),
+  // so its identity is defined by its canonical target. Descendants must not be
+  // symlinks: those would escape the canonical root.
+  let root: string;
+  try {
+    root = realpathSync(evidencePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { state: 'absent' };
+    return {
+      state: 'invalid',
+      relative: relativePath,
+      code: 'DISCOVERY_ARTIFACT_EVIDENCE_UNREADABLE',
+    };
+  }
+  let current = root;
+  let bytes: Buffer;
+  try {
+    for (const part of parts) {
+      current = join(current, part);
+      if (lstatSync(current).isSymbolicLink()) {
+        return {
+          state: 'invalid',
+          relative: relativePath,
+          code: 'DISCOVERY_ARTIFACT_EVIDENCE_UNREADABLE',
+        };
+      }
+    }
+    const rel = relative(root, current);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      return {
+        state: 'invalid',
+        relative: relativePath,
+        code: 'DISCOVERY_ARTIFACT_EVIDENCE_INVALID',
+      };
+    }
+    bytes = readFileSync(current);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT'
+      ? { state: 'absent' }
+      : {
+          state: 'invalid',
+          relative: relativePath,
+          code: 'DISCOVERY_ARTIFACT_EVIDENCE_UNREADABLE',
+        };
+  }
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    parsed = null;
+  }
+  const document =
+    parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  const digest = document?.['evidenceDigest'];
+  const body =
+    document === null
+      ? null
+      : Object.fromEntries(
+          Object.entries(document).filter(([key]) => key !== 'evidenceDigest'),
+        );
+  // A document whose integers cannot be encoded exactly (beyond 2^53) is
+  // invalid evidence, never a crash and never a silently rounded digest.
+  let recomputed: string | null = null;
+  try {
+    recomputed =
+      body === null
+        ? null
+        : sha256(Buffer.from(compactCanonicalJson(body), 'utf8'));
+  } catch {
+    recomputed = null;
+  }
+  const identity = evidenceTargetFields(document);
+  const valid =
+    document !== null &&
+    document['schemaVersion'] === 1 &&
+    document['kind'] === 'apk-lab-insights-evidence' &&
+    identity !== null &&
+    identity.packageName === target.packageName &&
+    identity.version === target.version &&
+    (target.versionCode === null ||
+      identity.versionCode === null ||
+      identity.versionCode === target.versionCode) &&
+    isEvidenceDocumentShape(document) &&
+    typeof digest === 'string' &&
+    digest === recomputed;
+  return valid
+    ? { state: 'valid', relative: relativePath, sha256: sha256(bytes) }
+    : {
+        state: 'invalid',
+        relative: relativePath,
+        code: 'DISCOVERY_ARTIFACT_EVIDENCE_INVALID',
+      };
+}
+
+function evidenceTargetFields(
+  document: Record<string, unknown> | null,
+): { packageName: string; version: string; versionCode: number | null } | null {
+  const target = document?.['target'];
+  if (target === null || typeof target !== 'object' || Array.isArray(target)) {
+    return null;
+  }
+  const fields = target as Record<string, unknown>;
+  const packageName = fields['packageName'];
+  const version = fields['version'];
+  const versionCode = fields['versionCode'];
+  if (typeof packageName !== 'string' || typeof version !== 'string') {
+    return null;
+  }
+  if (versionCode !== null && !Number.isSafeInteger(versionCode)) return null;
+  return {
+    packageName,
+    version,
+    versionCode: versionCode as number | null,
+  };
+}
+
+/**
+ * Structural gate mirroring `apk-lab`'s `validate_evidence_value`: exact key
+ * sets, ordering, enums and integer ranges. The digest binds the bytes; this
+ * gate keeps a malformed-but-resealed document from being treated as evidence.
+ */
+function isEvidenceDocumentShape(document: Record<string, unknown>): boolean {
+  const sha256Hex = /^[0-9a-f]{64}$/;
+  const candidateRevision = /^[0-9a-f]{40}$/;
+  const nonEmpty = (value: unknown): value is string =>
+    typeof value === 'string' && value.length > 0;
+  const sha = (value: unknown): boolean =>
+    typeof value === 'string' && sha256Hex.test(value);
+  const unsigned = (value: unknown): boolean =>
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    !Object.is(value, -0);
+  const exactKeys = (value: unknown, keys: readonly string[]): boolean => {
+    if (!isRecordWithAll(value)) return false;
+    const actual = Object.keys(value as Record<string, unknown>);
+    return (
+      actual.length === keys.length && keys.every((key) => actual.includes(key))
+    );
+  };
+  const sortedStrings = (value: unknown, allowEmpty: boolean): boolean => {
+    if (!Array.isArray(value)) return false;
+    if (!allowEmpty && value.length === 0) return false;
+    if (!value.every((item) => typeof item === 'string')) return false;
+    return value.every(
+      (item, index) =>
+        index === 0 || (value[index - 1] as string) < (item as string),
+    );
+  };
+
+  if (
+    !exactKeys(document, [
+      'schemaVersion',
+      'kind',
+      'target',
+      'artifact',
+      'catalog',
+      'inspection',
+      'findings',
+      'notDetected',
+      'evidenceDigest',
+      'generatedAtIso',
+    ])
+  )
+    return false;
+  if (document['schemaVersion'] !== 1) return false;
+  if (document['kind'] !== 'apk-lab-insights-evidence') return false;
+
+  const target = document['target'];
+  if (
+    !exactKeys(target, [
+      'targetId',
+      'packageName',
+      'version',
+      'versionCode',
+      'variant',
+      'candidateRevision',
+    ])
+  )
+    return false;
+  const targetRecord = target as Record<string, unknown>;
+  if (!nonEmpty(targetRecord['targetId'])) return false;
+  if (!nonEmpty(targetRecord['packageName'])) return false;
+  if (!nonEmpty(targetRecord['version'])) return false;
+  if (!unsigned(targetRecord['versionCode'])) return false;
+  for (const key of ['variant', 'candidateRevision']) {
+    const value = targetRecord[key];
+    if (value !== null && typeof value !== 'string') return false;
+  }
+  const revision = targetRecord['candidateRevision'];
+  if (typeof revision === 'string' && !candidateRevision.test(revision))
+    return false;
+
+  const artifact = document['artifact'];
+  if (
+    !exactKeys(artifact, [
+      'format',
+      'sha256',
+      'sizeBytes',
+      'signerSha256',
+      'splits',
+    ])
+  )
+    return false;
+  const artifactRecord = artifact as Record<string, unknown>;
+  if (!nonEmpty(artifactRecord['format'])) return false;
+  if (!sha(artifactRecord['sha256'])) return false;
+  if (!unsigned(artifactRecord['sizeBytes'])) return false;
+  const signer = artifactRecord['signerSha256'];
+  if (signer !== null && !sha(signer)) return false;
+  const splits = artifactRecord['splits'];
+  if (!Array.isArray(splits) || splits.length === 0) return false;
+  let previousSplit = '';
+  for (const split of splits) {
+    if (!exactKeys(split, ['name', 'sha256', 'sizeBytes'])) return false;
+    const splitRecord = split as Record<string, unknown>;
+    const name = splitRecord['name'];
+    if (!nonEmpty(name)) return false;
+    if (previousSplit !== '' && previousSplit >= name) return false;
+    previousSplit = name;
+    if (!sha(splitRecord['sha256'])) return false;
+    if (!unsigned(splitRecord['sizeBytes'])) return false;
+  }
+
+  const catalog = document['catalog'];
+  if (!exactKeys(catalog, ['id', 'version', 'sha256'])) return false;
+  const catalogRecord = catalog as Record<string, unknown>;
+  if (!nonEmpty(catalogRecord['id'])) return false;
+  if (!nonEmpty(catalogRecord['version'])) return false;
+  if (!sha(catalogRecord['sha256'])) return false;
+
+  const inspection = document['inspection'];
+  if (!exactKeys(inspection, ['toolVersion', 'scope', 'limitations']))
+    return false;
+  const inspectionRecord = inspection as Record<string, unknown>;
+  if (!nonEmpty(inspectionRecord['toolVersion'])) return false;
+  if (!sortedStrings(inspectionRecord['scope'], true)) return false;
+  if (!sortedStrings(inspectionRecord['limitations'], true)) return false;
+
+  const findings = document['findings'];
+  if (!Array.isArray(findings)) return false;
+  let previousFinding = '';
+  for (const finding of findings) {
+    if (
+      !exactKeys(finding, [
+        'implementationId',
+        'providerId',
+        'category',
+        'party',
+        'presence',
+        'surfaces',
+      ])
+    )
+      return false;
+    const record = finding as Record<string, unknown>;
+    const implementationId = record['implementationId'];
+    if (!nonEmpty(implementationId)) return false;
+    if (previousFinding !== '' && previousFinding >= implementationId)
+      return false;
+    previousFinding = implementationId;
+    const provider = record['providerId'];
+    if (provider !== null && !nonEmpty(provider)) return false;
+    if (!nonEmpty(record['category'])) return false;
+    if (
+      record['party'] !== 'first-party' &&
+      record['party'] !== 'third-party' &&
+      record['party'] !== 'unknown'
+    )
+      return false;
+    if (
+      record['presence'] !== 'candidate' &&
+      record['presence'] !== 'reviewed-static-presence'
+    )
+      return false;
+    const surfaces = record['surfaces'];
+    if (!Array.isArray(surfaces) || surfaces.length === 0) return false;
+    let previousSurface = '';
+    for (const surface of surfaces) {
+      if (!exactKeys(surface, ['surface', 'selector', 'matchCount']))
+        return false;
+      const surfaceRecord = surface as Record<string, unknown>;
+      if (!nonEmpty(surfaceRecord['surface'])) return false;
+      if (!nonEmpty(surfaceRecord['selector'])) return false;
+      const count = surfaceRecord['matchCount'];
+      if (!unsigned(count) || count === 0) return false;
+      const key = `${surfaceRecord['surface'] as string}\u0000${surfaceRecord['selector'] as string}`;
+      if (previousSurface !== '' && previousSurface >= key) return false;
+      previousSurface = key;
+    }
+  }
+
+  const notDetected = document['notDetected'];
+  if (!Array.isArray(notDetected)) return false;
+  let previousAbsent = '';
+  for (const entry of notDetected) {
+    if (!exactKeys(entry, ['implementationId', 'providerId', 'scope']))
+      return false;
+    const record = entry as Record<string, unknown>;
+    const id = record['implementationId'];
+    if (!nonEmpty(id)) return false;
+    if (previousAbsent !== '' && previousAbsent >= id) return false;
+    previousAbsent = id;
+    const provider = record['providerId'];
+    if (provider !== null && !nonEmpty(provider)) return false;
+    if (!sortedStrings(record['scope'], false)) return false;
+  }
+
+  if (!sha(document['evidenceDigest'])) return false;
+  const generated = document['generatedAtIso'];
+  if (generated !== null && typeof generated !== 'string') return false;
+  return true;
+}
+
+function isRecordWithAll(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Attaches valid evidence as an input; invalid/unreadable evidence blocks. */
+function attachArtifactEvidence(
+  sink: InputSink,
+  status: ArtifactEvidenceStatus,
+  target: TargetRecord,
+  diagnostics: Diagnostic[],
+): void {
+  if (status.state === 'absent') return;
+  if (status.state === 'invalid') {
+    sink.unresolved.add(status.code);
+    diagnostics.push({
+      code: status.code,
+      detail: `${target.id}: ${status.relative}`,
+    });
+    return;
+  }
+  addInput(sink, {
+    kind: 'artifact-evidence',
+    path: status.relative,
+    revision: null,
+    sha256: status.sha256,
+  });
+}
+
 function addProvenanceInputs(
   sink: InputSink,
   repositoryRoot: string | null,
@@ -1216,6 +1579,24 @@ export function discoverTasks(request: DiscoveryRequest): DiscoveryResult {
 
     if (document.valid) {
       if (!diff) {
+        // New artifact evidence changes what is known about an accepted target,
+        // so it re-enters review instead of being skipped as already-reviewed.
+        // Invalid or unreadable evidence blocks the same independent check.
+        const evidence = readArtifactEvidenceStatus(
+          request.artifactEvidencePath,
+          target,
+        );
+        if (evidence.state !== 'absent') {
+          drafts.push({
+            target,
+            document,
+            classification: 'independent-verification',
+            reviewType: reviewTypeFor('independent-verification'),
+            unresolvedReasons:
+              evidence.state === 'invalid' ? [evidence.code] : [],
+          });
+          continue;
+        }
         const upToDate =
           target.metadataSha256 !== null &&
           recordedDigest !== null &&
@@ -1277,6 +1658,12 @@ export function discoverTasks(request: DiscoveryRequest): DiscoveryResult {
     if (registry.missing) sink.unresolved.add('DISCOVERY_REGISTRY_MISSING');
     addSourceRevisionChecks(sink, repositoryRoot, target, diagnostics);
     addProvenanceInputs(sink, repositoryRoot, target, diagnostics);
+    attachArtifactEvidence(
+      sink,
+      readArtifactEvidenceStatus(request.artifactEvidencePath, target),
+      target,
+      diagnostics,
+    );
 
     if (document.exists && document.sha256) {
       if (document.valid) {
@@ -1461,7 +1848,10 @@ export function discoverTasks(request: DiscoveryRequest): DiscoveryResult {
       current.task.unresolvedReasons.includes(
         'DISCOVERY_REVERIFICATION_KEY_CYCLE',
       ) ||
-      current.task.unresolvedReasons.includes('DISCOVERY_TASK_KEY_FAILED')
+      current.task.unresolvedReasons.includes('DISCOVERY_TASK_KEY_FAILED') ||
+      current.task.unresolvedReasons.some((reason) =>
+        reason.startsWith('DISCOVERY_ARTIFACT_EVIDENCE_'),
+      )
     ) {
       kept.push(current);
     } else {
