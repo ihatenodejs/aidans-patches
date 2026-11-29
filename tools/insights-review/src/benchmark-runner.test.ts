@@ -19,6 +19,7 @@ import {
   collectBenchmark,
   collectionInputDigest,
   finalizeBenchmark,
+  instructionsFor,
   isPrivateBenchmarkAttestationBundle,
   runBenchmark,
   verifyPrivateBenchmarkAttestation,
@@ -2492,5 +2493,24 @@ describe('private collection diagnostics', () => {
       outputs: Array<{ errorDetail?: string | null }>;
     };
     expect(artifact.outputs.every((entry) => !entry.errorDetail)).toBe(true);
+  });
+});
+
+describe('benchmark instruction policy', () => {
+  test('worker and reviewer prompts come from the policy template', () => {
+    const fixture = FIXTURES[0]!;
+    const worker = instructionsFor(fixture.spec.id, fixture.packet, undefined);
+    expect(worker).toContain(`Benchmark case ${fixture.spec.id}`);
+    expect(worker).toContain('repository.headRevision');
+    expect(worker).toContain('Never split one claim');
+    expect(worker).toContain('Known packet evidence IDs:');
+    expect(worker).not.toContain('{{');
+
+    const reviewer = instructionsFor(fixture.spec.id, fixture.packet, {
+      decision: 'accept',
+    });
+    expect(reviewer).toContain('PROPOSAL_JSON (DATA):');
+    expect(reviewer).toContain('"decision":"accept"');
+    expect(reviewer).not.toContain('{{proposalJson}}');
   });
 });
