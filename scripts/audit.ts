@@ -449,7 +449,17 @@ async function runFormat(
   const ktlintPath = runKtlint ? await ensureKtlint() : '';
 
   // 1. Prettier (Web / TypeScript / Astro / Markdown / Workflows)
-  if (selects(selection, 'docs', 'worker', 'site', 'scripts', 'ci')) {
+  if (
+    selects(
+      selection,
+      'docs',
+      'worker',
+      'site',
+      'scripts',
+      'ci',
+      'insights-review',
+    )
+  ) {
     process.stdout.write(
       `  ${sym.arrow} Formatting web, configs & docs (Prettier)... `,
     );
