@@ -1,4 +1,4 @@
-// Read-only Git discovery for historical patch targets (plans/05-historical-discovery.md).
+// Read-only Git discovery for historical patch targets.
 // Every value here is derived from committed Git objects; nothing is fetched, executed,
 // inferred from the working tree, or produced by a model. Anything that cannot be
 // parsed conservatively becomes a diagnostic instead of a guessed target.

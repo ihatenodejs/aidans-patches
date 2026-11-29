@@ -1,4 +1,4 @@
-// Shared wire types for historical discovery (plans/05-historical-discovery.md).
+// Shared wire types for historical discovery.
 // Frozen by the orchestrator before worker dispatch; implementations must not
 // invent alternates. Structural constraints are enforced by the consuming
 // modules' validation; string unions here do not encode bounds. All ordering

@@ -1,6 +1,6 @@
 # ADR-0005: Release binding and publication
 
-Status: Adopted for milestone implementation by the AI principal engineer on 2026-11-27; maintainer approval not asserted.
+Status: Proposed
 Date: 2026-11-27
 Contract: insights contract v1 §IDENTITY, §COVERAGE, §SERIALIZATION/IO
 Protected settings and deployment approval remain separate.
@@ -64,7 +64,7 @@ and an existing published release without cutting another bundle. It must
 validate the exact pair, redaction, source and claim decisions, and public
 export digest before publication. Stable and dev promotions are independent;
 research in an integration branch is not public merely because it merged.
-The protected promotion mechanism is future work in plan 12, not an existing
+The protected promotion mechanism is future work, not an existing
 workflow or a grant of deployment permission.
 
 A dev claim promoted to stable is a new stable record with `promotedFrom` set

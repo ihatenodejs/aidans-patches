@@ -1,5 +1,5 @@
-// Deterministic backfill-manifest construction over a historical DiscoveryReport
-// (plans/05-historical-discovery.md). No inference, no model calls, no Git access:
+// Deterministic backfill-manifest construction over a historical DiscoveryReport.
+// No inference, no model calls, no Git access:
 // every fact is either copied from report evidence or reported as unresolved.
 import { readFileSync } from 'node:fs';
 import { canonicalJson } from './canonical';

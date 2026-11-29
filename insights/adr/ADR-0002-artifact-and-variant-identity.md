@@ -1,6 +1,6 @@
 # ADR-0002: Artifact and variant identity
 
-Status: Adopted for milestone implementation by the AI principal engineer on 2026-11-27; maintainer approval not asserted.
+Status: Proposed
 Date: 2026-11-27
 Contract: insights contract v1 §IDENTITY, §OBSERVATION, §SERIALIZATION/IO
 Protected settings and deployment approval remain separate.

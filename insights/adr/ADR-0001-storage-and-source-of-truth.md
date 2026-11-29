@@ -1,6 +1,6 @@
 # ADR-0001: Storage and source of truth
 
-Status: Adopted for milestone implementation by the AI principal engineer on 2026-11-27; maintainer approval not asserted.
+Status: Proposed
 Date: 2026-11-27
 Contract: insights contract v1 §CANONICAL LAYOUT, §IDENTITY, §SERIALIZATION/IO
 Protected settings and deployment approval remain separate.

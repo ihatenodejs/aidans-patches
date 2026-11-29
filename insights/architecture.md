@@ -1,13 +1,9 @@
 # Insights subsystem architecture
 
-This engineering contract for the Git-tracked insights research dataset
-implements the design work in
-[`plans/01-architecture-and-invariants.md`](../plans/01-architecture-and-invariants.md).
-Adopted for milestone implementation by the AI principal engineer on 2026-11-27;
-maintainer approval not asserted. Protected settings and deployment approval
-remain separate. Schema, registry and local dataset checks exist; metadata
-applicability, trusted history comparison and publication enforcement remain
-planned, not established by those checks.
+This engineering contract describes the Git-tracked insights research dataset.
+Schema, registry and local dataset checks exist; metadata applicability, trusted
+history comparison and publication enforcement are not established by those
+checks. Protected settings and deployment approval remain separate.
 
 The canonical paths are:
 
@@ -88,7 +84,7 @@ historical seed slugs are unchanged.
 
 Every observation also records analysis scope, confidence rationale, tool and
 catalog revision, provenance timestamps, and app-specific party classification
-(ADR-0004; plan 02). These are required fields, not derived from presence or
+(ADR-0004). These are required fields, not derived from presence or
 coverage. Missing provenance fails validation; it is never filled by a schema
 default or inferred from the record author.
 
@@ -136,9 +132,9 @@ flowchart LR
     S --> V
     P -.->|planned read-only snapshot join| V
 
-    V -.->|planned publication-ready view| C1[Site data layer<br/>future, plans 13–16]
-    V -.->|planned reviewed scope and evidence| C2[Review engine<br/>future, plans 06–08, 17]
-    V -.->|planned fail-closed checks| GATE[CI and publication gate<br/>future, plan 12]
+    V -.->|planned publication-ready view| C1[Site data layer<br/>not implemented]
+    V -.->|planned reviewed scope and evidence| C2[Review engine<br/>implemented; unattended runs blocked]
+    V -.->|planned fail-closed checks| GATE[CI and publication gate<br/>not implemented]
     C1 --> PUB[Public pages and reports]
     GATE --> PUB
 ```
@@ -152,16 +148,16 @@ the future site must consume only a publication-validated derived view.
 
 ## Subsystem boundaries and ownership
 
-| Module                  | Owner               | Paths                                                                                                                                       | Responsibility                                                                                                                             | State                                               |
-| ----------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
-| Schema and validation   | Schema owner        | `insights/schema/`, `scripts/insights/types.ts`, `scripts/insights/ids.ts`, `scripts/insights/validate.ts`, `scripts/insights/canonical.ts` | Entity schemas, ID grammar, canonical serialization and local validation; trusted history and release checks are separate.                 | Local implementation exists; broader checks planned |
-| Registry                | Registry owner      | `insights/registry/`, `scripts/insights/registry.ts`                                                                                        | Provider, implementation, and taxonomy records; alias normalization and collision rejection.                                               | Local implementation exists                         |
-| Dataset and history     | Dataset owner       | `insights/apps/`, `insights/historical/`, `scripts/insights/dataset.ts`                                                                     | Local dataset loading and checks; full release applicability and publication eligibility require future checks.                            | Local implementation exists; plans 05, 10, 12       |
-| Artifact evidence       | APK Lab owner       | `tools/apk-lab/`                                                                                                                            | Produces reproducible static/dynamic evidence, artifact and signer digests, and bounded observations. Never commits proprietary artifacts. | Existing CLI; plan 09                               |
-| Review engine           | Review owner        | `tools/insights-review/`                                                                                                                    | Asynchronous review workers consuming validated data and producing proposals. No direct writes to `insights/` or release metadata.         | Future, plans 06–08, 17                             |
-| Site integration        | Site owner          | `site/src/data/insights.ts`, `site/src/components/insights/`, `site/src/pages/insights/`                                                    | Deterministic presentation of the validated view only. Must not recompute coverage or invent effective records.                            | Future, plans 13–16                                 |
-| CI and publication gate | Release/CI owner    | `.github/workflows/`, `scripts/`                                                                                                            | Enforce validation and redaction at merge, release, and stable publication boundaries. No model calls in mandatory CI.                     | Future, plan 12                                     |
-| Compiled metadata       | Patch build/release | `patches/src/main/kotlin/util/PatchListGenerator.kt`, root `patches-list.json`                                                              | Sole authority for patch names, targets, options, dependencies, and application signatures. Generated, never hand-edited.                  | Existing                                            |
+| Module                  | Owner               | Paths                                                                                                                                       | Responsibility                                                                                                                             | State                                                                              |
+| ----------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| Schema and validation   | Schema owner        | `insights/schema/`, `scripts/insights/types.ts`, `scripts/insights/ids.ts`, `scripts/insights/validate.ts`, `scripts/insights/canonical.ts` | Entity schemas, ID grammar, canonical serialization and local validation; trusted history and release checks are separate.                 | Local implementation exists; broader checks planned                                |
+| Registry                | Registry owner      | `insights/registry/`, `scripts/insights/registry.ts`                                                                                        | Provider, implementation, and taxonomy records; alias normalization and collision rejection.                                               | Local implementation exists                                                        |
+| Dataset and history     | Dataset owner       | `insights/apps/`, `insights/historical/`, `scripts/insights/dataset.ts`                                                                     | Local dataset loading and checks; full release applicability and publication eligibility require future checks.                            | Local implementation exists; release and publication checks not implemented        |
+| Artifact evidence       | APK Lab owner       | `tools/apk-lab/`                                                                                                                            | Produces reproducible static/dynamic evidence, artifact and signer digests, and bounded observations. Never commits proprietary artifacts. | Existing CLI; privacy evidence not integrated                                      |
+| Review engine           | Review owner        | `tools/insights-review/`                                                                                                                    | Asynchronous review workers consuming validated data and producing proposals. No direct writes to `insights/` or release metadata.         | Implemented; unattended execution blocked until a verified provider sandbox exists |
+| Site integration        | Site owner          | `site/src/data/insights.ts`, `site/src/components/insights/`, `site/src/pages/insights/`                                                    | Deterministic presentation of the validated view only. Must not recompute coverage or invent effective records.                            | Not implemented                                                                    |
+| CI and publication gate | Release/CI owner    | `.github/workflows/`, `scripts/`                                                                                                            | Enforce validation and redaction at merge, release, and stable publication boundaries. No model calls in mandatory CI.                     | Not implemented                                                                    |
+| Compiled metadata       | Patch build/release | `patches/src/main/kotlin/util/PatchListGenerator.kt`, root `patches-list.json`                                                              | Sole authority for patch names, targets, options, dependencies, and application signatures. Generated, never hand-edited.                  | Existing                                                                           |
 
 Boundary rules:
 

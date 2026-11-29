@@ -1,6 +1,6 @@
 # ADR-0003: Patch coverage identity
 
-Status: Adopted for milestone implementation by the AI principal engineer on 2026-11-27; maintainer approval not asserted.
+Status: Proposed
 Date: 2026-11-27
 Contract: insights contract v1 §IDENTITY, §COVERAGE, §CLOSED ENUMS
 Protected settings and deployment approval remain separate.

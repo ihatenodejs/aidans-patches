@@ -1,4 +1,4 @@
-// Synthetic Git repository builder for insights tests (plan 05 verification:
+// Synthetic Git repository builder for insights tests covering
 // renames, merges, prerelease/backmerge, stale generated JSON, constants
 // indirection, reintroduced targets, shallow histories). Test infrastructure
 // only; never imported by production modules. All commits use fixed author

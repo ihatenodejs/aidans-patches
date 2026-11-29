@@ -1,6 +1,6 @@
 # ADR-0006: Privacy and redaction
 
-Status: Adopted for milestone implementation by the AI principal engineer on 2026-11-27; maintainer approval not asserted.
+Status: Proposed
 Date: 2026-11-27
 Contract: insights contract v1 §PRIVACY, §CLOSED ENUMS, §OBSERVATION
 Protected settings and deployment approval remain separate.
@@ -95,12 +95,12 @@ instruction to defeat it. Presence, coverage, and verification remain separate
 - `scripts/insights/validate.ts` must fail closed on forbidden evidence forms:
   absolute or escaping paths, mutable Git refs, missing commit pins, malformed
   digests, and evidence entries that embed artifact bytes or obvious secrets.
-- Publication (plan 12 and later) consumes only the validated, redacted view.
+- Publication consumes only the validated, redacted view.
   Unvalidated or unreviewed artifacts are never published.
 - Redaction preserves meaning: a redacted ref must still identify an immutable
   source or digest, and a redacted note must not turn a documented observation
   into an unsupported one.
-- Future APK Lab evidence (plan 09) supplies digests, hashes, and bounded
+- Future APK Lab evidence supplies digests, hashes, and bounded
   observations. It must not commit raw artifacts into `insights/`.
 
 ## Consequences

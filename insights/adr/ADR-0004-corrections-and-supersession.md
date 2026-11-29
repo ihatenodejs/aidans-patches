@@ -1,6 +1,6 @@
 # ADR-0004: Corrections and supersession
 
-Status: Adopted for milestone implementation by the AI principal engineer on 2026-11-27; maintainer approval not asserted.
+Status: Proposed
 Date: 2026-11-27
 Contract: insights contract v1 §OBSERVATION, §COVERAGE, §SERIALIZATION/IO
 Protected settings and deployment approval remain separate.
@@ -68,7 +68,7 @@ identity, claim, and evidence fields:
   inherited from, or projected onto, the implementation registry's global
   `ownership` field.
 
-These fields are required by the plan 02 schema. Unknown provenance is
+These fields are required by the contract schema. Unknown provenance is
 represented explicitly where the schema permits; it is never omitted, silently
 defaulted, or promoted by a schema default. A corrected observation restates its
 scope and rationale; it does not inherit them by reference.

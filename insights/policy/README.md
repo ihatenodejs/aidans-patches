@@ -1,6 +1,6 @@
 # Enforcement policy record
 
-`enforcement.json` is the approved enforcement policy for the insights dataset. Maintainer Aidan approved the seed baseline and this policy in-session on 2026-11-27. The record binds to the exact digests it lists; it takes repository-binding effect when committed, and any later dataset or metadata change requires re-approval or a scoped approved exception recorded here.
+`enforcement.json` is the approved enforcement policy for the insights dataset. Maintainer Aidan approved the seed baseline and this policy on 2026-11-27. The record binds to the exact digests it lists; it takes repository-binding effect when committed, and any later dataset or metadata change requires re-approval or a scoped approved exception recorded here.
 
 ## Schema
 
