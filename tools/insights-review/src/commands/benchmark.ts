@@ -2197,9 +2197,14 @@ export async function benchmarkCommand(
   const tokensPerCall =
     config.limits.maxInputTokensPerRequest +
     config.limits.maxOutputTokensPerRequest;
+  // One case may issue several requests, so a per-case bound of a single
+  // request's cap fails correct answers that merely took more turns. The
+  // attempt's request cap is the real ceiling; use it for both the per-case and
+  // aggregate token thresholds instead of inventing a separate number.
+  const maxCaseTokens = tokensPerCall * config.limits.maxRequestsPerAttempt;
   const thresholds: BenchmarkRunInput['thresholds'] = {
     maxFailureRate: 0,
-    maxTotalTokens: tokensPerCall,
+    maxTotalTokens: maxCaseTokens * BENCHMARK_CASE_IDS.length,
     maxTimeMs: config.limits.wallTimeMsPerAttempt,
     cases: Object.fromEntries(
       BENCHMARK_CASES.map((spec) => [
@@ -2207,7 +2212,7 @@ export async function benchmarkCommand(
         {
           minAccuracy: 0.8,
           minAccuracyDeltaVsBaseline: 0,
-          maxTotalTokens: tokensPerCall,
+          maxTotalTokens: maxCaseTokens,
           maxTimeMs: config.limits.wallTimeMsPerAttempt,
           maxFailures: 0,
         },

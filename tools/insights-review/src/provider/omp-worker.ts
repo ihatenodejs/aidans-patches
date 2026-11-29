@@ -624,6 +624,24 @@ function validateReviewDecision(
 }
 
 /**
+ * Rejection text for a submission that must not be accepted yet, or null when
+ * the shape is acceptable. Kept separate from the tool handler so the
+ * resubmit contract is unit-testable without a live session.
+ */
+export function submissionRejection(
+  role: ModelRole,
+  encoded: string,
+  bytes: number,
+): string | null {
+  if (bytes > MAX_SUBMITTED_OUTPUT_BYTES) {
+    return `submitted output exceeds ${MAX_SUBMITTED_OUTPUT_BYTES} bytes; trim findings and resubmit`;
+  }
+  const verdict = validateRoleOutput(role, encoded);
+  if (verdict.ok) return null;
+  return `output rejected: ${verdict.reason}; fix the shape and call submit_findings again`;
+}
+
+/**
  * Validates one submitted reply against the shape its role must return.
  *
  * Extractors and analysts return a WorkerOutput envelope (deep validation
@@ -877,11 +895,15 @@ function createEvidenceTools(
         if (typeof encoded !== 'string') {
           return textResult('submitted output must be JSON-serializable');
         }
-        if (Buffer.byteLength(encoded, 'utf8') > MAX_SUBMITTED_OUTPUT_BYTES) {
-          return textResult(
-            `submitted output exceeds ${MAX_SUBMITTED_OUTPUT_BYTES} bytes; trim findings and resubmit`,
-          );
-        }
+        // Reject a wrong shape while the model can still fix it. Without this,
+        // one missing or mistyped field burns the whole attempt: the tool says
+        // "accepted", the run ends, and post-run validation fails the case.
+        const rejection = submissionRejection(
+          request.role,
+          encoded,
+          Buffer.byteLength(encoded, 'utf8'),
+        );
+        if (rejection !== null) return textResult(rejection);
         state.output = params.output;
         state.submitted = true;
         return textResult('findings accepted');

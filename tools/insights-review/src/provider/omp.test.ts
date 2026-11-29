@@ -36,6 +36,7 @@ import {
   recordEvidenceRequest,
   runAccountedSession,
   selectModelSession,
+  submissionRejection,
   validateRoleOutput,
   type AccountedSession,
 } from './omp-worker';
@@ -1991,5 +1992,35 @@ describe('buildSessionOptions cwd independence', () => {
     expect(options.sessionManager!.getCwd()).not.toBe(
       configured.provider.workDir,
     );
+  });
+});
+
+describe('submit_findings rejection', () => {
+  test('returns a fixable rejection for a wrong envelope and accepts a valid one', () => {
+    const validOutput = {
+      kind: 'observation-proposal',
+      proposals: [],
+      evidenceIds: [],
+      requestedEvidence: [],
+      uncertainty: { level: 'low', reasons: [] },
+      noImpactReason: null,
+      notes: null,
+    };
+    const malformed = JSON.stringify({
+      ...validOutput,
+      requestedEvidence: null,
+    });
+    const rejection = submissionRejection(
+      'extractor',
+      malformed,
+      Buffer.byteLength(malformed, 'utf8'),
+    );
+    expect(rejection).toContain('requestedEvidence');
+    expect(rejection).toContain('submit_findings again');
+
+    const valid = JSON.stringify(validOutput);
+    expect(
+      submissionRejection('extractor', valid, Buffer.byteLength(valid, 'utf8')),
+    ).toBeNull();
   });
 });
