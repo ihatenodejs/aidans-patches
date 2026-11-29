@@ -490,6 +490,112 @@ cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-la
 cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- manifest path/to/app.apkm --type provider --json -
 ```
 
+### `insights` — Static Catalog Detection, Evidence, Verification & Reports
+
+Runs exact static selectors from `tools/apk-lab/insights/catalog-v1.json` against an artifact's DEX class descriptors, DEX string table, and APK member paths. Reviewed labels join against the canonical registry at `insights/registry/implementations.json`. The command never executes the target, observes traffic, inspects runtime behavior, or claims a patch works; it creates no workspace.
+
+```bash
+# Scan an artifact and emit the static detection report
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights scan path/to/app.apkm
+
+# Record a target-scoped evidence document
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights evidence path/to/app.apkm \
+  --target geocaching-play \
+  --package com.example.app \
+  --version 1.2.3 \
+  --variant config.arm64_v8a \
+  --candidate-revision 0123456789abcdef0123456789abcdef01234567 \
+  --json evidence/geocaching-1.2.3.json
+
+# Verify the document alone, then re-inspect the artifact bytes
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights verify evidence/geocaching-1.2.3.json --json
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights verify evidence/geocaching-1.2.3.json \
+  --artifact path/to/app.apkm
+
+# Compare two records or aggregate one app's records
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights compare older.json newer.json --json
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights report evidence/*.json \
+  --app com.example.app \
+  --json
+```
+
+**Evidence document:** `insights evidence` writes exactly these keys:
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "apk-lab-insights-evidence",
+  "target": {
+    "targetId": "geocaching-play",
+    "packageName": "com.example.app",
+    "version": "1.2.3",
+    "versionCode": 123,
+    "variant": "config.arm64_v8a",
+    "candidateRevision": null
+  },
+  "artifact": {
+    "format": "APKM",
+    "sha256": "<64 hex>",
+    "sizeBytes": 123456,
+    "signerSha256": "<64 hex or null>",
+    "splits": [{ "name": "base", "sha256": "<64 hex>", "sizeBytes": 1 }]
+  },
+  "catalog": { "id": "apk-lab-insights", "version": "1", "sha256": "<64 hex>" },
+  "inspection": {
+    "toolVersion": "apk-lab/0.1.0",
+    "scope": ["archive-path", "dex-class", "dex-string"],
+    "limitations": ["..."]
+  },
+  "findings": [
+    {
+      "implementationId": "firebase-analytics",
+      "providerId": "google",
+      "category": "analytics",
+      "party": "third-party",
+      "presence": "reviewed-static-presence",
+      "surfaces": [
+        {
+          "surface": "dex-class",
+          "selector": "Lcom/google/firebase/analytics/FirebaseAnalytics;",
+          "matchCount": 1
+        }
+      ]
+    }
+  ],
+  "notDetected": [
+    {
+      "implementationId": "firebase-crashlytics",
+      "providerId": "google",
+      "scope": ["dex-class"]
+    }
+  ],
+  "evidenceDigest": "<64 hex>",
+  "generatedAtIso": null
+}
+```
+
+Objects are emitted with canonical (UTF-8 ascending) key order. Findings sort by `implementationId`; surfaces by `surface` then `selector`; `notDetected` by `implementationId`; split rows by `name`; `scope` and `limitations` are sorted. Splits are exactly the inspected splits (a plain APK is one `base` row), and the file contains no filesystem paths, artifact bytes, timestamps, or credentials.
+
+**Presence and absence semantics:**
+
+- `reviewed-static-presence` is emitted only when `implementationId` exists in `insights/registry/implementations.json`. Every other catalog match is `candidate`.
+- `notDetected` lists only reviewed catalog implementations whose selectors were evaluated in scope and did not match. It is never a global "not installed" claim, and a registry implementation with no catalog signature produces no absence row.
+- `party` records `first-party` or `third-party` from reviewed registry ownership; an unregistered catalog candidate records `unknown`.
+- `candidateRevision` is `null` when `--candidate-revision` is omitted. When supplied, it must be exactly 40 lowercase hexadecimal characters; any other value is a usage error (`2`). It is stored in `target.candidateRevision` and participates in `evidenceDigest` like every other target field.
+- Every document states static inspection only, no traffic or runtime observation, and no patch-effect evidence. `generatedAtIso` is `null` by default; no timestamp is retained.
+- Selectors are exact matches. A generic string such as `analytics` cannot match a specific class descriptor or string selector.
+- `evidence` asserts the target. `--package` and `--version` must equal the artifact's package and version name, and `--variant`, when present, must equal the artifact's container format (`APK`, `APKM`, `XAPK`, `APKS`) or one of its split names; otherwise the command exits `3`.
+
+**Incomplete DEX evaluation:** every `.dex` member is structurally checked before its string, type and class tables are read. If any member is truncated or malformed, the run records a limitation naming the split and DEX member, suppresses `notDetected` claims for `dex-class` and `dex-string`, and narrows each affected implementation's `notDetected.scope` to surfaces that were fully evaluated (for example `["archive-path"]`). Matches from still-parseable DEX members are reported normally. If DEX members exist but none can be parsed, the command fails closed with exit `3`; an artifact with no DEX members is not treated as malformed. Existing inspection warnings are copied into `inspection.limitations` rather than discarded.
+
+**Verification:** `insights verify` always recomputes the evidence digest and joins the recorded catalog id, version, and canonical SHA-256 against the available catalog, then checks reviewed/candidate labels and selector scopes against the registry-backed catalog. With `--artifact`, it re-inspects the artifact and recomputes the artifact and per-split SHA-256 and sizes, then checks package, version name, version code, and variant against the recorded target. Missing splits, changed bytes, a changed catalog, or a tampered document fail closed with exit `3`. `candidateRevision` is not required for verification: both `null` and a valid 40-character lowercase hex revision are accepted, while an invalid revision fails closed. Verification without `--artifact` checks document and catalog integrity only.
+
+**Comparison and reporting:** `insights compare` accepts two evidence documents and reports deterministic identity rows (target and artifact fields), added and removed findings, presence-label transitions, and matched-surface changes. Changed identity rows are still emitted for every field with both values, so consumers can diff without guessing. `insights report` accepts one or more evidence documents for one `--app`, sorts targets by version code, version, variant, target id, and evidence digest, and emits an implementation matrix sorted by implementation id. An implementation observed only through `notDetected` has no finding category, so its report row records `category: null`. Duplicate evidence digests or disagreeing provider/category labels fail closed.
+
+**Catalog format:** `catalog-v1.json` is `{schemaVersion, kind: "apk-lab-insights-catalog", catalogId, catalogVersion, implementations: [{implementationId, providerId, category, selectors: [{surface, selector}]}]}`. Surfaces are `archive-path`, `dex-class`, and `dex-string`. Catalog `providerId` and `category` must agree with the reviewed registry when the implementation is registered, and selectors are unique per implementation. The catalog digest is SHA-256 over canonical JSON, so formatting alone does not change evidence references.
+
+**Exit Codes:** `0` success; `2` usage, missing artifact/evidence file, or unavailable host tool; `3` invalid or tampered evidence, unsafe artifact, unparseable DEX when none could be parsed, catalog/registry integrity failure, digest mismatch, missing split, or target/variant mismatch; `4` filesystem failure. Domain failures print `Insights error: ...` on stderr and write no success output.
+
 ### `fixtures` — Private R2 Cloud Fixtures
 
 Manages the two-slot private R2 storage architecture (`fixtures/<package>/latest` and `fixtures/<package>/target`). `fixtures info` displays role, version name/code, first 16 SHA-256 characters, signing-certificate SHA-256, and acquisition source. In CI compatibility runs, `target` is the active verified fixture slot, while `latest` acts as a storage and acquisition fallback.
@@ -596,7 +702,7 @@ Features:
 security and workspace management plus `setup`, `doctor`, `inspect`, `clean`,
 `analyze`, `compare`, `check`, `deploy`, `monitor`, `crash-trace`, `asm`,
 `il2cpp`, `unity`, `inspect-code`, `validate-smali`, `res`, `strings`,
-`manifest`, `fixtures`, `acquire`, `play-accounts`, `ui`, `selftest`, and the
+`manifest`, `insights`, `fixtures`, `acquire`, `play-accounts`, `ui`, `selftest`, and the
 compatibility `ci matrix|start|run` entrypoints. It never invokes Python.
 
 ```bash

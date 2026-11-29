@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "kind": "apk-lab-insights-catalog",
+  "catalogId": "apk-lab-insights",
+  "catalogVersion": "1",
+  "implementations": [
+    {
+      "implementationId": "amplitude-analytics",
+      "providerId": "amplitude",
+      "category": "analytics",
+      "selectors": [
+        {
+          "surface": "dex-class",
+          "selector": "Lcom/amplitude/api/AmplitudeClient;"
+        }
+      ]
+    },
+    {
+      "implementationId": "facebook-app-events",
+      "providerId": "meta",
+      "category": "analytics",
+      "selectors": [
+        {
+          "surface": "dex-class",
+          "selector": "Lcom/facebook/appevents/AppEventsLogger;"
+        }
+      ]
+    },
+    {
+      "implementationId": "firebase-analytics",
+      "providerId": "google",
+      "category": "analytics",
+      "selectors": [
+        {
+          "surface": "dex-class",
+          "selector": "Lcom/google/firebase/analytics/FirebaseAnalytics;"
+        }
+      ]
+    },
+    {
+      "implementationId": "firebase-crashlytics",
+      "providerId": "google",
+      "category": "diagnostics",
+      "selectors": [
+        {
+          "surface": "dex-class",
+          "selector": "Lcom/google/firebase/crashlytics/FirebaseCrashlytics;"
+        }
+      ]
+    },
+    {
+      "implementationId": "firebase-performance",
+      "providerId": "google",
+      "category": "diagnostics",
+      "selectors": [
+        {
+          "surface": "dex-class",
+          "selector": "Lcom/google/firebase/perf/FirebasePerformance;"
+        }
+      ]
+    }
+  ]
+}
