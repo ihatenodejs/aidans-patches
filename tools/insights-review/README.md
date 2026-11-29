@@ -139,6 +139,30 @@ keys, so accepted work is never silently reused. The CLI still accepts explicit
 `--prompt-policy-digest` / `--schema-policy-digest` overrides. A missing prompt
 directory or file fails closed rather than falling back to a fixed marker.
 
+### Historical backfill
+
+`backfill --mode plan|report|run` groups deterministic discovery output into one
+batch per app. `plan` orders current/supported work before version transitions
+and remaining classifications, excludes unresolved and terminal work from the
+dispatch cap, and reports every skipped task with its reason. `report` shows
+per-app discovered, accepted, stale, blocked, failed, unresolved and skipped
+counts from the disposable ledger, every remaining gap with its reason and
+evidence scope, budget telemetry and a resume command. `run` dispatches selected
+batches through the same controller — never a second provider loop — and exits
+`3` while work remains.
+
+Fake-provider `run` is dry-run by construction: synthetic runs never persist
+accepted research. Real unattended dispatch requires the benchmark gate and the
+production provider refusal, both unchanged.
+
+Artifact evidence from `apk-lab insights` is attached when `artifacts.evidencePath`
+is configured, as `<packageName>/<version>.json` under that directory. The
+document is fully validated and its digest recomputed before it enters a task's
+identity, so a present-but-invalid document blocks the target instead of being
+treated as absent. Accepted targets re-enter independent verification when new
+artifact evidence exists. Evidence is read from the configured directory only;
+raw artifacts never enter Git.
+
 ### Evidence packets
 
 Packets are bounded: per-snapshot and total byte caps, a snapshot cap, and

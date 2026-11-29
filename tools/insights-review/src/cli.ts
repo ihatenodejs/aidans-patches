@@ -8,6 +8,7 @@ import { loadConfig } from './config';
 import { canonicalJson } from './publisher';
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from './types';
 import { applyCommand } from './commands/apply';
+import { backfillCommand } from './commands/backfill';
 import { benchmarkCommand } from './commands/benchmark';
 import { diffCommand } from './commands/diff';
 import { discoverCommand } from './commands/discover';
@@ -34,6 +35,7 @@ Commands:
   status     Show ledger task/run summary
   plan       Dry-run scheduling report; requires --dry-run (no model)
   run        Execute pending work; requires --app <package> or --pending
+  backfill   Historical backfill: plan batches, report gaps, or run bounded work
   diff       Bounded Git diff; requires --base <sha> and --head <sha>
   resume     Continue pending/interrupted work from the ledger
   results    Inspect persisted tasks, results summary and ledger export
@@ -70,6 +72,13 @@ const COMMANDS: Record<string, CommandEntry> = {
   run: {
     handler: runCommand,
     help: commandHelp('run', '--app <package> | --pending'),
+  },
+  backfill: {
+    handler: backfillCommand,
+    help: commandHelp(
+      'backfill',
+      '--mode plan|report|run [--app <package>]... [--max-tasks <n>] [--out <dir>] [--json <path>]',
+    ),
   },
   diff: {
     handler: diffCommand,
@@ -132,7 +141,10 @@ async function resolveDeps(
   io: CommandIo,
 ): Promise<CommandDeps> {
   const needsController =
-    command === 'plan' || command === 'run' || command === 'resume';
+    command === 'plan' ||
+    command === 'run' ||
+    command === 'resume' ||
+    command === 'backfill';
   const base: CommandDeps = {
     loadConfig,
     nowMs: () => Date.now(),
