@@ -216,6 +216,27 @@ jobs:
           if [ "$NATIVE_SELECTED" = "true" ]; then args+=(--scope native); fi
           bun scripts/audit.ts all "${args[@]}"
 
+      # Research/bundle consistency against the committed metadata. This does
+      # not replace the Android artifact build above, which remains the bundle
+      # authority: the gate has no fresh Gradle build and no research export,
+      # so it only rejects researched packages whose current targets lack a
+      # contract-valid observations document, and manifests whose recorded head
+      # is not an ancestor of the verified commit with no insights/ changes.
+      # A stale manifest must be regenerated with
+      # `bun run insights:discover --write`.
+      - name: Verify release research consistency
+        env:
+          CHANNEL: ${{ github.ref == 'refs/heads/release/main' && 'stable' || 'dev' }}
+        run: |
+          set -euo pipefail
+          bun scripts/insights/release-gate.ts \
+            --dataset insights \
+            --metadata patches-list.json \
+            --manifest insights/historical/backfill-manifest.json \
+            --repository-root "${{ github.workspace }}" \
+            --dataset-commit "${{ github.sha }}" \
+            --channel "$CHANNEL"
+
   release:
     name: Release
     needs: [verify]
