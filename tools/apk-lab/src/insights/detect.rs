@@ -1,24 +1,30 @@
 //! Artifact scanning: one full inspection plus static selector evaluation.
 //!
 //! The archive layer validates the container and materializes each split once;
-//! this module then reads each materialized APK's member names and DEX tables.
-//! No command helper re-inspects the artifact.
+//! this module then reads each materialized APK's member names, DEX tables and
+//! decoded manifest permissions/components. No command helper re-inspects the
+//! artifact, and manifest decoding reuses the shared parsers in
+//! [`crate::manifest`] and [`crate::inspection`].
 
 use super::{
     container_type_label, inspection_summary, Catalog, CatalogRef, Finding, FindingSurface,
-    InsightsPaths, InspectionSummary, NotDetected, Presence, SplitSummary, Surface, SCAN_KIND,
-    SCHEMA_VERSION,
+    InsightsPaths, InspectionSummary, NotDetected, Presence, SplitSummary, Surface, BYTE_SCOPE,
+    SCAN_KIND, SCHEMA_VERSION,
 };
-use crate::archives::MaterializedApks;
+use crate::archives::{self, MaterializedApk, MaterializedApks};
 use crate::dex_strings;
 use crate::error::Error;
 use crate::inspection::{self, InspectionOptions};
-use crate::models::{ArtifactInspection, ContainerType};
+use crate::manifest;
+use crate::models::{ArtifactInspection, ContainerType, SplitInfo};
+use crate::process::{self, ProcessSpec};
+use crate::tools::{find_build_tools_bin, sha256_file, ToolError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::Path;
+use std::time::Duration;
 use zip::ZipArchive;
 
 /// DEX header bytes needed to locate the tables this scanner reads.
@@ -84,24 +90,199 @@ impl ScanReport {
 }
 
 /// Scans an artifact against the catalog at `paths`.
+///
+/// Manifest surfaces need Android Build Tools. When `aapt2` is unavailable the
+/// scan still succeeds with byte surfaces and records that manifest surfaces
+/// were not evaluated; a genuinely invalid artifact still fails closed.
 pub fn scan_artifact(
     artifact_path: impl AsRef<Path>,
     options: &InspectionOptions,
     paths: &InsightsPaths,
 ) -> Result<ScanOutcome, Error> {
-    let (inspection, materialized) =
-        inspection::inspect_artifact_with_materialization(artifact_path.as_ref(), options)?;
-    let (artifact, identity) = summarize(&inspection)?;
+    let path = artifact_path.as_ref();
+    match inspection::inspect_artifact_with_materialization(path, options) {
+        Ok((inspection, materialized)) => {
+            let (artifact, identity) = summarize(&inspection)?;
+            scan_inspected(
+                artifact,
+                identity,
+                &materialized,
+                options,
+                paths,
+                &inspection.warnings,
+            )
+        }
+        Err(error) if is_missing_aapt2(&error) => {
+            let (artifact, identity, materialized) = summarize_without_build_tools(path)?;
+            scan_inspected(
+                artifact,
+                identity,
+                &materialized,
+                options,
+                paths,
+                &[MISSING_BUILD_TOOLS_LIMITATION.to_owned()],
+            )
+        }
+        Err(error) => Err(error),
+    }
+}
+
+const MISSING_BUILD_TOOLS_LIMITATION: &str =
+    "Android Build Tools not found; manifest surfaces were not evaluated";
+
+fn scan_inspected(
+    artifact: super::ArtifactSummary,
+    identity: ArtifactIdentity,
+    materialized: &MaterializedApks,
+    options: &InspectionOptions,
+    paths: &InsightsPaths,
+    inspection_warnings: &[String],
+) -> Result<ScanOutcome, Error> {
     let catalog = Catalog::load(paths)?;
-    let detection = detect(&catalog, &materialized)?;
-    let summary = inspection_summary(&inspection.warnings, &detection.limitations);
+    let detection = detect(&catalog, materialized, options)?;
+    let Detection {
+        findings,
+        not_detected,
+        limitations,
+        scope,
+    } = detection;
+    let summary = inspection_summary(inspection_warnings, &limitations, &scope);
     Ok(ScanOutcome {
         artifact,
         identity,
         catalog: catalog.reference().clone(),
         inspection: summary,
-        findings: detection.findings,
-        not_detected: detection.not_detected,
+        findings,
+        not_detected,
+    })
+}
+
+fn is_missing_aapt2(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Usage(message)
+            if message.contains("Android build tool 'aapt2' not found")
+    )
+}
+
+/// Builds the path-free summary and materialization without `aapt2`.
+///
+/// Identity fields that badging normally supplies stay empty; byte surfaces,
+/// split digests and sizes still come from the validated archive layer.
+fn summarize_without_build_tools(
+    path: &Path,
+) -> Result<(super::ArtifactSummary, ArtifactIdentity, MaterializedApks), Error> {
+    if !path.is_file() {
+        return Err(Error::usage(format!(
+            "Artifact not found: {}",
+            path.display()
+        )));
+    }
+    let safe_report = archives::inspect_safe_zip_path(path)?;
+    if safe_report.container_type == ContainerType::Unknown {
+        return Err(Error::invalid_artifact(format!(
+            "Unsupported or unrecognized Android container format: {}",
+            path.display()
+        )));
+    }
+    let size_bytes = fs::metadata(path)
+        .map_err(|error| Error::io(format!("read artifact {}", path.display()), error))?
+        .len();
+    let sha256 = hash_artifact(path)?;
+    let format = container_type_label(safe_report.container_type).to_owned();
+    let identity = ArtifactIdentity {
+        package_name: String::new(),
+        version: String::new(),
+        version_code: 0,
+        min_sdk: None,
+        target_sdk: None,
+    };
+
+    if safe_report.container_type == ContainerType::Apk {
+        let materialized = archives::materialize_artifact_apks(path, &[], true)?;
+        let artifact = super::ArtifactSummary {
+            format,
+            sha256: sha256.clone(),
+            size_bytes,
+            signer_sha256: None,
+            splits: vec![SplitSummary {
+                name: "base".to_owned(),
+                sha256,
+                size_bytes,
+            }],
+        };
+        return Ok((artifact, identity, materialized));
+    }
+
+    let mut split_rows = Vec::with_capacity(safe_report.apk_members.len());
+    for member in &safe_report.apk_members {
+        let filename = member.rsplit('/').next().unwrap_or(member.as_str());
+        let split_name = filename.strip_suffix(".apk").unwrap_or(filename).to_owned();
+        split_rows.push(SplitInfo {
+            filename: member.clone(),
+            split_name,
+            sha256: String::new(),
+            size: 0,
+            is_base: false,
+        });
+    }
+    let Some(base) = split_rows.iter_mut().find(|split| {
+        split.split_name == "base"
+            || split.filename == "base.apk"
+            || split.filename.ends_with("/base.apk")
+    }) else {
+        return Err(Error::invalid_artifact(format!(
+            "No base APK found in split container {}",
+            path.display()
+        )));
+    };
+    base.is_base = true;
+
+    let (materialized, hashes) =
+        archives::materialize_artifact_apks_hashed(path, &split_rows, false)?;
+    let mut splits = Vec::with_capacity(hashes.len());
+    for (apk, hash) in materialized.as_slice().iter().zip(hashes) {
+        let split_size = fs::metadata(&apk.path)
+            .map_err(|error| Error::io(format!("read split {}", apk.path.display()), error))?
+            .len();
+        splits.push(SplitSummary {
+            name: apk.split_name.clone(),
+            sha256: hash,
+            size_bytes: split_size,
+        });
+    }
+    splits.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.sha256.cmp(&right.sha256))
+    });
+    for pair in splits.windows(2) {
+        if pair[0].name == pair[1].name {
+            return Err(Error::invalid_artifact(format!(
+                "artifact has duplicate split name '{}'",
+                pair[0].name
+            )));
+        }
+    }
+    Ok((
+        super::ArtifactSummary {
+            format,
+            sha256,
+            size_bytes,
+            signer_sha256: None,
+            splits,
+        },
+        identity,
+        materialized,
+    ))
+}
+
+fn hash_artifact(path: &Path) -> Result<String, Error> {
+    sha256_file(path).map_err(|error| match error {
+        ToolError::Io { context, kind } => {
+            Error::io(context, io::Error::new(kind, "hash artifact"))
+        }
+        other => Error::invalid_artifact(other.message()),
     })
 }
 
@@ -193,6 +374,7 @@ struct Detection {
     findings: Vec<Finding>,
     not_detected: Vec<NotDetected>,
     limitations: Vec<String>,
+    scope: Vec<&'static str>,
 }
 
 /// Parses enough of the DEX container to prove that every string, type and
@@ -304,16 +486,24 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
-fn detect(catalog: &Catalog, materialized: &MaterializedApks) -> Result<Detection, Error> {
+fn detect(
+    catalog: &Catalog,
+    materialized: &MaterializedApks,
+    options: &InspectionOptions,
+) -> Result<Detection, Error> {
     let mut dex_class: BTreeMap<String, u64> = BTreeMap::new();
     let mut dex_string: BTreeMap<String, u64> = BTreeMap::new();
     let mut archive_path: BTreeMap<String, u64> = BTreeMap::new();
+    let mut manifest_component: BTreeMap<String, u64> = BTreeMap::new();
+    let mut manifest_permission: BTreeMap<String, u64> = BTreeMap::new();
     for implementation in catalog.implementations() {
         for selector in &implementation.selectors {
             let map = match selector.surface {
                 Surface::DexClass => &mut dex_class,
                 Surface::DexString => &mut dex_string,
                 Surface::ArchivePath => &mut archive_path,
+                Surface::ManifestComponent => &mut manifest_component,
+                Surface::ManifestPermission => &mut manifest_permission,
             };
             map.entry(selector.selector.clone()).or_insert(0);
         }
@@ -341,10 +531,7 @@ fn detect(catalog: &Catalog, materialized: &MaterializedApks) -> Result<Detectio
         let mut archive = ZipArchive::new(file).map_err(|error| {
             Error::invalid_artifact(format!("open split zip {}: {error}", apk.path.display()))
         })?;
-        let split_label = match &apk.container_member {
-            Some(member) => format!("split '{}' (member '{member}')", apk.split_name),
-            None => format!("split '{}'", apk.split_name),
-        };
+        let split_label = split_label(apk);
         let mut names = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
             let entry = archive
@@ -418,6 +605,25 @@ fn detect(catalog: &Catalog, materialized: &MaterializedApks) -> Result<Detectio
         }
     }
 
+    let manifests_requested = !manifest_component.is_empty() || !manifest_permission.is_empty();
+    let manifest_surfaces_complete = read_manifest_surfaces(
+        materialized,
+        options,
+        &mut manifest_component,
+        &mut manifest_permission,
+        &mut limitations,
+    )?;
+    let mut scope: Vec<&'static str> = BYTE_SCOPE.to_vec();
+    if manifests_requested && manifest_surfaces_complete {
+        if !manifest_component.is_empty() {
+            scope.push(Surface::ManifestComponent.as_str());
+        }
+        if !manifest_permission.is_empty() {
+            scope.push(Surface::ManifestPermission.as_str());
+        }
+    }
+    scope.sort_unstable();
+
     let mut findings = Vec::new();
     let mut not_detected = Vec::new();
     for implementation in catalog.implementations() {
@@ -427,6 +633,14 @@ fn detect(catalog: &Catalog, materialized: &MaterializedApks) -> Result<Detectio
                 Surface::DexClass => dex_class.get(&selector.selector).copied().unwrap_or(0),
                 Surface::DexString => dex_string.get(&selector.selector).copied().unwrap_or(0),
                 Surface::ArchivePath => archive_path.get(&selector.selector).copied().unwrap_or(0),
+                Surface::ManifestComponent => manifest_component
+                    .get(&selector.selector)
+                    .copied()
+                    .unwrap_or(0),
+                Surface::ManifestPermission => manifest_permission
+                    .get(&selector.selector)
+                    .copied()
+                    .unwrap_or(0),
             };
             if count > 0 {
                 surfaces.push(FindingSurface {
@@ -447,8 +661,13 @@ fn detect(catalog: &Catalog, materialized: &MaterializedApks) -> Result<Detectio
                     .selectors
                     .iter()
                     .filter(|selector| {
-                        dex_surfaces_complete
-                            || !matches!(selector.surface, Surface::DexClass | Surface::DexString)
+                        (dex_surfaces_complete
+                            || !matches!(selector.surface, Surface::DexClass | Surface::DexString))
+                            && (manifest_surfaces_complete
+                                || !matches!(
+                                    selector.surface,
+                                    Surface::ManifestComponent | Surface::ManifestPermission
+                                ))
                     })
                     .map(|selector| selector.surface.as_str().to_owned())
                     .collect();
@@ -483,7 +702,143 @@ fn detect(catalog: &Catalog, materialized: &MaterializedApks) -> Result<Detectio
         findings,
         not_detected,
         limitations,
+        scope,
     })
+}
+
+/// Human-readable label for a materialized split, without the host path.
+fn split_label(apk: &MaterializedApk) -> String {
+    match &apk.container_member {
+        Some(member) => format!("split '{}' (member '{member}')", apk.split_name),
+        None => format!("split '{}'", apk.split_name),
+    }
+}
+
+/// Reads permissions and components from every materialized split manifest.
+///
+/// Permissions come from the shared `aapt2 dump badging` parser and components
+/// from the shared xmltree parser, so this module never grows a second manifest
+/// parser. A failure on any split marks both manifest surfaces incomplete: no
+/// absence claim may span a manifest that was not fully decoded.
+fn read_manifest_surfaces(
+    materialized: &MaterializedApks,
+    options: &InspectionOptions,
+    components: &mut BTreeMap<String, u64>,
+    permissions: &mut BTreeMap<String, u64>,
+    limitations: &mut Vec<String>,
+) -> Result<bool, Error> {
+    let needs_components = !components.is_empty();
+    let needs_permissions = !permissions.is_empty();
+    if !needs_components && !needs_permissions {
+        return Ok(true);
+    }
+    let aapt2 = match find_build_tools_bin(&options.env, "aapt2") {
+        Ok(aapt2) => aapt2,
+        Err(_) => {
+            limitations.push(MISSING_BUILD_TOOLS_LIMITATION.to_owned());
+            return Ok(false);
+        }
+    };
+    let absence_label = manifest_absence_label(needs_components, needs_permissions);
+    let mut complete = true;
+    for apk in materialized.as_slice() {
+        let label = split_label(apk);
+        if needs_components {
+            match manifest::read_manifest_components_with_timeout(
+                &apk.path,
+                &aapt2,
+                None,
+                options.timeout,
+            ) {
+                Ok(found) => {
+                    for component in found {
+                        if let Some(count) = components.get_mut(&component.name) {
+                            *count = count.saturating_add(1);
+                        }
+                    }
+                }
+                Err(error) => {
+                    complete = false;
+                    limitations.push(format!(
+                        "{label} AndroidManifest.xml components could not be parsed: {}; absence claims for {absence_label} were suppressed",
+                        error.message()
+                    ));
+                }
+            }
+        }
+        if needs_permissions {
+            match read_split_permissions(&apk.path, &aapt2, options.timeout) {
+                Ok(found) => {
+                    for permission in found {
+                        if let Some(count) = permissions.get_mut(&permission) {
+                            *count = count.saturating_add(1);
+                        }
+                    }
+                }
+                Err(error) => {
+                    complete = false;
+                    limitations.push(format!(
+                        "{label} AndroidManifest.xml permissions could not be parsed: {}; absence claims for {absence_label} were suppressed",
+                        error.message()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(complete)
+}
+
+fn manifest_absence_label(components: bool, permissions: bool) -> &'static str {
+    match (components, permissions) {
+        (true, true) => "manifest-component and manifest-permission",
+        (true, false) => "manifest-component",
+        (false, true) => "manifest-permission",
+        (false, false) => "",
+    }
+}
+
+/// Reads declared `uses-permission` names through the shared badging parser.
+fn read_split_permissions(
+    apk_path: &Path,
+    aapt2: &Path,
+    timeout: Duration,
+) -> Result<Vec<String>, Error> {
+    let spec = ProcessSpec::new(aapt2)
+        .args([
+            "dump".to_string(),
+            "badging".to_string(),
+            apk_path.to_string_lossy().into_owned(),
+        ])
+        .timeout(timeout);
+    let output = process::run(&spec)?;
+    if output.timed_out {
+        return Err(Error::infrastructure(format!(
+            "aapt2 dump badging timed out for {}",
+            apk_path.display()
+        )));
+    }
+    if !output.success() {
+        let stderr: String = output
+            .stderr
+            .text_lossy()
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        return Err(Error::invalid_artifact(format!(
+            "aapt2 dump badging returned code {} for {}: {stderr}",
+            output.exit_code().unwrap_or(-1),
+            apk_path.display()
+        )));
+    }
+    inspection::parse_badging_text(&output.stdout.text_lossy())
+        .map(|info| info.permissions)
+        .map_err(|message| {
+            Error::invalid_artifact(format!(
+                "cannot parse manifest permissions for {}: {message}",
+                apk_path.display()
+            ))
+        })
 }
 
 #[cfg(test)]

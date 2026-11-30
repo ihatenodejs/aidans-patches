@@ -21,13 +21,24 @@ const CERT: &str =
 
 const AAPT2_SCRIPT: &str = r#"#!/bin/sh
 last=""
-for argument in "$@"; do last="$argument"; done
+mode="badging"
+for argument in "$@"; do
+  last="$argument"
+  if [ "$argument" = "xmltree" ]; then mode="xmltree"; fi
+done
 dir="$(dirname "$0")"
-case "$last" in
-  *basev2*) exec cat "$dir/badging-v2.txt" ;;
-  *base.apk*) exec cat "$dir/badging-base.txt" ;;
-  *appv2*) exec cat "$dir/badging-v2.txt" ;;
-  *app.apk*) exec cat "$dir/badging-base.txt" ;;
+case "$mode:$last" in
+  xmltree:*manifest-broken*) exit 1 ;;
+  xmltree:*basev2*) exec cat "$dir/xmltree-base.txt" ;;
+  xmltree:*base.apk*) exec cat "$dir/xmltree-base.txt" ;;
+  xmltree:*appv2*) exec cat "$dir/xmltree-base.txt" ;;
+  xmltree:*app.apk*) exec cat "$dir/xmltree-base.txt" ;;
+  xmltree:*) exec cat "$dir/xmltree-split.txt" ;;
+  badging:*manifest-broken*) exec cat "$dir/badging-base.txt" ;;
+  badging:*basev2*) exec cat "$dir/badging-v2.txt" ;;
+  badging:*base.apk*) exec cat "$dir/badging-base.txt" ;;
+  badging:*appv2*) exec cat "$dir/badging-v2.txt" ;;
+  badging:*app.apk*) exec cat "$dir/badging-base.txt" ;;
   *) exec cat "$dir/badging-split.txt" ;;
 esac
 "#;
@@ -40,6 +51,7 @@ const BADGING_BASE: &str = "\
 package: name='com.example.synthetic' versionCode='100' versionName='1.0' compileSdkVersion='34'
 sdkVersion:'21'
 targetSdkVersion:'34'
+uses-permission: name='android.permission.CAMERA'
 uses-permission: name='android.permission.INTERNET'
 ";
 
@@ -53,6 +65,21 @@ const BADGING_SPLIT: &str = "\
 package: name='com.example.synthetic' versionCode='100' versionName='1.0' split='config.arm64_v8a'
 targetSdkVersion:'34'
 ";
+
+const XMLTREE_BASE: &str = r#"N: android=http://schemas.android.com/apk/res/android (line=2)
+  E: manifest (line=2)
+    A: package="com.example.synthetic" (Raw: "com.example.synthetic")
+    E: application (line=10)
+      E: activity (line=12)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.example.ManifestActivity" (Raw: "com.example.ManifestActivity")
+        A: http://schemas.android.com/apk/res/android:exported(0x01010010)=true
+"#;
+
+const XMLTREE_SPLIT: &str = r#"N: android=http://schemas.android.com/apk/res/android (line=2)
+  E: manifest (line=2)
+    A: package="com.example.synthetic" (Raw: "com.example.synthetic")
+    E: application (line=10)
+"#;
 
 struct Fixture {
     _temp: TempDir,
@@ -78,6 +105,8 @@ impl Fixture {
         fs::write(build_tools.join("badging-base.txt"), BADGING_BASE).expect("base badging");
         fs::write(build_tools.join("badging-v2.txt"), BADGING_V2).expect("v2 badging");
         fs::write(build_tools.join("badging-split.txt"), BADGING_SPLIT).expect("split badging");
+        fs::write(build_tools.join("xmltree-base.txt"), XMLTREE_BASE).expect("base xmltree");
+        fs::write(build_tools.join("xmltree-split.txt"), XMLTREE_SPLIT).expect("split xmltree");
 
         let registry = root.join("insights/registry/implementations.json");
         let catalog = root.join("tools/apk-lab/insights/catalog-v1.json");
@@ -111,6 +140,17 @@ impl Fixture {
 
     fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().expect("run apk-lab")
+    }
+
+    fn run_without_build_tools(&self, args: &[&str]) -> Output {
+        let empty_path = self.home.join("no-tools");
+        fs::create_dir_all(&empty_path).expect("empty PATH");
+        let mut command = self.command(args);
+        command
+            .env_remove("ANDROID_HOME")
+            .env_remove("ANDROID_SDK_ROOT")
+            .env("PATH", &empty_path);
+        command.output().expect("run apk-lab without build tools")
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -160,6 +200,8 @@ fn registry_document(extra: &[(&str, Option<&str>, &str)]) -> Value {
         json!({"id": "firebase-crashlytics", "providerId": "google", "category": "diagnostics", "ownership": "provider"}),
         json!({"id": "facebook-app-events", "providerId": "meta", "category": "analytics", "ownership": "provider"}),
         json!({"id": "mixed-signal", "providerId": "example", "category": "other", "ownership": "provider"}),
+        json!({"id": "manifest-widgets", "providerId": "example", "category": "other", "ownership": "provider"}),
+        json!({"id": "manifest-only", "providerId": "example", "category": "other", "ownership": "provider"}),
         json!({"id": "sidelineswap-analytics", "providerId": null, "category": "analytics", "ownership": "first-party"}),
     ];
     for (id, provider, category) in extra {
@@ -229,6 +271,34 @@ fn catalog_document() -> Value {
                 "selectors": [
                     {"surface": "archive-path", "selector": "assets/mixed-signal.bin"},
                     {"surface": "dex-class", "selector": "Lcom/example/MixedSignal;"}
+                ]
+            },
+            {
+                "implementationId": "manifest-widgets",
+                "providerId": "example",
+                "category": "other",
+                "selectors": [
+                    {"surface": "dex-class", "selector": "Lcom/example/ManifestWidgets;"}
+                ],
+                "permissions": [
+                    "android.permission.CAMERA",
+                    "android.permission.INTERNET",
+                    "android.permission.RECORD_AUDIO"
+                ],
+                "components": [
+                    "com.example.ManifestActivity",
+                    "com.example.MissingActivity"
+                ]
+            },
+            {
+                "implementationId": "manifest-only",
+                "providerId": "example",
+                "category": "other",
+                "permissions": [
+                    "android.permission.RECORD_AUDIO"
+                ],
+                "components": [
+                    "com.example.DeclaredNowhere"
                 ]
             }
         ]
@@ -488,6 +558,265 @@ fn scan_is_deterministic_and_labels_reviewed_against_registry() {
     let text = String::from_utf8_lossy(&first_bytes).into_owned();
     assert!(!text.contains("filePath"));
     assert!(!text.contains(fixture.root.to_str().unwrap()));
+}
+
+#[test]
+fn manifest_permissions_and_components_match_reviewed_implementations() {
+    let fixture = Fixture::new();
+    fixture.prepare();
+    let artifact = fixture.path("artifacts/app.apkm");
+
+    let output = scan(&fixture, &artifact, &["--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let value = json_stdout(&output);
+    assert_eq!(
+        value["inspection"]["scope"],
+        json!([
+            "archive-path",
+            "dex-class",
+            "dex-string",
+            "manifest-component",
+            "manifest-permission"
+        ])
+    );
+
+    let widgets = finding(&value, "manifest-widgets").expect("manifest-widgets finding");
+    assert_eq!(widgets["presence"], "reviewed-static-presence");
+    let surfaces: Vec<(&str, &str, u64)> = widgets["surfaces"]
+        .as_array()
+        .expect("surfaces")
+        .iter()
+        .map(|surface| {
+            (
+                surface["surface"].as_str().expect("surface"),
+                surface["selector"].as_str().expect("selector"),
+                surface["matchCount"].as_u64().expect("match count"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        surfaces,
+        vec![
+            ("manifest-component", "com.example.ManifestActivity", 1),
+            ("manifest-permission", "android.permission.CAMERA", 1),
+            ("manifest-permission", "android.permission.INTERNET", 1),
+        ]
+    );
+}
+
+#[test]
+fn manifest_selectors_that_are_not_declared_are_not_false_positives() {
+    let fixture = Fixture::new();
+    fixture.prepare();
+    let artifact = fixture.path("artifacts/app.apkm");
+
+    let output = scan(&fixture, &artifact, &["--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let value = json_stdout(&output);
+
+    let widgets = finding(&value, "manifest-widgets").expect("manifest-widgets finding");
+    let selectors: Vec<&str> = widgets["surfaces"]
+        .as_array()
+        .expect("surfaces")
+        .iter()
+        .map(|surface| surface["selector"].as_str().expect("selector"))
+        .collect();
+    assert!(!selectors.contains(&"android.permission.RECORD_AUDIO"));
+    assert!(!selectors.contains(&"com.example.MissingActivity"));
+
+    assert!(
+        finding(&value, "manifest-only").is_none(),
+        "an undeclared manifest signature must not become a finding"
+    );
+    let absent_widgets = absent(&value, "manifest-only").expect("manifest-only absence");
+    assert_eq!(
+        absent_widgets["scope"],
+        json!(["manifest-component", "manifest-permission"])
+    );
+
+    // Evidence recorded from manifest-only absence must verify against both the
+    // catalog and the artifact bytes.
+    let evidence_file = fixture.path("manifest-only-evidence.json");
+    let output = evidence(
+        &fixture,
+        &artifact,
+        "manifest-only",
+        "1.0",
+        Some("config.arm64_v8a"),
+        Some(&evidence_file),
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let artifact_arg = artifact.to_string_lossy().into_owned();
+    let output = fixture.run(&[
+        "insights",
+        "verify",
+        evidence_file.to_str().unwrap(),
+        "--artifact",
+        artifact_arg.as_str(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
+fn unparseable_manifest_suppresses_manifest_absence_claims() {
+    let fixture = Fixture::new();
+    fixture.prepare();
+    let artifact = fixture.write("artifacts/manifest-broken.apk", &base_apk());
+
+    let output = scan(&fixture, &artifact, &["--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let value = json_stdout(&output);
+    assert_eq!(
+        value["inspection"]["scope"],
+        json!(["archive-path", "dex-class", "dex-string"])
+    );
+    assert!(
+        absent(&value, "manifest-only").is_none(),
+        "manifest-only absence must be suppressed when the manifest is unreadable"
+    );
+    let limitations: Vec<&str> = value["inspection"]["limitations"]
+        .as_array()
+        .expect("limitations")
+        .iter()
+        .map(|limitation| limitation.as_str().expect("limitation"))
+        .collect();
+    assert!(limitations.iter().any(|limitation| {
+        limitation.contains("AndroidManifest.xml")
+            && limitation.contains("manifest-component and manifest-permission")
+            && limitation.contains("suppressed")
+    }));
+
+    // Matches from the permission side are still reported; only absence claims
+    // that would span the unreadable component side are suppressed.
+    let widgets = finding(&value, "manifest-widgets").expect("permission matches remain");
+    let surfaces: Vec<&str> = widgets["surfaces"]
+        .as_array()
+        .expect("surfaces")
+        .iter()
+        .map(|surface| surface["surface"].as_str().expect("surface"))
+        .collect();
+    assert!(surfaces.contains(&"manifest-permission"));
+    assert!(!surfaces.contains(&"manifest-component"));
+}
+
+#[test]
+fn scan_without_build_tools_reports_byte_surfaces_only() {
+    let fixture = Fixture::new();
+    fixture.prepare();
+    let artifact = fixture.path("artifacts/app.apk");
+    let artifact_arg = artifact.to_string_lossy().into_owned();
+
+    let output =
+        fixture.run_without_build_tools(&["insights", "scan", artifact_arg.as_str(), "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let value = json_stdout(&output);
+    assert_eq!(
+        value["inspection"]["scope"],
+        json!(["archive-path", "dex-class", "dex-string"])
+    );
+    let limitations: Vec<&str> = value["inspection"]["limitations"]
+        .as_array()
+        .expect("limitations")
+        .iter()
+        .map(|limitation| limitation.as_str().expect("limitation"))
+        .collect();
+    assert!(limitations.iter().any(|limitation| {
+        limitation.contains("Android Build Tools not found")
+            && limitation.contains("manifest surfaces were not evaluated")
+    }));
+
+    let firebase = finding(&value, "firebase-analytics").expect("byte-surface finding");
+    let surfaces: Vec<&str> = firebase["surfaces"]
+        .as_array()
+        .expect("surfaces")
+        .iter()
+        .map(|surface| surface["surface"].as_str().expect("surface"))
+        .collect();
+    assert_eq!(surfaces, vec!["archive-path", "dex-class", "dex-string"]);
+
+    for finding in value["findings"].as_array().expect("findings") {
+        for surface in finding["surfaces"].as_array().expect("surfaces") {
+            assert!(
+                !surface["surface"]
+                    .as_str()
+                    .expect("surface")
+                    .starts_with("manifest-"),
+                "manifest surfaces must not be evaluated without Build Tools"
+            );
+        }
+    }
+    assert!(absent(&value, "manifest-only").is_none());
+    for entry in value["notDetected"].as_array().expect("notDetected") {
+        for scope in entry["scope"].as_array().expect("scope") {
+            assert!(
+                !scope.as_str().expect("scope").starts_with("manifest-"),
+                "manifest absence claims must be suppressed without Build Tools"
+            );
+        }
+    }
+}
+
+#[test]
+fn catalog_validation_rejects_invalid_manifest_selector_lists() {
+    let fixture = Fixture::new();
+    fixture.prepare();
+    let artifact = fixture.path("artifacts/app.apk");
+
+    let cases = [
+        (
+            "permissions",
+            json!(["android.permission.INTERNET", "android.permission.CAMERA"]),
+            "sorted",
+        ),
+        (
+            "permissions",
+            json!(["android.permission.CAMERA", "android.permission.CAMERA"]),
+            "sorted",
+        ),
+        (
+            "permissions",
+            json!(["android.permission.CAMERA", ""]),
+            "must not be empty",
+        ),
+        (
+            "components",
+            json!([
+                "com.example.MissingActivity",
+                "com.example.ManifestActivity"
+            ]),
+            "sorted",
+        ),
+        (
+            "components",
+            json!(["com.example.ManifestActivity", "  "]),
+            "must not be empty",
+        ),
+    ];
+    for (field, values, expected) in cases {
+        let mut catalog = catalog_document();
+        let entry = catalog["implementations"]
+            .as_array_mut()
+            .expect("implementations")
+            .iter_mut()
+            .find(|entry| entry["implementationId"] == "manifest-widgets")
+            .expect("manifest-widgets catalog entry");
+        entry[field] = values;
+        write_json(&fixture.catalog, &catalog);
+
+        let output = scan(&fixture, &artifact, &["--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(3),
+            "{field} case must fail closed: {}",
+            stderr(&output)
+        );
+        assert!(stdout(&output).is_empty());
+        assert!(
+            stderr(&output).contains(expected),
+            "{field} case must name the validation failure, got: {}",
+            stderr(&output)
+        );
+    }
 }
 
 #[test]

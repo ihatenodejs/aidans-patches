@@ -20,6 +20,10 @@ pub enum Surface {
     DexClass,
     #[serde(rename = "dex-string")]
     DexString,
+    #[serde(rename = "manifest-component")]
+    ManifestComponent,
+    #[serde(rename = "manifest-permission")]
+    ManifestPermission,
 }
 
 impl Surface {
@@ -30,6 +34,8 @@ impl Surface {
             Self::ArchivePath => "archive-path",
             Self::DexClass => "dex-class",
             Self::DexString => "dex-string",
+            Self::ManifestComponent => "manifest-component",
+            Self::ManifestPermission => "manifest-permission",
         }
     }
 
@@ -38,6 +44,8 @@ impl Surface {
             "archive-path" => Some(Self::ArchivePath),
             "dex-class" => Some(Self::DexClass),
             "dex-string" => Some(Self::DexString),
+            "manifest-component" => Some(Self::ManifestComponent),
+            "manifest-permission" => Some(Self::ManifestPermission),
             _ => None,
         }
     }
@@ -120,7 +128,10 @@ impl Catalog {
                     entry.implementation_id
                 )));
             }
-            if entry.selectors.is_empty() {
+            if entry.selectors.is_empty()
+                && entry.permissions.is_empty()
+                && entry.components.is_empty()
+            {
                 return Err(Error::invalid_artifact(format!(
                     "insights catalog implementation '{}' has no selectors",
                     entry.implementation_id
@@ -153,6 +164,22 @@ impl Catalog {
                     selector: selector.selector,
                 });
             }
+            append_manifest_selectors(
+                entry.permissions,
+                Surface::ManifestPermission,
+                "permissions",
+                &entry.implementation_id,
+                &mut selector_keys,
+                &mut selectors,
+            )?;
+            append_manifest_selectors(
+                entry.components,
+                Surface::ManifestComponent,
+                "components",
+                &entry.implementation_id,
+                &mut selector_keys,
+                &mut selectors,
+            )?;
 
             let (provider_id, category, party, reviewed) =
                 match registry.get(entry.implementation_id.as_str()) {
@@ -249,7 +276,12 @@ struct CatalogEntryDocument {
     #[serde(rename = "providerId")]
     provider_id: Option<String>,
     category: String,
+    #[serde(default)]
     selectors: Vec<CatalogSelectorDocument>,
+    #[serde(default)]
+    permissions: Vec<String>,
+    #[serde(default)]
+    components: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -264,6 +296,48 @@ struct RegistryEntry {
     provider_id: Option<String>,
     category: String,
     first_party: bool,
+}
+
+/// Validates one optional manifest selector list and appends its entries.
+///
+/// List entries must be non-empty, strictly ascending (sorted and unique) so
+/// catalog diffs and evidence records stay deterministic. Entries also join the
+/// shared selector set, so the same selector cannot be declared twice through a
+/// list and the generic `selectors` array.
+fn append_manifest_selectors(
+    values: Vec<String>,
+    surface: Surface,
+    list_name: &str,
+    implementation_id: &str,
+    selector_keys: &mut BTreeSet<(Surface, String)>,
+    selectors: &mut Vec<CatalogSelector>,
+) -> Result<(), Error> {
+    let mut previous: Option<String> = None;
+    for value in values {
+        if value.trim().is_empty() {
+            return Err(Error::invalid_artifact(format!(
+                "insights {list_name} selector for '{implementation_id}' must not be empty"
+            )));
+        }
+        if let Some(previous) = &previous {
+            if previous.as_str() >= value.as_str() {
+                return Err(Error::invalid_artifact(format!(
+                    "insights {list_name} selectors for '{implementation_id}' must be sorted and unique"
+                )));
+            }
+        }
+        previous = Some(value.clone());
+        if !selector_keys.insert((surface, value.clone())) {
+            return Err(Error::invalid_artifact(format!(
+                "duplicate insights selector '{value}' for '{implementation_id}'"
+            )));
+        }
+        selectors.push(CatalogSelector {
+            surface,
+            selector: value,
+        });
+    }
+    Ok(())
 }
 
 fn load_registry(path: &Path) -> Result<BTreeMap<String, RegistryEntry>, Error> {

@@ -24,6 +24,9 @@
           "surface": "dex-class",
           "selector": "Lcom/facebook/appevents/AppEventsLogger;"
         }
+      ],
+      "components": [
+        "com.facebook.FacebookActivity"
       ]
     },
     {
@@ -35,6 +38,9 @@
           "surface": "dex-class",
           "selector": "Lcom/google/firebase/analytics/FirebaseAnalytics;"
         }
+      ],
+      "permissions": [
+        "android.permission.INTERNET"
       ]
     },
     {

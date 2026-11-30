@@ -2,8 +2,9 @@
 //!
 //! This module is deliberately self-contained: it reuses the archive layer and
 //! the single full artifact inspection entry point, then reads DEX string and
-//! class tables plus APK member names. It never executes the target, observes
-//! traffic, or claims that a patch works.
+//! class tables, APK member names, and decoded manifest permissions and
+//! components. It never executes the target, observes traffic, or claims that a
+//! patch works.
 //!
 //! Detected presence is labelled `reviewed-static-presence` only when the
 //! implementation id exists in the repository's canonical reviewed registry
@@ -48,8 +49,17 @@ pub const CATALOG_RELATIVE_PATH: &str = "tools/apk-lab/insights/catalog-v1.json"
 /// Canonical reviewed implementation registry, relative to the repository root.
 pub const REGISTRY_RELATIVE_PATH: &str = "insights/registry/implementations.json";
 
-/// Detection surfaces evaluated by every scan, in canonical order.
-pub const SCOPE: [&str; 3] = ["archive-path", "dex-class", "dex-string"];
+/// Detection surfaces a fully evaluated scan can cover, in canonical order.
+pub const SCOPE: [&str; 5] = [
+    "archive-path",
+    "dex-class",
+    "dex-string",
+    "manifest-component",
+    "manifest-permission",
+];
+
+/// Detection surfaces that do not require decoding `AndroidManifest.xml`.
+pub const BYTE_SCOPE: [&str; 3] = ["archive-path", "dex-class", "dex-string"];
 
 /// Limitations recorded in every evidence document, in canonical order.
 const LIMITATIONS: [&str; 3] = [
@@ -167,13 +177,15 @@ pub struct InspectionSummary {
 
 /// Builds the inspection summary recorded in scan and evidence documents.
 ///
-/// Existing inspection warnings and detection-time limitations are carried
-/// through instead of being discarded, so a document cannot claim more scope
-/// than the run actually completed.
+/// `scope` is the set of surfaces the run actually completed; callers narrow
+/// it when a surface could not be fully evaluated. Existing inspection warnings
+/// and detection-time limitations are carried through instead of being
+/// discarded, so a document cannot claim more scope than the run completed.
 #[must_use]
 pub fn inspection_summary(
     inspection_warnings: &[String],
     detection_limitations: &[String],
+    scope: &[&'static str],
 ) -> InspectionSummary {
     let mut limitations: Vec<String> = LIMITATIONS
         .iter()
@@ -185,7 +197,7 @@ pub fn inspection_summary(
     limitations.dedup();
     InspectionSummary {
         tool_version: format!("apk-lab/{}", env!("CARGO_PKG_VERSION")),
-        scope: SCOPE.iter().map(|value| (*value).to_owned()).collect(),
+        scope: scope.iter().map(|value| (*value).to_owned()).collect(),
         limitations,
     }
 }
@@ -266,7 +278,7 @@ mod tests {
 
     #[test]
     fn inspection_summary_is_canonical_and_static_only() {
-        let summary = inspection_summary(&[], &[]);
+        let summary = inspection_summary(&[], &[], &SCOPE);
         assert_eq!(summary.scope, SCOPE);
         let mut sorted = summary.limitations.clone();
         sorted.sort();
@@ -284,7 +296,8 @@ mod tests {
             "split 'base' DEX 'classes.dex' could not be fully parsed; absence claims for              dex-class and dex-string were suppressed"
                 .to_owned(),
         ];
-        let summary = inspection_summary(&warnings, &limitations);
+        let summary = inspection_summary(&warnings, &limitations, &BYTE_SCOPE);
+        assert_eq!(summary.scope, BYTE_SCOPE);
         assert!(summary
             .limitations
             .iter()
