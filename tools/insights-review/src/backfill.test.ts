@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   buildBackfillPlan,
   buildBackfillReport,
@@ -297,6 +297,9 @@ interface HarnessOptions {
   provider?: ReviewProvider & { disposed?: boolean };
   storage?: InsightsStorage;
   onDiscover?: (request: DiscoveryRequest) => void;
+  validateDocuments?: CommandDeps['validateDocuments'];
+  /** Opt in to the production validator fallback (repo script) instead. */
+  realValidator?: boolean;
 }
 
 function overrides(
@@ -319,6 +322,9 @@ function overrides(
     },
     runController: options.controller ?? (async () => emptyReport()),
     createFakeProvider: () => options.provider ?? fakeProvider(),
+    validateDocuments: options.realValidator
+      ? undefined
+      : (options.validateDocuments ?? (() => ({ ok: true, reasons: [] }))),
     nowMs: () => FIXED_NOW,
   };
 }
@@ -1896,6 +1902,243 @@ describe('backfill apply', () => {
       error: null,
     });
     expect(readdirSync(config.datasetPath)).toEqual([]);
+  });
+
+  test('invalid document is rejected by the validator seam before writes', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const calls: Array<{
+      datasetRoot: string;
+      documents: Array<{ path: string; document: unknown }>;
+    }> = [];
+    let writtenDuringValidation = false;
+    const result = await runBackfill(root, ['--mode', 'apply'], {
+      config,
+      validateDocuments: (datasetRoot, documents) => {
+        calls.push({ datasetRoot, documents });
+        writtenDuringValidation = existsSync(join(config.datasetPath, path));
+        return { ok: false, reasons: ['observations must be an array'] };
+      },
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.datasetRoot).toBe(config.datasetPath);
+    expect(calls[0]!.documents.map((entry) => entry.path)).toEqual([path]);
+    expect(writtenDuringValidation).toBe(false);
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({ code: 'invalid-document' });
+    expect(document.error!.message).toContain('observations must be an array');
+    expect(document.apps).toEqual([]);
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('validator reasons never surface absolute dataset paths', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], {
+      config,
+      validateDocuments: () => ({
+        ok: false,
+        reasons: [
+          `${join(config.datasetPath, path)}: duplicate observation ids`,
+        ],
+      }),
+    });
+
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({ code: 'invalid-document' });
+    expect(document.error!.message).toContain('duplicate observation ids');
+    expect(document.error!.message).toContain('<dataset>');
+    expect(document.error!.message).not.toContain(config.datasetPath);
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('dry run reports invalid documents without writes', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations' },
+        },
+      ]),
+    );
+    storage.close();
+
+    let calls = 0;
+    const result = await runBackfill(root, ['--mode', 'apply', '--dry-run'], {
+      config,
+      validateDocuments: () => {
+        calls += 1;
+        return { ok: false, reasons: ['decisions must be an array'] };
+      },
+    });
+
+    expect(calls).toBe(1);
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.dryRun).toBe(true);
+    expect(document.error).toMatchObject({ code: 'invalid-document' });
+    expect(document.error!.message).toContain('decisions must be an array');
+    expect(document.apps).toEqual([]);
+    expect(readdirSync(config.datasetPath)).toEqual([]);
+  });
+
+  test('unavailable validator engine fails closed without partial writes', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], {
+      config,
+      realValidator: true,
+    });
+
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({ code: 'invalid-document' });
+    expect(document.error!.message).toContain(
+      'document validation engine unavailable',
+    );
+    expect(document.error!.message).not.toContain(root);
+    expect(document.apps).toEqual([]);
+    expect(readdirSync(config.datasetPath)).toEqual([]);
+  });
+
+  test('real validator script accepts a canonical observation document', async () => {
+    const repoRoot = resolve(import.meta.dir, '../../..');
+    const root = tempRoot();
+    const config = configFor(root);
+    config.datasetPath = join(repoRoot, 'insights');
+    const task = taskFixture('com.example.alpha', 'baseline', 'e');
+    const path = observationsPath('com.example.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: {
+            documentType: 'observations',
+            schemaVersion: 1,
+            packageName: 'com.example.alpha',
+            versionName: task.identity.version,
+            versionCode: null,
+            observations: [],
+            decisions: [],
+          },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply', '--dry-run'], {
+      config,
+      realValidator: true,
+    });
+
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toBeNull();
+    expect(document.apps[0]!.result.changes[0]!.status).toBe('create');
+    expect(document.apps[0]!.result.applied).toEqual([]);
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('real validator script rejects an invalid document before writes', async () => {
+    const repoRoot = resolve(import.meta.dir, '../../..');
+    const root = tempRoot();
+    const config = configFor(root);
+    config.datasetPath = join(repoRoot, 'insights');
+    const task = taskFixture('com.example.invalid', 'baseline', 'f');
+    const path = observationsPath('com.example.invalid', task.identity.version);
+    config.apply.allowedPaths = [path];
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], {
+      config,
+      realValidator: true,
+    });
+
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({ code: 'invalid-document' });
+    expect(document.error!.message).toContain('Invalid insights document');
+    expect(document.error!.message).not.toContain(repoRoot);
+    expect(document.apps).toEqual([]);
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
   });
 });
 

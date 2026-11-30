@@ -169,6 +169,12 @@ reported `unchanged` and is never rewritten. `--dry-run` reports the plan and
 writes nothing; exit `3` means something was skipped or an app had no allowlisted
 document.
 
+Every changed document is validated against `insights/schema/contract.schema.json`
+through `scripts/insights/validate-document.ts` before any write, dry runs
+included. An invalid document fails that app with `invalid-document` and its
+schema reasons; nothing is written for it. The validator runs as a bounded
+subprocess over a temporary staging tree, never against the dataset itself.
+
 Artifact evidence from `apk-lab insights` is attached when `artifacts.evidencePath`
 is configured, as `<packageName>/<version>.json` under that directory. The
 document is fully validated and its digest recomputed before it enters a task's

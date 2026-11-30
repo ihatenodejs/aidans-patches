@@ -13,7 +13,17 @@
 // probe can never persist synthetic accepted research into the disposable
 // ledger.
 
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   BACKFILL_RUN_KIND,
@@ -31,7 +41,12 @@ import type {
   BackfillReportDocument,
   LedgerTaskRecord,
 } from '../backfill';
-import { assertAndroidPackageName, isPlainObject, sha256Hex } from '../paths';
+import {
+  assertAndroidPackageName,
+  assertDatasetRelativePath,
+  isPlainObject,
+  sha256Hex,
+} from '../paths';
 import { OMP_EXECUTION_BLOCKED } from '../provider/omp';
 import { applyDocuments, canonicalJson } from '../publisher';
 import type { ApplyChange, ApplyDocument } from '../publisher';
@@ -529,10 +544,100 @@ function proposalPath(
 
 class ApplyRefusal extends Error {
   constructor(
-    readonly code: 'stale-base' | 'apply-failed',
+    readonly code: 'stale-base' | 'apply-failed' | 'invalid-document',
     message: string,
   ) {
     super(message);
+  }
+}
+
+const VALIDATOR_SCRIPT = 'scripts/insights/validate-document.ts';
+
+interface ValidatorOutputLine {
+  path?: unknown;
+  ok?: unknown;
+  error?: unknown;
+}
+
+/**
+ * Default apply-time validator: stage canonical documents in a throwaway tree,
+ * run the repository validator script with a fixed argv (no shell), and map
+ * per-document failures back to dataset-relative reasons. The dataset itself is
+ * never opened for writing, and staged paths never reach the result.
+ */
+function validateDocumentsWithEngine(
+  datasetRoot: string,
+  documents: Array<{ path: string; document: unknown }>,
+): { ok: boolean; reasons: string[] } {
+  if (documents.length === 0) return { ok: true, reasons: [] };
+  const script = join(dirname(resolve(datasetRoot)), VALIDATOR_SCRIPT);
+  if (!existsSync(script)) {
+    return {
+      ok: false,
+      reasons: [`document validation engine unavailable: ${VALIDATOR_SCRIPT}`],
+    };
+  }
+
+  const stage = mkdtempSync(join(tmpdir(), 'insights-document-validation-'));
+  try {
+    const relativePaths: string[] = [];
+    for (const document of documents) {
+      assertDatasetRelativePath(document.path);
+      const staged = join(stage, document.path);
+      mkdirSync(dirname(staged), { recursive: true });
+      writeFileSync(staged, canonicalJson(document.document), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      relativePaths.push(document.path);
+    }
+
+    const result = spawnSync('bun', [script, ...relativePaths], {
+      cwd: stage,
+      encoding: 'utf8',
+      shell: false,
+    });
+    if (result.error !== undefined) {
+      return {
+        ok: false,
+        reasons: [
+          `document validation engine unavailable: ${result.error.message}`,
+        ],
+      };
+    }
+
+    const reasons: string[] = [];
+    for (const line of (result.stdout ?? '').split('\n')) {
+      if (line.trim() === '') continue;
+      let entry: ValidatorOutputLine;
+      try {
+        entry = JSON.parse(line) as ValidatorOutputLine;
+      } catch {
+        reasons.push('document validator produced malformed output');
+        continue;
+      }
+      if (entry.ok === false) {
+        const path = typeof entry.path === 'string' ? entry.path : '<document>';
+        const detail =
+          typeof entry.error === 'string' ? entry.error : 'invalid document';
+        reasons.push(`${path}: ${detail}`);
+      }
+    }
+    if (result.status === 0) return { ok: true, reasons: [] };
+    if (reasons.length === 0) {
+      const diagnostics = (result.stderr ?? '')
+        .trim()
+        .split(stage)
+        .join('<staged>');
+      reasons.push(
+        diagnostics !== ''
+          ? diagnostics
+          : `document validation failed (exit ${result.status ?? 'signal'})`,
+      );
+    }
+    return { ok: false, reasons };
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
   }
 }
 
@@ -856,6 +961,28 @@ async function executeApply(
             baseSha256: changed.reviewedBase,
             document: changed.document,
           });
+        }
+
+        if (changedDocuments.length > 0) {
+          const validator =
+            deps.validateDocuments ?? validateDocumentsWithEngine;
+          const validation = validator(
+            config.datasetPath,
+            changedDocuments.map((document) => ({
+              path: document.path,
+              document: document.document,
+            })),
+          );
+          if (!validation.ok) {
+            const reasons =
+              validation.reasons.length > 0
+                ? validation.reasons
+                : ['document validation failed'];
+            throw new ApplyRefusal(
+              'invalid-document',
+              `invalid documents for ${packageName}: ${reasons.join('; ')}`,
+            );
+          }
         }
 
         const outcome =

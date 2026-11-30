@@ -55,6 +55,14 @@ export interface CommandDeps {
   ): Promise<DiscoveryResult> | DiscoveryResult;
   createStorage(path: string): Promise<ReviewStorage> | ReviewStorage;
   runController(options: ControllerOptions): Promise<RunReport>;
+  /**
+   * Canonical document validation for `backfill --mode apply`. Returns
+   * dataset-relative reasons; omitted callers fall back to the repo script.
+   */
+  validateDocuments?: (
+    datasetRoot: string,
+    documents: Array<{ path: string; document: unknown }>,
+  ) => { ok: boolean; reasons: string[] };
   buildPacket: PacketBuilder;
   validateOutput: OutputValidator;
   createFakeProvider(
