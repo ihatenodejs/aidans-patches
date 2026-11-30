@@ -21,6 +21,7 @@ const usage = `Usage: bun scripts/insights/release-gate.ts [options]
   --dataset-commit <oid>   Verified release commit; manifest headRevision must match it,
                            be an ancestor with no insights/ changes, or fail closed
   --channel <stable|dev>   Export channel; required when --export is supplied
+  --ref <git-ref>          Derive the channel from refs/heads/release/main|dev
   --export <path>          Optional research export JSON to cross-check
   --help                   Show this help
 
@@ -539,6 +540,13 @@ export function runReleaseGate(options: ReleaseGateOptions): ReleaseGateResult {
   return { report, exitCode: diagnostics.length === 0 ? 0 : 1 };
 }
 
+/** Stable and prerelease branches are the only channel authorities. */
+export function channelForRef(ref: string): Channel | null {
+  if (ref === 'refs/heads/release/main') return 'stable';
+  if (ref === 'refs/heads/release/dev') return 'dev';
+  return null;
+}
+
 interface ParsedArgs {
   help: boolean;
   options: ReleaseGateOptions;
@@ -553,6 +561,7 @@ function parseArgs(args: string[]): ParsedArgs {
     '--repository-root': true,
     '--dataset-commit': true,
     '--channel': true,
+    '--ref': true,
     '--export': true,
   };
   let help = false;
@@ -571,9 +580,27 @@ function parseArgs(args: string[]): ParsedArgs {
     values.set(option, value);
     index += 1;
   }
-  const channel = values.get('--channel');
-  if (channel !== undefined && channel !== 'stable' && channel !== 'dev')
+  const channelValue = values.get('--channel');
+  if (
+    channelValue !== undefined &&
+    channelValue !== 'stable' &&
+    channelValue !== 'dev'
+  )
     throw new UsageError('--channel must be "stable" or "dev"');
+  let channel = channelValue as Channel | undefined;
+  const ref = values.get('--ref');
+  if (ref !== undefined) {
+    const derived = channelForRef(ref);
+    if (derived === null) {
+      throw new UsageError(
+        '--ref must be refs/heads/release/main or refs/heads/release/dev',
+      );
+    }
+    if (channel !== undefined && channel !== derived) {
+      throw new UsageError('--ref and --channel disagree');
+    }
+    channel = derived;
+  }
   const datasetCommit = values.get('--dataset-commit');
   if (datasetCommit !== undefined && !fullRevision.test(datasetCommit))
     throw new UsageError(
@@ -589,7 +616,7 @@ function parseArgs(args: string[]): ParsedArgs {
         'insights/historical/backfill-manifest.json',
       repositoryRoot: values.get('--repository-root'),
       datasetCommit,
-      channel: channel as Channel | undefined,
+      channel,
       exportPath: values.get('--export'),
     },
   };

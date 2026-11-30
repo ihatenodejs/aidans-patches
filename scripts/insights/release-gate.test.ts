@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from './canonical';
+import { channelForRef } from './release-gate';
 import type {
   BackfillManifest,
   BackfillTarget,
@@ -421,6 +422,63 @@ describe('release research/bundle consistency gate', () => {
       expect.objectContaining({ code: 'REL007' }),
     );
     expect(report.diagnostics[0].message).toMatch(/channel/i);
+  });
+
+  test('stable and prerelease refs are the only channel authorities', () => {
+    expect(channelForRef('refs/heads/release/main')).toBe('stable');
+    expect(channelForRef('refs/heads/release/dev')).toBe('dev');
+    expect(channelForRef('refs/heads/main')).toBeNull();
+    expect(channelForRef('refs/heads/dev')).toBeNull();
+  });
+
+  test('an export channel mismatch is refused in both directions from the ref', () => {
+    const { put, run } = fixture();
+    // Stable export on the prerelease branch.
+    const devRef = run(
+      '--dataset-commit',
+      datasetCommit,
+      '--ref',
+      'refs/heads/release/dev',
+      '--export',
+      put('export-stable.json', {
+        schemaVersion: 1,
+        kind: 'metadata-inventory-only',
+        channel: 'stable',
+        targets: [{ packageName, version: versionName }],
+      }),
+    );
+    expect(devRef.error).toBeUndefined();
+    expect(devRef.status).toBe(1);
+    expect(JSON.parse(devRef.stdout).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'REL007' }),
+    );
+
+    // Prerelease export on the stable branch.
+    const stableRef = run(
+      '--dataset-commit',
+      datasetCommit,
+      '--ref',
+      'refs/heads/release/main',
+      '--export',
+      put('export-dev-2.json', {
+        schemaVersion: 1,
+        kind: 'metadata-inventory-only',
+        channel: 'dev',
+        targets: [{ packageName, version: versionName }],
+      }),
+    );
+    expect(stableRef.error).toBeUndefined();
+    expect(stableRef.status).toBe(1);
+    expect(JSON.parse(stableRef.stdout).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'REL007' }),
+    );
+  });
+
+  test('a non-release ref is a usage error', () => {
+    const { run } = fixture();
+    const result = run('--ref', 'refs/heads/main');
+    expect(result.status).toBe(2);
+    expect(result.stderr).toMatch(/release\/main|release\/dev/);
   });
 
   test('an export entry absent from the dataset fails', () => {
