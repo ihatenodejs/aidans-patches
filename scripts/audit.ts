@@ -1099,6 +1099,33 @@ async function runTypecheck(
 // ============================================================================
 // TEST COMMAND
 // ============================================================================
+
+/**
+ * Bun test entry points owned by the `scripts` scope.
+ *
+ * Keep this list explicit: a test file that is not named here silently escapes
+ * the local audit and the staged/pushed hook snapshots. `scripts/insights`
+ * carries the offline schema, registry and committed-dataset checks for
+ * `insights/`; the review-engine workspace is deliberately not listed because
+ * `insights-review` owns it as a separate scope.
+ */
+export const SCRIPTS_TEST_TARGETS = [
+  'scripts/release-retry.test.ts',
+  'scripts/verify-release-revision.test.ts',
+  'scripts/run-release.test.ts',
+  'scripts/release-dependencies.test.ts',
+  'scripts/release-branch.test.ts',
+  'scripts/release-dry-run.test.ts',
+  'scripts/dependencies',
+  'scripts/rust-projects.test.ts',
+  'scripts/generate-patches-readme.test.ts',
+  'scripts/hooks.test.ts',
+  'scripts/install-hooks.test.ts',
+  'scripts/reconcile-release-notes.test.ts',
+  'scripts/audit.test.ts',
+  'scripts/insights',
+] as const;
+
 async function runTest(
   selection: Selection = { domain: 'all', scopes: null },
   combined = false,
@@ -1382,20 +1409,7 @@ async function runTest(
     const dtRes = await execCommand('bun', [
       'test',
       '--timeout=30000',
-      'scripts/release-retry.test.ts',
-      'scripts/verify-release-revision.test.ts',
-      'scripts/run-release.test.ts',
-      'scripts/release-dependencies.test.ts',
-      'scripts/release-branch.test.ts',
-      'scripts/release-dry-run.test.ts',
-      'scripts/dependencies',
-      'scripts/rust-projects.test.ts',
-      'scripts/generate-patches-readme.test.ts',
-      'scripts/hooks.test.ts',
-      'scripts/install-hooks.test.ts',
-      'scripts/reconcile-release-notes.test.ts',
-      'scripts/audit.test.ts',
-      'scripts/insights',
+      ...SCRIPTS_TEST_TARGETS,
     ]);
     const dtPassed = dtRes.code === 0;
     const dtSummaryMatch = dtRes.stdout.match(/([0-9]+ pass[^\n]*)/);
