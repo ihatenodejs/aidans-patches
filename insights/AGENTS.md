@@ -14,3 +14,29 @@ Scope: the Git-tracked research dataset under `insights/`. Read [README.md](READ
 - Do not infer support from silence. A version absent from one snapshot was not necessarily removed, and a later reappearance is a reintroduced interval, not continuous support. Deduplicate equivalent metadata blobs across backmerges and release commits while keeping support intervals and channel provenance.
 - Keep chronology, semantic version order and APK release dates distinct. `commitIndex` and commit time are repository chronology, not semver order and not evidence of when an APK was released or acquired; `predecessor` follows commit order.
 - `insights/historical/backfill-manifest.json` is a generated deterministic export with committed source references, not a research document or a `contract.schema.json` document kind. Regenerate it from discovery output; never hand-edit it. Discovery and planning do not authenticate provenance, establish release bindings, accept records or authorize publication.
+
+## Agent workflow
+
+Read the cited schema, methodology, architecture, and ADRs before editing, then:
+
+1. **Discover stale work first.** Run `bun run insights:discover --write` to regenerate the historical manifest, then `bun run insights:plan` to list missing, stale, and unresolved targets. Do not begin a version update without checking what already exists.
+2. **Collect exact pinned evidence.** Use `apk-lab insights scan` for candidate findings and `apk-lab insights evidence` / `apk-lab insights verify` for a target-scoped document. Record package, version name/code, variant, digests, catalog identity, scope, and limitations; an unresolved identity stays unresolved.
+3. **Update version-specific observations and coverage.** Append new observations and coverage; correct by appending successors. Never edit, copy, or carry forward an accepted historical record without an independently accepted, source-bound no-impact rationale.
+4. **Run the actual checks.** `bun run insights:check` (and `insights:status` when inspecting state). Report every diagnostic and uncertainty; never narrow a check or convert a blocking error into a warning to make a change pass.
+5. **Retain history.** Do not delete records, rewrite old evidence, reuse another version's artifact, or hand-edit the generated manifest.
+
+A **no-impact review** is a reviewed determination that a specific unrelated change does not alter a record's evidence or defined source closure. It is not permission to skip research for a target, version, variant, or coverage change, and it is never self-approved or inferred from matching hashes across different revisions.
+
+The review engine is bounded and proposal-only. Run it from the repository root:
+
+```bash
+bun tools/insights-review/src/cli.ts discover
+bun tools/insights-review/src/cli.ts plan --dry-run
+bun tools/insights-review/src/cli.ts run --app <package>   # or --pending (gated)
+bun tools/insights-review/src/cli.ts backfill --mode plan
+bun tools/insights-review/src/cli.ts benchmark --config <path> --mode smoke --out <dir>
+```
+
+Workers and subagents are read-only over evidence; output is a proposed document, not accepted research. `apply` writes allowlisted paths in an isolated worktree, and `publish --draft` writes a non-publishable draft. Publication requires explicit operator action after independent review; no agent, command, or PR may claim it is automatic. Artifact evidence is read only from the configured `artifacts.evidencePath`; raw artifacts never enter Git.
+
+See `../tools/insights-review/AGENTS.md` for the review-engine ownership map and disabled provider path.

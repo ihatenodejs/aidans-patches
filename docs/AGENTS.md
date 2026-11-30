@@ -23,6 +23,18 @@ Source package and docs directory names may differ (for example `adobescan` sour
 - Avoid duplicating the full root or nested `AGENTS.md` rules. Link to the canonical guide and explain only feature-specific context.
 - Never include credentials, private fixture contents, proprietary source dumps, or large decompiler output. Summarize evidence and point to repository-owned code/specs.
 
+## Research Evidence
+
+App architecture notes and patch behavior docs cite evidence; they do not replace the research dataset under `../insights/`. When documenting a version-specific observation or coverage claim:
+
+- Cite the exact pinned identity (package, version name/code, variant) and the evidence source. Documentation is not artifact verification.
+- Never copy an observation from one version to another or carry a claim forward without a reviewed, source-bound no-impact rationale.
+- Mark uncertainty and unresolved identities explicitly; do not infer absence from silence or behavior from an SDK name.
+- Retain historical documentation instead of rewriting it to match current behavior. Correct by appending.
+- Run `bun run insights:check` when a docs change accompanies research changes, and report any unresolved diagnostic rather than narrowing the check.
+
+The canonical schema, history, and review-engine boundary live in `../insights/AGENTS.md` and `../tools/insights-review/AGENTS.md`; do not duplicate them here or hand-edit `insights/historical/backfill-manifest.json`.
+
 ## Generated Documentation Boundaries
 
 - Root README content between `PATCHES_START` and `PATCHES_END` is generated from `patches-list.json`; never edit it manually.

@@ -203,6 +203,15 @@ Do not hand-edit release-generated files to simulate a release. Do not run relea
 - Compatibility callbacks must report terminal failure without leaking credentials; preserve retry/idempotency behavior.
 - Cloudflare account/binding changes are infrastructure mutations, not test setup.
 
+## Research PRs and Artifact Evidence
+
+`.github/pull_request_template.md` prompts authors for scope, target/variant identity, evidence, review status, compatibility versus privacy claims, and commands run. The template records information; it does not enforce, approve, or publish research. Required CI (`Test & Build Gate`) remains the merge gate, and publication of research requires explicit operator action outside the PR.
+
+- Do not attach proprietary APKs, extracted code, raw dumps, secrets, or private paths. Reference the evidence document and its digest; raw artifacts stay outside Git and the review engine reads them through `artifacts.evidencePath`.
+- State compatibility claims and privacy claims separately. A successful patch build/`check --all` proves compatibility only; `apk-lab insights` evidence is static presence only and proves neither runtime traffic nor patch effect.
+- Record unresolved identity, failing diagnostics, and missing evidence in the PR instead of guessing or narrowing a check. A warning-stage CI inventory is not research approval.
+- The review engine produces proposals only (`tools/insights-review/`); never claim that a PR, template checkbox, or review run enforces or authorizes publication.
+
 ## Verification
 
 - For workflow YAML, verify syntax, action inputs, permissions, path filters, job dependencies, and the exact local command each step wraps.

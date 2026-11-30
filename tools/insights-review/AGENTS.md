@@ -51,6 +51,27 @@ against them; do not rename, remove, or narrow fields.
 - `apply` and `publish` are allowlisted and operator-gated. Recheck the base
   fingerprint before writing; never auto-merge.
 
+## Command contract
+
+Run from the repository root; every command prints one canonical JSON object to stdout, diagnostics to stderr, with frozen exit codes (`0` ok, `1` failure, `2` usage, `3` incomplete/resumable).
+
+```bash
+bun tools/insights-review/src/cli.ts discover
+bun tools/insights-review/src/cli.ts plan --dry-run
+bun tools/insights-review/src/cli.ts run --app <package>   # or --pending (benchmark-gated)
+bun tools/insights-review/src/cli.ts backfill --mode plan
+bun tools/insights-review/src/cli.ts benchmark --config <path> --mode smoke --out <dir>
+```
+
+`status`, `diff`, `resume`, `results`, `apply`, and `publish` are additional subcommands; use `--help` for required flags.
+
+- `discover`, `status`, `plan`, `diff`, and `results` are deterministic and offline: no model, network, credentials, or writes.
+- `run` executes bounded tasks through the configured provider. The production `omp` path is intentionally disabled and returns `OMP_EXECUTION_BLOCKED`; only the offline fake provider passes ordinary tests. A benchmark gate cannot be satisfied by reviewer-attestation-free reports.
+- `backfill` and `benchmark` are long-running operator-attended work with private digest-bound artifacts outside the dataset; never put raw model output or artifacts on stdout or in Git.
+- `apply` and `publish` are allowlisted and operator-gated. `publish --draft` writes a non-publishable draft; neither action commits, merges, releases, or authorizes publication. Publication of accepted research remains an explicit operator action.
+
+Artifact evidence from `apk-lab insights` is attached only when `artifacts.evidencePath` is configured, as `<packageName>/<version>.json` under that directory. The document is fully validated and its digest recomputed before use; a present-but-invalid document blocks the target rather than being treated as absent. Evidence is read-only and never fetched from the network.
+
 ## Verification
 
 Run from `tools/insights-review/` after changes (documented; orchestration runs
