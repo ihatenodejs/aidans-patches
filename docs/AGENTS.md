@@ -7,6 +7,7 @@ Scope: maintained technical documentation under `docs/`.
 - `apk-lab.md`: canonical CLI, toolchain, storage, command, exit-code, compatibility, and safety reference for `tools/apk-lab/`.
 - `apk-lab-rust-migration.md`: historical Python-to-Rust migration report; records measured evidence and the retired harness, not supported entrypoints.
 - `dependencies.md`: canonical CLI, approval model, coverage boundaries, and policy reference for `scripts/deps.ts`.
+- `insights-ci-governance.md`: proposed (not applied) merge protection, required-check separation, review ownership and research-only publication rules; repository-setting changes need maintainer approval.
 - `<app>/architecture.md`: observed target-app architecture, classes/resources/assets, data flow, reverse-engineering evidence, and compatibility-sensitive anchors.
 - `<app>/patches.md`: implemented patch behavior, options, dependencies, affected layers, verification, and user-visible limitations.
 - App-specific feature catalogs such as `hidden_feature_flags.md`: evidence-backed reverse-engineering notes that do not belong in general architecture or patch behavior.
