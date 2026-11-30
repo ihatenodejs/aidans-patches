@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -10,10 +18,15 @@ import {
 import type { BackfillBatchDocument, BackfillReportDocument } from './backfill';
 import { dispatch } from './cli';
 import type { CommandDeps, ControllerOptions } from './commands/shared';
-import type { BackfillRunDocument } from './commands/backfill';
-import { canonicalJson } from './publisher';
+import type {
+  BackfillApplyDocument,
+  BackfillRunDocument,
+} from './commands/backfill';
+import { applyDocuments, canonicalJson } from './publisher';
+import { sha256Hex } from './paths';
 import { createStorage } from './storage';
 import type { InsightsStorage } from './storage';
+import { versionSlug } from './taskkey';
 import type {
   DiscoveryRequest,
   DiscoveryResult,
@@ -24,6 +37,8 @@ import type {
   TaskClassification,
   TaskInput,
   TaskState,
+  UsageRecord,
+  WorkerOutput,
 } from './types';
 
 const FIXED_NOW = 1_700_000_000_000;
@@ -186,6 +201,82 @@ function fakeProvider(): ReviewProvider & { disposed: boolean } {
 function storageFor(config: ReviewConfig): InsightsStorage {
   mkdirSync(dirname(config.storagePath), { recursive: true });
   return createStorage(config.storagePath);
+}
+
+const ZERO_USAGE: UsageRecord = {
+  requests: 1,
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  reasoningTokens: 0,
+  totalTokens: 0,
+  toolCalls: 0,
+  costUsd: null,
+  costUnknown: true,
+};
+
+function outputWith(
+  proposals: Array<{
+    documentKind: 'observations' | 'coverage-candidate' | 'coverage';
+    document: unknown;
+  }>,
+): WorkerOutput {
+  return {
+    kind: 'observation-proposal',
+    proposals: proposals.map((proposal) => ({
+      ...proposal,
+      evidenceIds: [],
+    })),
+    evidenceIds: [],
+    requestedEvidence: [],
+    uncertainty: { level: 'low', reasons: ['test fixture'] },
+    noImpactReason: null,
+    notes: null,
+  };
+}
+
+function seedAccepted(
+  storage: InsightsStorage,
+  task: PlannedTask,
+  output: WorkerOutput,
+): void {
+  const claimable: PlannedTask = { ...task, unresolvedReasons: [] };
+  storage.upsertTask(claimable, 'pending');
+  const runId = storage.beginRun('run', 'a'.repeat(64), FIXED_NOW);
+  const lease = storage.claimNext({
+    dependencySatisfied: () => true,
+    runId,
+    leaseMs: 60_000,
+    nowMs: FIXED_NOW,
+    taskKeys: [claimable.taskKey.key],
+  });
+  if (lease === null) throw new Error('failed to seed an accepted task');
+  storage.persistResult({
+    taskKey: claimable.taskKey.key,
+    attemptId: lease.attemptId,
+    fencingToken: lease.fencingToken,
+    result: { status: 'valid', output, reasons: [] },
+    usage: ZERO_USAGE,
+    model: null,
+    nowMs: FIXED_NOW,
+  });
+  storage.setTaskState(
+    claimable.taskKey.key,
+    'completed-accepted',
+    FIXED_NOW,
+    'seeded acceptance',
+  );
+  // Restore the task row's original unresolved reasons after acceptance; the
+  // terminal state is immutable but its serialized task payload is refreshed.
+  if (task.unresolvedReasons.length > 0) {
+    storage.upsertTask(task, 'completed-accepted');
+  }
+  storage.endRun(runId, 'completed', FIXED_NOW);
+}
+
+function observationsPath(packageName: string, version: string): string {
+  return `apps/${packageName}/${versionSlug(version)}/observations.json`;
 }
 
 interface Captured {
@@ -1086,6 +1177,725 @@ describe('backfill run', () => {
       code: 'DISCOVERY_FAILED',
       message: 'DISCOVERY_MANIFEST_MISSING',
     });
+  });
+});
+
+describe('backfill apply', () => {
+  test('dry-run writes nothing and reports planned changes', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations', observations: [] },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply', '--dry-run'], {
+      config,
+    });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.dryRun).toBe(true);
+    expect(document.error).toBeNull();
+    expect(document.apps).toHaveLength(1);
+    expect(document.apps[0]!.packageName).toBe('com.alpha');
+    expect(document.apps[0]!.documents).toBe(1);
+    expect(document.apps[0]!.result.changes[0]!.status).toBe('create');
+    expect(document.apps[0]!.result.applied).toEqual([]);
+    expect(document.totals).toEqual({
+      apps: 1,
+      tasks: 1,
+      documents: 1,
+      applied: 0,
+      skipped: 0,
+    });
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('real apply writes canonical files and preserves base fingerprints', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    const proposal = { documentType: 'observations', observations: [] };
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const first = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(first.code).toBe(0);
+    const firstDocument = parseEnvelope(first.out)
+      .result as BackfillApplyDocument;
+    expect(firstDocument.apps[0]!.result.applied).toEqual([path]);
+    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+      canonicalJson(proposal),
+    );
+
+    const second = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(second.code).toBe(0);
+    const secondDocument = parseEnvelope(second.out)
+      .result as BackfillApplyDocument;
+    expect(secondDocument.apps[0]!.result.changes[0]).toMatchObject({
+      status: 'unchanged',
+      baseSha256: null,
+    });
+    expect(secondDocument.apps[0]!.result.applied).toEqual([]);
+    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+      canonicalJson(proposal),
+    );
+  });
+
+  test('applies two apps in deterministic package order', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const beta = taskFixture('com.beta', 'baseline', 'a');
+    const alpha = taskFixture('com.alpha', 'baseline', 'b');
+    const betaPath = observationsPath('com.beta', beta.identity.version);
+    const alphaPath = observationsPath('com.alpha', alpha.identity.version);
+    config.apply.allowedPaths = [betaPath, alphaPath];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      beta,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations', app: 'beta' },
+        },
+      ]),
+    );
+    seedAccepted(
+      storage,
+      alpha,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations', app: 'alpha' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps.map((app) => app.packageName)).toEqual([
+      'com.alpha',
+      'com.beta',
+    ]);
+    expect(document.totals).toMatchObject({ apps: 2, tasks: 2, applied: 2 });
+    expect(existsSync(join(config.datasetPath, alphaPath))).toBe(true);
+    expect(existsSync(join(config.datasetPath, betaPath))).toBe(true);
+  });
+
+  test('maps observations, coverage-candidate, and coverage proposals', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const obsPath = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [
+      obsPath,
+      'apps/com.alpha/coverage-candidates.json',
+      'apps/com.alpha/coverage.json',
+    ];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations' },
+        },
+        {
+          documentKind: 'coverage-candidate',
+          document: { documentType: 'coverage-candidate' },
+        },
+        {
+          documentKind: 'coverage',
+          document: { documentType: 'coverage' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps[0]!.documents).toBe(3);
+    expect(existsSync(join(config.datasetPath, obsPath))).toBe(true);
+    expect(
+      existsSync(join(config.datasetPath, 'apps/com.alpha/coverage.json')),
+    ).toBe(true);
+    expect(
+      existsSync(
+        join(config.datasetPath, 'apps/com.alpha/coverage-candidates.json'),
+      ),
+    ).toBe(true);
+  });
+
+  test('skips non-allowlisted paths and exits 3', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(3);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toBeNull();
+    expect(document.apps[0]!.documents).toBe(0);
+    expect(document.apps[0]!.skipped).toEqual([
+      { taskKey: task.taskKey.key, path, reason: 'path-not-allowlisted' },
+    ]);
+    expect(document.totals).toMatchObject({ documents: 0, skipped: 1 });
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('conflicting documents for one path error before writing anything', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const firstTask = taskFixture('com.alpha', 'baseline', 'a');
+    const secondTask = taskFixture('com.alpha', 'correction', 'b');
+    const path = observationsPath('com.alpha', firstTask.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      firstTask,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations', revision: 1 },
+        },
+      ]),
+    );
+    seedAccepted(
+      storage,
+      secondTask,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations', revision: 2 },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({
+      code: 'apply-failed',
+      message: expect.stringContaining('conflicting documents for path'),
+    });
+    expect(document.apps).toEqual([]);
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('stale base is refused before writes', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const reviewedBase = 'a'.repeat(64);
+    const task = taskFixture('com.alpha', 'baseline', 'a', {
+      inputs: [
+        {
+          kind: 'prior-accepted',
+          path: 'insights/apps/com.alpha/1-0-0/observations.json',
+          revision: null,
+          sha256: reviewedBase,
+        },
+      ],
+    });
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const absolute = join(config.datasetPath, path);
+    mkdirSync(dirname(absolute), { recursive: true });
+    const currentBytes = canonicalJson({
+      documentType: 'observations',
+      revision: 'current',
+    });
+    writeFileSync(absolute, currentBytes, 'utf8');
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations', revision: 'next' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({
+      code: 'stale-base',
+      message: expect.stringContaining('stale base'),
+    });
+    expect(document.apps).toEqual([]);
+    expect(readFileSync(absolute, 'utf8')).toBe(currentBytes);
+  });
+
+  test('updates using the reviewed prior-accepted base', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const oldDocument = {
+      documentType: 'observations',
+      revision: 'old',
+    };
+    const newDocument = {
+      documentType: 'observations',
+      revision: 'new',
+    };
+    const oldBytes = canonicalJson(oldDocument);
+    const reviewedBase = sha256Hex(oldBytes);
+    const task = taskFixture('com.alpha', 'baseline', 'a', {
+      inputs: [
+        {
+          kind: 'prior-accepted',
+          path: 'insights/apps/com.alpha/1-0-0/observations.json',
+          revision: null,
+          sha256: reviewedBase,
+        },
+      ],
+    });
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const absolute = join(config.datasetPath, path);
+    mkdirSync(dirname(absolute), { recursive: true });
+    writeFileSync(absolute, oldBytes, 'utf8');
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: newDocument }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps[0]!.result.changes[0]).toMatchObject({
+      path,
+      status: 'update',
+      baseSha256: reviewedBase,
+    });
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+    expect(readFileSync(absolute, 'utf8')).toBe(canonicalJson(newDocument));
+  });
+
+  test('coverage-candidate update uses the prior-document reviewed base', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const oldDocument = {
+      documentType: 'coverage-candidate',
+      revision: 'old',
+    };
+    const newDocument = {
+      documentType: 'coverage-candidate',
+      revision: 'new',
+    };
+    const path = 'apps/com.alpha/coverage-candidates.json';
+    const reviewedBase = sha256Hex(canonicalJson(oldDocument));
+    const task = taskFixture('com.alpha', 'baseline', 'a', {
+      inputs: [
+        {
+          kind: 'prior-document',
+          path: `insights/${path}`,
+          revision: null,
+          sha256: reviewedBase,
+        },
+      ],
+    });
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const absolute = join(config.datasetPath, path);
+    mkdirSync(dirname(absolute), { recursive: true });
+    writeFileSync(absolute, canonicalJson(oldDocument), 'utf8');
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        { documentKind: 'coverage-candidate', document: newDocument },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps[0]!.result.changes[0]).toMatchObject({
+      path,
+      status: 'update',
+      baseSha256: reviewedBase,
+    });
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+    expect(readFileSync(absolute, 'utf8')).toBe(canonicalJson(newDocument));
+  });
+
+  test('coverage-candidate update with a mismatched prior-document base is refused', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const currentDocument = {
+      documentType: 'coverage-candidate',
+      revision: 'current',
+    };
+    const newDocument = {
+      documentType: 'coverage-candidate',
+      revision: 'new',
+    };
+    const path = 'apps/com.alpha/coverage-candidates.json';
+    const reviewedBase = sha256Hex(
+      canonicalJson({ documentType: 'coverage-candidate', revision: 'old' }),
+    );
+    const task = taskFixture('com.alpha', 'baseline', 'a', {
+      inputs: [
+        {
+          kind: 'prior-document',
+          path: `insights/${path}`,
+          revision: null,
+          sha256: reviewedBase,
+        },
+      ],
+    });
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const absolute = join(config.datasetPath, path);
+    mkdirSync(dirname(absolute), { recursive: true });
+    const currentBytes = canonicalJson(currentDocument);
+    writeFileSync(absolute, currentBytes, 'utf8');
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        { documentKind: 'coverage-candidate', document: newDocument },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({
+      code: 'stale-base',
+      message: expect.stringContaining('stale base'),
+    });
+    expect(document.apps).toEqual([]);
+    expect(readFileSync(absolute, 'utf8')).toBe(currentBytes);
+  });
+
+  test('coverage create without a prior-document still works', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = 'apps/com.alpha/coverage.json';
+    const documentValue = { documentType: 'coverage', candidates: [] };
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'coverage', document: documentValue }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps[0]!.result.changes[0]).toMatchObject({
+      path,
+      status: 'create',
+      baseSha256: null,
+    });
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+      canonicalJson(documentValue),
+    );
+  });
+
+  test('stale create is refused when the file already exists', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const absolute = join(config.datasetPath, path);
+    mkdirSync(dirname(absolute), { recursive: true });
+    const currentBytes = canonicalJson({
+      documentType: 'observations',
+      revision: 'current',
+    });
+    writeFileSync(absolute, currentBytes, 'utf8');
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations', revision: 'next' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({
+      code: 'stale-base',
+      message: expect.stringContaining('stale create'),
+    });
+    expect(document.apps).toEqual([]);
+    expect(readFileSync(absolute, 'utf8')).toBe(currentBytes);
+  });
+
+  test('already-equal reapply reports unchanged without rewriting', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    const proposal = { documentType: 'observations', observations: [] };
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const absolute = join(config.datasetPath, path);
+    mkdirSync(dirname(absolute), { recursive: true });
+    const bytes = canonicalJson(proposal);
+    writeFileSync(absolute, bytes, 'utf8');
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps[0]!.result.changes[0]).toMatchObject({
+      path,
+      status: 'unchanged',
+    });
+    expect(document.apps[0]!.result.applied).toEqual([]);
+    expect(readFileSync(absolute, 'utf8')).toBe(bytes);
+  });
+
+  test('unresolved accepted tasks are skipped with their reason', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a', {
+      unresolvedReasons: ['DISCOVERY_ARTIFACT_EVIDENCE_INVALID'],
+    });
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: { documentType: 'observations' },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(3);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps[0]!.tasks).toBe(1);
+    expect(document.apps[0]!.documents).toBe(0);
+    expect(document.apps[0]!.skipped).toEqual([
+      {
+        taskKey: task.taskKey.key,
+        path,
+        reason: 'DISCOVERY_ARTIFACT_EVIDENCE_INVALID',
+      },
+    ]);
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('cap skips an unchanged prefix and reaches a later task', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const unchangedTask = taskFixture('com.alpha', 'baseline', 'a', {
+      version: '1.0.0',
+    });
+    const laterTask = taskFixture('com.alpha', 'baseline', 'b', {
+      version: '2.0.0',
+    });
+    const unchangedPath = observationsPath(
+      'com.alpha',
+      unchangedTask.identity.version,
+    );
+    const laterPath = observationsPath('com.alpha', laterTask.identity.version);
+    const unchangedDocument = {
+      documentType: 'observations',
+      version: '1.0.0',
+    };
+    const laterDocument = { documentType: 'observations', version: '2.0.0' };
+    config.apply.allowedPaths = [unchangedPath, laterPath];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const absolute = join(config.datasetPath, unchangedPath);
+    mkdirSync(dirname(absolute), { recursive: true });
+    writeFileSync(absolute, canonicalJson(unchangedDocument), 'utf8');
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      unchangedTask,
+      outputWith([
+        { documentKind: 'observations', document: unchangedDocument },
+      ]),
+    );
+    seedAccepted(
+      storage,
+      laterTask,
+      outputWith([{ documentKind: 'observations', document: laterDocument }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(
+      root,
+      ['--mode', 'apply', '--max-tasks', '1'],
+      { config },
+    );
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps[0]!.tasks).toBe(2);
+    expect(document.apps[0]!.documents).toBe(2);
+    expect(document.apps[0]!.result.applied).toEqual([laterPath]);
+    expect(
+      document.apps[0]!.result.changes.map((change) => [
+        change.path,
+        change.status,
+      ]),
+    ).toEqual([
+      [unchangedPath, 'unchanged'],
+      [laterPath, 'create'],
+    ]);
+    expect(existsSync(join(config.datasetPath, laterPath))).toBe(true);
+  });
+
+  test('requested empty app appears with zero deltas and exits 3', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    mkdirSync(config.datasetPath, { recursive: true });
+
+    const result = await runBackfill(
+      root,
+      ['--mode', 'apply', '--app', 'com.alpha'],
+      { config },
+    );
+    expect(result.code).toBe(3);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps).toEqual([
+      {
+        packageName: 'com.alpha',
+        tasks: 0,
+        documents: 0,
+        result: { changes: [], applied: [], skipped: [] },
+        skipped: [],
+      },
+    ]);
+    expect(document.totals).toMatchObject({ apps: 1, documents: 0 });
+    expect(readdirSync(config.datasetPath)).toEqual([]);
+  });
+
+  test('base fingerprint mismatch fails before writing anything', () => {
+    const root = tempRoot();
+    const dataset = join(root, 'insights');
+    const path = 'apps/com.alpha/1-0-0/observations.json';
+    const absolute = join(dataset, path);
+    mkdirSync(dirname(absolute), { recursive: true });
+    const original = canonicalJson({ documentType: 'observations' });
+    writeFileSync(absolute, original, 'utf8');
+
+    expect(() =>
+      applyDocuments({
+        datasetPath: dataset,
+        documents: [
+          {
+            path,
+            baseSha256: '0'.repeat(64),
+            document: { documentType: 'observations', changed: true },
+          },
+        ],
+        allowedPaths: [path],
+        dryRun: false,
+      }),
+    ).toThrow(/base fingerprint mismatch/);
+    expect(readFileSync(absolute, 'utf8')).toBe(original);
+  });
+
+  test('no accepted results exits 0 with empty totals and no writes', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    mkdirSync(config.datasetPath, { recursive: true });
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document).toMatchObject({
+      kind: 'insights-backfill-apply',
+      dryRun: false,
+      apps: [],
+      totals: {
+        apps: 0,
+        tasks: 0,
+        documents: 0,
+        applied: 0,
+        skipped: 0,
+      },
+      error: null,
+    });
+    expect(readdirSync(config.datasetPath)).toEqual([]);
   });
 });
 

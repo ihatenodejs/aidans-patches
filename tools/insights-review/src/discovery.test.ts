@@ -933,6 +933,35 @@ describe('deterministic discovery', () => {
   });
 });
 
+describe('reviewed base documents', () => {
+  test('carries package coverage documents as identity-only inputs', () => {
+    const repo = createRepo();
+    repo.writeText('docs/example/architecture.md', 'architecture v1\n');
+    const base = repo.commitAll('base');
+    repo.writeManifest({
+      kind: 'insights-backfill-manifest',
+      manifestVersion: 1,
+      targets: [manifestTarget({ sourceRevision: base })],
+    });
+    repo.writeJson('insights/apps/com.example.app/coverage-candidates.json', {
+      documentType: 'coverage',
+      schemaVersion: 1,
+      candidates: [],
+    });
+    const result = discover(repo);
+    const task = result.tasks[0]!;
+    const carriers = task.inputs.filter(
+      (input) => input.kind === 'prior-document',
+    );
+    expect(carriers).toHaveLength(1);
+    expect(carriers[0]?.path).toBe(
+      'insights/apps/com.example.app/coverage-candidates.json',
+    );
+    expect(carriers[0]?.revision).toBeNull();
+    expect(task.identity.evidenceDigests).toContain(carriers[0]!.sha256);
+  });
+});
+
 describe('artifact evidence attachment', () => {
   function sha256(value: string): string {
     return createHash('sha256').update(value).digest('hex');

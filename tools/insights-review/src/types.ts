@@ -69,7 +69,8 @@ export interface TaskInput {
     | 'prior-accepted'
     | 'docs-snapshot'
     | 'registry-subset'
-    | 'artifact-evidence';
+    | 'artifact-evidence'
+    | 'prior-document';
   /** Repository-relative path (dataset docs) or exact file path; no traversal. */
   path: string;
   /**

@@ -417,6 +417,9 @@ export async function buildEvidencePacket(
   const registryInputs = new Map<string, { bytes: Buffer; input: TaskInput }>();
 
   for (const input of task.inputs) {
+    // Base documents exist only so apply can verify what a reviewed delta was
+    // based on; they are identity inputs, never packet evidence.
+    if (input.kind === 'prior-document') continue;
     assertSafeRelativePath(input.path);
     const datasetRelative = datasetRelativePath(input.path);
     // A pinned revision is read from Git history regardless of kind; only a

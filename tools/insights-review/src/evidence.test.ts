@@ -487,6 +487,31 @@ describe('buildEvidencePacket', () => {
   });
 });
 
+describe('reviewed base documents', () => {
+  test('keeps identity-only base documents out of the packet', async () => {
+    const baseDocument = datasetInput(
+      'docs-snapshot',
+      'apps/com.example.app/1.0.0/observations.json',
+    );
+    const carrier: TaskInput = {
+      kind: 'prior-document',
+      path: 'insights/apps/com.example.app/coverage-candidates.json',
+      revision: null,
+      sha256: 'f'.repeat(64),
+    };
+    const packet = await buildEvidencePacket(
+      task([baseDocument, carrier]),
+      config(),
+    );
+    expect(
+      packet.evidenceIndex.some((entry) =>
+        entry.path.endsWith('coverage-candidates.json'),
+      ),
+    ).toBe(false);
+    expect(packet.sourceSnapshots.length).toBeGreaterThan(0);
+  });
+});
+
 describe('artifact evidence packets', () => {
   function artifactEvidenceInput(
     doc: unknown,

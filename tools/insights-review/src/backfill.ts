@@ -25,6 +25,7 @@ import type {
   TaskClassification,
   TaskInput,
   TaskState,
+  WorkerOutput,
 } from './types';
 
 export const BACKFILL_BATCH_KIND = 'insights-backfill-batch';
@@ -108,8 +109,10 @@ export interface LedgerTaskRecord {
     packageName: string;
     targetId: string;
     classification: TaskClassification;
+    version: string;
   };
   unresolvedReasons: string[];
+  inputs: TaskInput[];
   hasArtifactEvidence: boolean;
 }
 
@@ -234,6 +237,31 @@ function sortedUnique(values: Iterable<string>): string[] {
   return [...new Set(values)].sort(compareStrings);
 }
 
+const PROPOSAL_DOCUMENT_KINDS: Record<string, true> = {
+  observations: true,
+  'coverage-candidate': true,
+  coverage: true,
+};
+
+function isProposalDocumentKind(value: unknown): boolean {
+  return typeof value === 'string' && PROPOSAL_DOCUMENT_KINDS[value] === true;
+}
+
+/**
+ * Only proposals from a `valid` result are applicable. Structural validation
+ * already happened before persistence; this parse refuses rows whose persisted
+ * shape no longer matches instead of guessing.
+ */
+function isApplicableOutput(value: unknown): value is WorkerOutput {
+  if (!isPlainObject(value) || !Array.isArray(value.proposals)) return false;
+  return value.proposals.every(
+    (proposal) =>
+      isPlainObject(proposal) &&
+      isProposalDocumentKind(proposal.documentKind) &&
+      (isPlainObject(proposal.document) || Array.isArray(proposal.document)),
+  );
+}
+
 function isTaskState(value: unknown): value is TaskState {
   return (
     typeof value === 'string' &&
@@ -323,10 +351,12 @@ export function parseLedgerTasks(ledger: unknown): LedgerTaskRecord[] {
     const packageName = identity.packageName;
     const targetId = identity.targetId;
     const classification = identity.classification;
+    const version = identity.version;
     if (
       typeof packageName !== 'string' ||
       typeof targetId !== 'string' ||
-      !isTaskClassification(classification)
+      !isTaskClassification(classification) ||
+      typeof version !== 'string'
     ) {
       continue;
     }
@@ -337,8 +367,9 @@ export function parseLedgerTasks(ledger: unknown): LedgerTaskRecord[] {
     records.push({
       taskKey,
       state,
-      identity: { packageName, targetId, classification },
+      identity: { packageName, targetId, classification, version },
       unresolvedReasons: stringArray(task?.unresolvedReasons),
+      inputs,
       hasArtifactEvidence: hasArtifactEvidence(inputs),
     });
   }
@@ -357,6 +388,40 @@ export function parseLedgerTargets(ledger: unknown): LedgerTargetRecord[] {
     records.push({ targetId, packageName });
   }
   return records;
+}
+
+/**
+ * Last valid result per task. Later attempts supersede earlier ones; only
+ * `validationStatus: 'valid'` rows with structurally applicable proposals are
+ * returned, so apply never reinterprets raw model output.
+ */
+export function parseLedgerValidOutputs(
+  ledger: unknown,
+): Map<string, WorkerOutput> {
+  if (!isPlainObject(ledger) || !Array.isArray(ledger.results))
+    return new Map();
+  const latest = new Map<string, { attemptId: number; output: WorkerOutput }>();
+  for (const row of ledger.results) {
+    if (!isPlainObject(row)) continue;
+    const taskKey = row.taskKey;
+    const attemptId = row.attemptId;
+    const output = row.output;
+    if (
+      typeof taskKey !== 'string' ||
+      typeof attemptId !== 'number' ||
+      row.validationStatus !== 'valid' ||
+      !isApplicableOutput(output)
+    ) {
+      continue;
+    }
+    const existing = latest.get(taskKey);
+    if (existing === undefined || attemptId >= existing.attemptId) {
+      latest.set(taskKey, { attemptId, output });
+    }
+  }
+  return new Map(
+    [...latest.entries()].map(([taskKey, entry]) => [taskKey, entry.output]),
+  );
 }
 
 /** Manifest target classification drives the global priority tier. */

@@ -1665,6 +1665,28 @@ export function discoverTasks(request: DiscoveryRequest): DiscoveryResult {
       diagnostics,
     );
 
+    // Package-level coverage documents are the reviewed base for a coverage
+    // update. They bind into task identity but are not packet evidence: only
+    // apply needs them, and sending a candidate list to workers would change
+    // what they are asked to review.
+    for (const file of ['coverage.json', 'coverage-candidates.json']) {
+      const coveragePath = `insights/apps/${target.packageName}/${file}`;
+      let coverageBytes: Buffer;
+      try {
+        coverageBytes = readFileSync(
+          join(request.datasetPath, 'apps', target.packageName, file),
+        );
+      } catch {
+        continue;
+      }
+      addInput(sink, {
+        kind: 'prior-document',
+        path: coveragePath,
+        revision: null,
+        sha256: sha256(coverageBytes),
+      });
+    }
+
     if (document.exists && document.sha256) {
       if (document.valid) {
         addInput(sink, {

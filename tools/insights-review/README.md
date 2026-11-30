@@ -155,6 +155,20 @@ Fake-provider `run` is dry-run by construction: synthetic runs never persist
 accepted research. Real unattended dispatch requires the benchmark gate and the
 production provider refusal, both unchanged.
 
+`backfill --mode apply` writes accepted deltas only: tasks in
+`completed-accepted` with a valid result, grouped by app and capped
+deterministically. Proposals map to `apps/<package>/<versionSlug>/observations.json`
+or the package's `coverage.json` / `coverage-candidates.json`; non-allowlisted
+paths are skipped with a reason, conflicting documents for one path fail before
+any write, and the publisher rechecks each base fingerprint and writes canonical
+bytes. The base is the one the task was reviewed against: observations carry a
+`prior-accepted` input and package coverage documents a `prior-document` input,
+both identity-only and never sent as packet evidence. A dataset that moved on is
+refused as `stale-base`; content already equal to the accepted document is
+reported `unchanged` and is never rewritten. `--dry-run` reports the plan and
+writes nothing; exit `3` means something was skipped or an app had no allowlisted
+document.
+
 Artifact evidence from `apk-lab insights` is attached when `artifacts.evidencePath`
 is configured, as `<packageName>/<version>.json` under that directory. The
 document is fully validated and its digest recomputed before it enters a task's

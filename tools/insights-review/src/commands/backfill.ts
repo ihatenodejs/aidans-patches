@@ -13,24 +13,29 @@
 // probe can never persist synthetic accepted research into the disposable
 // ledger.
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import {
   BACKFILL_RUN_KIND,
   buildBackfillPlan,
   buildBackfillReport,
   inventoryFailureCodes,
   isArtifactBlockedTask,
+  parseLedgerTasks,
+  parseLedgerValidOutputs,
 } from '../backfill';
 import type {
   BackfillBatch,
   BackfillBatchDocument,
   BackfillGap,
   BackfillReportDocument,
+  LedgerTaskRecord,
 } from '../backfill';
-import { assertAndroidPackageName, isPlainObject } from '../paths';
+import { assertAndroidPackageName, isPlainObject, sha256Hex } from '../paths';
 import { OMP_EXECUTION_BLOCKED } from '../provider/omp';
-import { canonicalJson } from '../publisher';
+import { applyDocuments, canonicalJson } from '../publisher';
+import type { ApplyChange, ApplyDocument } from '../publisher';
+import { versionSlug } from '../taskkey';
 import { EXIT_FAILURE, EXIT_INCOMPLETE, EXIT_OK } from '../types';
 import type {
   DiscoveryResult,
@@ -51,7 +56,40 @@ import {
 import type { CommandDeps, CommandOutcome, ParsedOptions } from './shared';
 import { assertBenchmarkGate } from './run';
 
-type BackfillMode = 'plan' | 'report' | 'run';
+type BackfillMode = 'plan' | 'report' | 'run' | 'apply';
+
+export interface BackfillApplySkipped {
+  taskKey: string;
+  path: string;
+  reason: string;
+}
+
+export interface BackfillApplyApp {
+  packageName: string;
+  tasks: number;
+  documents: number;
+  result: {
+    changes: ApplyChange[];
+    applied: string[];
+    skipped: string[];
+  };
+  skipped: BackfillApplySkipped[];
+}
+
+export interface BackfillApplyDocument {
+  schemaVersion: 1;
+  kind: 'insights-backfill-apply';
+  dryRun: boolean;
+  apps: BackfillApplyApp[];
+  totals: {
+    apps: number;
+    tasks: number;
+    documents: number;
+    applied: number;
+    skipped: number;
+  };
+  error: { code: string; message: string } | null;
+}
 
 export interface BackfillRunDocument {
   schemaVersion: 1;
@@ -462,6 +500,477 @@ async function executeRun(
   }
 }
 
+interface MappedProposal {
+  path: string;
+  document: unknown;
+}
+
+function compareStrings(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** Dataset-relative proposal path; never an absolute or operator-supplied path. */
+function proposalPath(
+  packageName: string,
+  version: string,
+  documentKind: string,
+): string {
+  switch (documentKind) {
+    case 'observations':
+      return `apps/${packageName}/${versionSlug(version)}/observations.json`;
+    case 'coverage-candidate':
+      return `apps/${packageName}/coverage-candidates.json`;
+    case 'coverage':
+      return `apps/${packageName}/coverage.json`;
+    default:
+      throw new Error(`unsupported document kind: ${documentKind}`);
+  }
+}
+
+class ApplyRefusal extends Error {
+  constructor(
+    readonly code: 'stale-base' | 'apply-failed',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+interface DatasetFingerprint {
+  sha256: string;
+  bytes: number;
+}
+
+function readDatasetFingerprint(
+  datasetPath: string,
+  path: string,
+): DatasetFingerprint | null {
+  const absolute = join(datasetPath, path);
+  let stat;
+  try {
+    stat = lstatSync(absolute);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new ApplyRefusal(
+      'apply-failed',
+      `expected a regular dataset file: ${path}`,
+    );
+  }
+  const bytes = readFileSync(absolute);
+  return { sha256: sha256Hex(bytes), bytes: bytes.byteLength };
+}
+
+function datasetRelativeInputPath(path: string): string {
+  return path.startsWith('insights/') ? path.slice('insights/'.length) : path;
+}
+
+/**
+ * The base a task was reviewed against. Observations contribute
+ * `prior-accepted` inputs; package coverage documents contribute identity-only
+ * `prior-document` inputs. Worktree inputs win over revision-pinned duplicates.
+ */
+function reviewedBaseFor(task: LedgerTaskRecord, path: string): string | null {
+  const matches = task.inputs.filter(
+    (input) =>
+      (input.kind === 'prior-accepted' || input.kind === 'prior-document') &&
+      datasetRelativeInputPath(input.path) === path,
+  );
+  if (matches.length === 0) return null;
+  const worktree = matches.find((input) => input.revision === null);
+  if (worktree !== undefined) return worktree.sha256;
+  const ordered = [...matches].sort((left, right) =>
+    compareStrings(left.revision ?? '', right.revision ?? ''),
+  );
+  return ordered[0]!.sha256;
+}
+
+function sanitizeApplyError(error: unknown, datasetPath: string): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const absolute = resolve(datasetPath);
+  return message
+    .split(absolute)
+    .join('<dataset>')
+    .split(dirname(absolute))
+    .join('<dataset-parent>');
+}
+
+type ApplyPathState = 'changed' | 'unchanged' | 'stale-create' | 'stale-base';
+
+interface ApplyPathPlan {
+  path: string;
+  document: unknown;
+  canonical: string;
+  reviewedBase: string | null;
+  todayBytes: number;
+  nextSha256: string;
+  nextBytes: number;
+  state: ApplyPathState;
+}
+
+type TaskSelection =
+  'unresolved' | 'empty' | 'unchanged' | 'selected' | 'capped';
+
+interface TaskApplyPlan {
+  task: LedgerTaskRecord;
+  proposalPaths: string[];
+  paths: ApplyPathPlan[];
+  skippedPaths: Array<{ path: string; reason: string }>;
+  selection: TaskSelection;
+}
+
+/**
+ * Apply accepted, valid, resolved ledger deltas. Bases come from each task's
+ * reviewed `prior-accepted` input, never today's bytes; `--max-tasks` counts
+ * only outstanding changed tasks, and already-equal documents are reported as
+ * unchanged without consuming a slot or being rewritten.
+ */
+async function executeApply(
+  options: ParsedOptions,
+  deps: CommandDeps,
+  config: ReviewConfig,
+  apps: string[],
+  maxTasks: number,
+): Promise<CommandOutcome> {
+  const storage = await deps.createStorage(config.storagePath);
+  try {
+    storage.migrate();
+    const ledger = storage.exportLedger();
+    const outputs = parseLedgerValidOutputs(ledger);
+    const allowedApps = new Set(apps);
+    const eligible = parseLedgerTasks(ledger)
+      .filter(
+        (task) =>
+          task.state === 'completed-accepted' && outputs.has(task.taskKey),
+      )
+      .filter(
+        (task) =>
+          apps.length === 0 || allowedApps.has(task.identity.packageName),
+      )
+      .sort(
+        (left, right) =>
+          compareStrings(
+            left.identity.packageName,
+            right.identity.packageName,
+          ) || compareStrings(left.taskKey, right.taskKey),
+      );
+
+    const taskPlans: TaskApplyPlan[] = [];
+    let outstandingSlots = 0;
+    for (const task of eligible) {
+      const output = outputs.get(task.taskKey)!;
+      const exactPackage = assertAndroidPackageName(
+        task.identity.packageName,
+        'ledger package name',
+      );
+      const proposals: MappedProposal[] = output.proposals.map((proposal) => ({
+        path: proposalPath(
+          exactPackage,
+          task.identity.version,
+          proposal.documentKind,
+        ),
+        document: proposal.document,
+      }));
+      const proposalPaths = proposals.map((proposal) => proposal.path);
+
+      if (task.unresolvedReasons.length > 0) {
+        taskPlans.push({
+          task,
+          proposalPaths,
+          paths: [],
+          skippedPaths: [],
+          selection: 'unresolved',
+        });
+        continue;
+      }
+
+      const paths: ApplyPathPlan[] = [];
+      const skippedPaths: Array<{ path: string; reason: string }> = [];
+      for (const proposal of proposals) {
+        if (!config.apply.allowedPaths.includes(proposal.path)) {
+          skippedPaths.push({
+            path: proposal.path,
+            reason: 'path-not-allowlisted',
+          });
+          continue;
+        }
+        const today = readDatasetFingerprint(config.datasetPath, proposal.path);
+        const canonical = canonicalJson(proposal.document);
+        const nextSha256 = sha256Hex(canonical);
+        const nextBytes = Buffer.byteLength(canonical, 'utf8');
+        const reviewedBase = reviewedBaseFor(task, proposal.path);
+        let state: ApplyPathState;
+        if (today?.sha256 === nextSha256) {
+          state = 'unchanged';
+        } else if (reviewedBase === null) {
+          state = today === null ? 'changed' : 'stale-create';
+        } else {
+          state = today?.sha256 === reviewedBase ? 'changed' : 'stale-base';
+        }
+        paths.push({
+          path: proposal.path,
+          document: proposal.document,
+          canonical,
+          reviewedBase,
+          todayBytes: today?.bytes ?? 0,
+          nextSha256,
+          nextBytes,
+          state,
+        });
+      }
+
+      const outstanding = paths.some((path) => path.state !== 'unchanged');
+      let selection: TaskSelection;
+      if (paths.length === 0) {
+        selection = 'empty';
+      } else if (!outstanding) {
+        selection = 'unchanged';
+      } else if (outstandingSlots < maxTasks) {
+        selection = 'selected';
+        outstandingSlots += 1;
+      } else {
+        selection = 'capped';
+      }
+      taskPlans.push({
+        task,
+        proposalPaths,
+        paths,
+        skippedPaths,
+        selection,
+      });
+    }
+
+    const byApp = new Map<string, TaskApplyPlan[]>();
+    for (const plan of taskPlans) {
+      const group = byApp.get(plan.task.identity.packageName);
+      if (group) group.push(plan);
+      else byApp.set(plan.task.identity.packageName, [plan]);
+    }
+
+    const dryRun = options.flags.has('--dry-run');
+    const appliedApps: BackfillApplyApp[] = [];
+    let error: BackfillApplyDocument['error'] = null;
+    for (const packageName of [...byApp.keys()].sort(compareStrings)) {
+      const plans = byApp.get(packageName)!;
+      const skipped: BackfillApplySkipped[] = [];
+      try {
+        for (const plan of plans) {
+          const taskKey = plan.task.taskKey;
+          for (const skip of plan.skippedPaths) {
+            skipped.push({ taskKey, path: skip.path, reason: skip.reason });
+          }
+          if (plan.selection === 'unresolved') {
+            const reason = plan.task.unresolvedReasons.join('; ');
+            for (const path of plan.proposalPaths.length > 0
+              ? plan.proposalPaths
+              : ['']) {
+              skipped.push({ taskKey, path, reason });
+            }
+          }
+          if (plan.selection === 'capped') {
+            for (const pathPlan of plan.paths) {
+              skipped.push({
+                taskKey,
+                path: pathPlan.path,
+                reason: 'max-tasks',
+              });
+            }
+          }
+        }
+
+        const byPath = new Map<
+          string,
+          { document: unknown; canonical: string; paths: ApplyPathPlan[] }
+        >();
+        for (const plan of plans) {
+          if (plan.selection !== 'selected' && plan.selection !== 'unchanged') {
+            continue;
+          }
+          for (const pathPlan of plan.paths) {
+            const existing = byPath.get(pathPlan.path);
+            if (existing === undefined) {
+              byPath.set(pathPlan.path, {
+                document: pathPlan.document,
+                canonical: pathPlan.canonical,
+                paths: [pathPlan],
+              });
+              continue;
+            }
+            if (pathPlan.canonical !== existing.canonical) {
+              throw new ApplyRefusal(
+                'apply-failed',
+                `conflicting documents for path: ${pathPlan.path}`,
+              );
+            }
+            existing.paths.push(pathPlan);
+          }
+        }
+
+        const changedDocuments: ApplyDocument[] = [];
+        const unchangedChanges: ApplyChange[] = [];
+        const unchangedPaths: string[] = [];
+        for (const path of [...byPath.keys()].sort(compareStrings)) {
+          const entry = byPath.get(path)!;
+          const stale = entry.paths.find(
+            (pathPlan) =>
+              pathPlan.state === 'stale-create' ||
+              pathPlan.state === 'stale-base',
+          );
+          if (stale !== undefined) {
+            throw new ApplyRefusal(
+              'stale-base',
+              stale.state === 'stale-create'
+                ? `stale create: ${path}`
+                : `stale base: ${path}`,
+            );
+          }
+          const changed = entry.paths.find(
+            (pathPlan) => pathPlan.state === 'changed',
+          );
+          if (changed === undefined) {
+            const first = entry.paths[0]!;
+            unchangedChanges.push({
+              path,
+              status: 'unchanged',
+              baseSha256: first.reviewedBase,
+              nextSha256: first.nextSha256,
+              previousBytes: first.todayBytes,
+              nextBytes: first.nextBytes,
+            });
+            unchangedPaths.push(path);
+            continue;
+          }
+          const reviewedBases = new Set(
+            entry.paths.map((pathPlan) => pathPlan.reviewedBase ?? ''),
+          );
+          if (reviewedBases.size > 1) {
+            throw new ApplyRefusal(
+              'apply-failed',
+              `conflicting reviewed bases for path: ${path}`,
+            );
+          }
+          changedDocuments.push({
+            path,
+            baseSha256: changed.reviewedBase,
+            document: changed.document,
+          });
+        }
+
+        const outcome =
+          changedDocuments.length > 0
+            ? applyDocuments({
+                datasetPath: config.datasetPath,
+                documents: changedDocuments,
+                allowedPaths: config.apply.allowedPaths,
+                dryRun,
+              })
+            : null;
+        const changes = [...(outcome?.changes ?? []), ...unchangedChanges].sort(
+          (left, right) => compareStrings(left.path, right.path),
+        );
+        const applied = outcome?.applied ?? [];
+        const unchangedSet = new Set(unchangedPaths);
+        const resultSkipped = sortedUniqueStrings([
+          ...(outcome?.skipped ?? []),
+          ...unchangedPaths,
+        ]);
+        skipped.sort(
+          (left, right) =>
+            compareStrings(left.taskKey, right.taskKey) ||
+            compareStrings(left.path, right.path) ||
+            compareStrings(left.reason, right.reason),
+        );
+        const dedupedSkipped: BackfillApplySkipped[] = [];
+        const seenSkip = new Set<string>();
+        for (const skip of skipped) {
+          const key = `${skip.taskKey}\u0000${skip.path}\u0000${skip.reason}`;
+          if (seenSkip.has(key)) continue;
+          seenSkip.add(key);
+          dedupedSkipped.push(skip);
+        }
+        appliedApps.push({
+          packageName,
+          tasks: plans.length,
+          documents: changedDocuments.length + unchangedSet.size,
+          result: {
+            changes,
+            applied,
+            skipped: resultSkipped,
+          },
+          skipped: dedupedSkipped,
+        });
+      } catch (caught) {
+        const message = sanitizeApplyError(caught, config.datasetPath);
+        error = {
+          code:
+            caught instanceof ApplyRefusal
+              ? caught.code
+              : message.includes('base fingerprint')
+                ? 'stale-base'
+                : 'apply-failed',
+          message,
+        };
+        break;
+      }
+    }
+
+    if (error === null) {
+      const present = new Set(appliedApps.map((app) => app.packageName));
+      for (const packageName of apps) {
+        if (present.has(packageName) || byApp.has(packageName)) continue;
+        appliedApps.push({
+          packageName,
+          tasks: 0,
+          documents: 0,
+          result: { changes: [], applied: [], skipped: [] },
+          skipped: [],
+        });
+      }
+      appliedApps.sort((left, right) =>
+        compareStrings(left.packageName, right.packageName),
+      );
+    }
+
+    const totals: BackfillApplyDocument['totals'] = {
+      apps: appliedApps.length,
+      tasks: appliedApps.reduce((total, app) => total + app.tasks, 0),
+      documents: appliedApps.reduce((total, app) => total + app.documents, 0),
+      applied: appliedApps.reduce(
+        (total, app) => total + app.result.applied.length,
+        0,
+      ),
+      skipped: appliedApps.reduce(
+        (total, app) => total + app.skipped.length,
+        0,
+      ),
+    };
+    const document: BackfillApplyDocument = {
+      schemaVersion: 1,
+      kind: 'insights-backfill-apply',
+      dryRun,
+      apps: appliedApps,
+      totals,
+      error,
+    };
+    writeArtifacts('apply', options, document);
+
+    const incomplete =
+      appliedApps.some((app) => app.documents === 0) || totals.skipped > 0;
+    return {
+      result: document,
+      exitCode: error ? EXIT_FAILURE : incomplete ? EXIT_INCOMPLETE : EXIT_OK,
+    };
+  } finally {
+    storage.close();
+  }
+}
+
+function sortedUniqueStrings(values: readonly string[]): string[] {
+  return [...new Set(values)].sort(compareStrings);
+}
+
 export async function backfillCommand(
   args: string[],
   deps: CommandDeps,
@@ -469,10 +978,19 @@ export async function backfillCommand(
   const options = parseOptions(args, {
     values: ['--mode', '--max-tasks', '--out', '--json'],
     lists: ['--app'],
+    flags: ['--dry-run'],
   });
   const mode = options.values.get('--mode');
-  if (mode !== 'plan' && mode !== 'report' && mode !== 'run') {
-    throw new UsageError('--mode must be one of plan, report, run');
+  if (
+    mode !== 'plan' &&
+    mode !== 'report' &&
+    mode !== 'run' &&
+    mode !== 'apply'
+  ) {
+    throw new UsageError('--mode must be one of plan, report, run, apply');
+  }
+  if (mode !== 'apply' && options.flags.has('--dry-run')) {
+    throw new UsageError('--dry-run is only supported with --mode apply');
   }
   const apps = [...new Set(options.lists.get('--app') ?? [])].sort();
   for (const app of apps) asUsage(() => assertAndroidPackageName(app, '--app'));
@@ -492,5 +1010,7 @@ export async function backfillCommand(
       return executeReport(options, deps, config, apps, maxTasks, configPath);
     case 'run':
       return executeRun(options, deps, config, apps, maxTasks);
+    case 'apply':
+      return executeApply(options, deps, config, apps, maxTasks);
   }
 }

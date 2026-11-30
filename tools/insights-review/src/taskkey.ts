@@ -21,7 +21,7 @@ function packageSlug(packageName: string): string {
   return slug;
 }
 
-function versionSlug(version: string): string {
+export function versionSlug(version: string): string {
   const slug = version
     .toLowerCase()
     .replace(/[^a-z0-9.]+/g, '~')

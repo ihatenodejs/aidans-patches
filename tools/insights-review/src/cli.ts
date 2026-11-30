@@ -35,7 +35,7 @@ Commands:
   status     Show ledger task/run summary
   plan       Dry-run scheduling report; requires --dry-run (no model)
   run        Execute pending work; requires --app <package> or --pending
-  backfill   Historical backfill: plan batches, report gaps, or run bounded work
+  backfill   Historical backfill: plan batches, report gaps, run, or apply accepted work
   diff       Bounded Git diff; requires --base <sha> and --head <sha>
   resume     Continue pending/interrupted work from the ledger
   results    Inspect persisted tasks, results summary and ledger export
@@ -77,7 +77,7 @@ const COMMANDS: Record<string, CommandEntry> = {
     handler: backfillCommand,
     help: commandHelp(
       'backfill',
-      '--mode plan|report|run [--app <package>]... [--max-tasks <n>] [--out <dir>] [--json <path>]',
+      '--mode plan|report|run|apply [--app <package>]... [--max-tasks <n>] [--out <dir>] [--json <path>] [--dry-run]',
     ),
   },
   diff: {
