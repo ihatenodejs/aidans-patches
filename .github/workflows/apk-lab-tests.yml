@@ -27,6 +27,7 @@ jobs:
       worker: ${{ steps.filter.outputs.worker }}
       site: ${{ steps.filter.outputs.site }}
       scripts: ${{ steps.filter.outputs.scripts }}
+      insights_review: ${{ steps.filter.outputs.insights_review }}
       ci: ${{ steps.filter.outputs.ci }}
       icons: ${{ steps.filter.outputs.icons }}
       metadata: ${{ steps.filter.outputs.metadata }}
@@ -132,6 +133,26 @@ jobs:
           else
             echo "is_full_run=false" >> "$GITHUB_OUTPUT"
           fi
+
+  verify-insights:
+    name: Insights Verification
+    needs: detect-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2.2.0
+
+      - name: Install root dependencies
+        run: bun install --frozen-lockfile
+
+      # Always-on contract tests: cheap enough to run on every change so the
+      # required gate cannot pass on an unverified Insights contract.
+      - name: Run Insights contract tests
+        run: bun test scripts/insights
 
   test-web:
     name: Web Verification
@@ -273,6 +294,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
+        with:
+          # Changed-target enforcement reads the backfill manifest at the PR
+          # base or push-before commit.
+          fetch-depth: 0
 
       - name: Setup Java
         uses: actions/setup-java@v6.3.0
@@ -334,13 +359,28 @@ jobs:
           rm -- patches-list.json
           ./gradlew generatePatchesList
 
-      - name: Inventory research (pre-baseline warning stage)
+      - name: Inventory research (changed-target enforcement)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           # Optional, tracked snapshots are named by their exact SHA-256.
           # Missing referenced snapshots remain inventory errors; no network
           # lookup or release-provenance assertion is made here.
           args=(--metadata patches-list.json --dataset insights)
+          # Newly introduced or changed backfill targets need accepted
+          # research; the pre-existing backlog stays a warning. The PR base or
+          # push-before commit identifies what changed. A manual dispatch and a
+          # new branch without a before commit keep the warning-only stage.
+          base="${PR_BASE_SHA:-}"
+          if [ "$EVENT_NAME" = "push" ]; then
+            base="${PUSH_BEFORE:-}"
+          fi
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ]; then
+            args+=(--enforce-changed --base "$base")
+          fi
           git ls-files -z -- 'insights/metadata-snapshots/*' > "$RUNNER_TEMP/insights-snapshots"
           LC_ALL=C sort -z -o "$RUNNER_TEMP/insights-snapshots" "$RUNNER_TEMP/insights-snapshots"
           mapfile -d '' -t snapshots < "$RUNNER_TEMP/insights-snapshots"
@@ -443,6 +483,7 @@ jobs:
     needs:
       [
         detect-changes,
+        verify-insights,
         test-web,
         test-light,
         test-android,
@@ -463,11 +504,13 @@ jobs:
           WORKER_CHANGED: ${{ needs.detect-changes.outputs.worker }}
           SITE_CHANGED: ${{ needs.detect-changes.outputs.site }}
           SCRIPTS_CHANGED: ${{ needs.detect-changes.outputs.scripts }}
+          INSIGHTS_REVIEW_CHANGED: ${{ needs.detect-changes.outputs.insights_review }}
           ANDROID_CHANGED: ${{ needs.detect-changes.outputs.android }}
           INSIGHTS_INVENTORY_CHANGED: ${{ needs.detect-changes.outputs.insights_inventory }}
           RUST_CHANGED: ${{ needs.detect-changes.outputs.rust }}
           NATIVE_CHANGED: ${{ needs.detect-changes.outputs.native }}
           DETECT_RESULT: ${{ needs.detect-changes.result }}
+          INSIGHTS_RESULT: ${{ needs.verify-insights.result }}
           WEB_RESULT: ${{ needs.test-web.result }}
           LIGHT_RESULT: ${{ needs.test-light.result }}
           ANDROID_RESULT: ${{ needs.test-android.result }}
@@ -548,9 +591,14 @@ jobs:
           }
 
           check_job "Detect Changes" "$DETECT_RESULT" "change detection did not complete" true
-          check_job "Web (Worker / Site / Scripts)" "$WEB_RESULT" \
-            "is_full_run=$FULL_RUN worker=$WORKER_CHANGED site=$SITE_CHANGED scripts=$SCRIPTS_CHANGED" \
-            "$(selected "$FULL_RUN" "$WORKER_CHANGED" "$SITE_CHANGED" "$SCRIPTS_CHANGED")"
+          # Always-on verification: its success is expected on every run and
+          # is deliberately not counted as a domain job, so the fail-closed
+          # "no domain job ran" rule still rejects unmatched paths.
+          check_job "Insights Verification" "$INSIGHTS_RESULT" \
+            "always-on insights contract tests" true
+          check_job "Web (Worker / Site / Scripts / Insights Review)" "$WEB_RESULT" \
+            "is_full_run=$FULL_RUN worker=$WORKER_CHANGED site=$SITE_CHANGED scripts=$SCRIPTS_CHANGED insights_review=$INSIGHTS_REVIEW_CHANGED" \
+            "$(selected "$FULL_RUN" "$WORKER_CHANGED" "$SITE_CHANGED" "$SCRIPTS_CHANGED" "$INSIGHTS_REVIEW_CHANGED")"
           check_job "Docs & Config (Docs / Workflows / Metadata / Icons)" "$LIGHT_RESULT" \
             "is_full_run=$FULL_RUN docs=$DOCS_CHANGED ci=$CI_CHANGED icons=$ICONS_CHANGED metadata=$METADATA_CHANGED" \
             "$(selected "$FULL_RUN" "$DOCS_CHANGED" "$CI_CHANGED" "$ICONS_CHANGED" "$METADATA_CHANGED")"
@@ -585,14 +633,14 @@ jobs:
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "Add the changed paths to a domain filter so this change cannot merge unverified." >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "Detected changes: docs=$DOCS_CHANGED ci=$CI_CHANGED worker=$WORKER_CHANGED site=$SITE_CHANGED scripts=$SCRIPTS_CHANGED icons=$ICONS_CHANGED metadata=$METADATA_CHANGED insights_inventory=$INSIGHTS_INVENTORY_CHANGED android=$ANDROID_CHANGED rust=$RUST_CHANGED native=$NATIVE_CHANGED is_full_run=$FULL_RUN." >> "$GITHUB_STEP_SUMMARY"
+            echo "Detected changes: docs=$DOCS_CHANGED ci=$CI_CHANGED worker=$WORKER_CHANGED site=$SITE_CHANGED scripts=$SCRIPTS_CHANGED insights_review=$INSIGHTS_REVIEW_CHANGED icons=$ICONS_CHANGED metadata=$METADATA_CHANGED insights_inventory=$INSIGHTS_INVENTORY_CHANGED android=$ANDROID_CHANGED rust=$RUST_CHANGED native=$NATIVE_CHANGED is_full_run=$FULL_RUN." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
           echo "✅ **Selected verification jobs passed; unselected jobs were skipped.**" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ "$ANDROID_RESULT" = "success" ]; then
-            echo "The Insights inventory is a pre-baseline warning stage, not research or publication approval; INS014 remains blocking for normal commands." >> "$GITHUB_STEP_SUMMARY"
+            echo "The Insights inventory enforces accepted research for newly introduced or changed backfill targets; the pre-existing backlog remains a warning and INS014 remains blocking for normal commands." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "The Android Insights inventory did not run; its pre-baseline warning stage is not research or publication approval." >> "$GITHUB_STEP_SUMMARY"
+            echo "The Android Insights inventory did not run; its changed-target enforcement and warning-stage backlog are not research or publication approval." >> "$GITHUB_STEP_SUMMARY"
           fi

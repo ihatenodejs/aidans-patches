@@ -21,12 +21,34 @@ const roots: string[] = [];
 const entries = (values: string[]) =>
   values.sort().map((value) => ({ value, description: value }));
 
+// The fixture process deliberately runs with an empty PATH to prove the
+// command is offline; Git is the only external binary enforcement needs.
+const gitDirectory = (() => {
+  const found = spawnSync('sh', ['-c', 'command -v git'], {
+    encoding: 'utf8',
+  });
+  const executable = (found.stdout ?? '').trim();
+  return executable ? dirname(executable) : '';
+})();
+
+function manifestTarget(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'bf-com-example-synthetic-1',
+    packageName: 'com.example.synthetic',
+    version: '1',
+    sourceRevision: 'c'.repeat(40),
+    metadataSha256: 'c'.repeat(64),
+    classification: 'current',
+    ...overrides,
+  };
+}
+
 afterEach(() => {
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true });
 });
 
-function fixture() {
+function fixture(options: { git?: boolean; manifestAtBase?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'insights-ci-inventory-'));
   const home = mkdtempSync(join(tmpdir(), 'insights-ci-inventory-home-'));
   roots.push(root, home);
@@ -122,6 +144,37 @@ function fixture() {
       },
     ],
   });
+  const manifest = (targets: unknown[]) =>
+    put('dataset/historical/backfill-manifest.json', {
+      kind: 'insights-backfill-manifest',
+      manifestVersion: 1,
+      repository: {
+        headRevision: 'b'.repeat(40),
+        headTree: 'b'.repeat(40),
+        shallow: false,
+        complete: true,
+        commitCount: 1,
+        roots: [],
+        heads: [],
+        tags: [],
+        missingBlobCount: 0,
+      },
+      targets,
+      unresolved: [],
+    });
+  const git = (...args: string[]) =>
+    spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  let base: string | null = null;
+  if (options.git) {
+    if (options.manifestAtBase !== false) manifest([manifestTarget()]);
+    git('init', '-q');
+    git('config', 'user.email', 'fixture@example.invalid');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'commit.gpgsign', 'false');
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    base = git('rev-parse', 'HEAD').stdout.trim();
+  }
   const run = (...args: string[]) =>
     spawnSync(
       process.execPath,
@@ -131,7 +184,7 @@ function fixture() {
         encoding: 'utf8',
         timeout: 10_000,
         env: {
-          PATH: '',
+          PATH: gitDirectory,
           HOME: home,
           XDG_CACHE_HOME: join(home, 'cache'),
           BUN_INSTALL_CACHE_DIR: join(home, 'cache', 'bun'),
@@ -144,7 +197,7 @@ function fixture() {
         },
       },
     );
-  return { root, metadata, put, run };
+  return { root, metadata, put, run, manifest, base };
 }
 
 function snapshot(root: string): Record<string, string> {
@@ -422,5 +475,115 @@ describe('CI warning-stage inventory', () => {
     const mismatch = run('--historical-metadata', `${digest}=${metadata}`);
     expect(mismatch.status).not.toBe(0);
     expect(mismatch.stderr).toContain('does not match digest');
+  });
+});
+
+describe('CI changed-target enforcement', () => {
+  test('fails a changed target without research when the flag is enabled', () => {
+    const { run, manifest, base } = fixture({ git: true });
+    manifest([
+      manifestTarget({
+        sourceRevision: 'd'.repeat(40),
+        metadataSha256: 'd'.repeat(64),
+      }),
+    ]);
+    const result = run('--enforce-changed', '--base', base!);
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    const output = JSON.parse(result.stdout);
+    expect(output.stage).toBe('changed-target-enforcement');
+    expect(output.enforcement.ok).toBe(false);
+    expect(output.enforcement.blocking).toBe(1);
+    expect(output.enforcement.changedTargets).toEqual([
+      expect.objectContaining({
+        id: 'bf-com-example-synthetic-1',
+        packageName: 'com.example.synthetic',
+        version: '1',
+        sourceRevision: 'd'.repeat(40),
+        metadataSha256: 'd'.repeat(64),
+        baseSourceRevision: 'c'.repeat(40),
+        baseMetadataSha256: 'c'.repeat(64),
+        status: 'research-missing',
+      }),
+    ]);
+    expect(output.enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_CHANGED_TARGET_RESEARCH_MISSING',
+        targetId: 'bf-com-example-synthetic-1',
+        packageName: 'com.example.synthetic',
+        version: '1',
+      }),
+    );
+    expect(output.warningStageBlockingErrors).toBe(0);
+  });
+
+  test('keeps an unchanged pre-existing backlog as a warning', () => {
+    const { run, base } = fixture({ git: true });
+    const result = run('--enforce-changed', '--base', base!);
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.enforcement.ok).toBe(true);
+    expect(output.enforcement.changedTargets).toEqual([]);
+    expect(output.warningStageBlockingErrors).toBe(0);
+    expect(output.report.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS004',
+        severity: 'warning',
+        packageName: 'com.example.synthetic',
+      }),
+    );
+  });
+
+  test('fails closed when the base manifest is missing', () => {
+    const { run, manifest, base } = fixture({
+      git: true,
+      manifestAtBase: false,
+    });
+    manifest([manifestTarget()]);
+    const result = run('--enforce-changed', '--base', base!);
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    const output = JSON.parse(result.stdout);
+    expect(output.enforcement.ok).toBe(false);
+    expect(output.enforcement.changedTargets).toEqual([]);
+    expect(output.enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_BASE_MISSING',
+        targetId: null,
+        packageName: null,
+        version: null,
+      }),
+    );
+  });
+
+  test('keeps changed targets warning-only without the enforcement flag', () => {
+    const { run, manifest } = fixture();
+    manifest([
+      manifestTarget({
+        sourceRevision: 'd'.repeat(40),
+        metadataSha256: 'd'.repeat(64),
+      }),
+    ]);
+    const result = run();
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.stage).toBe('pre-baseline-inventory');
+    expect(output.enforcement).toBeUndefined();
+    expect(output.warningStageBlockingErrors).toBe(0);
+    expect(output.warnings).toBeGreaterThan(0);
+  });
+
+  test('requires an explicit base commit for enforcement', () => {
+    const { run } = fixture();
+    const missingBase = run('--enforce-changed');
+    expect(missingBase.status).toBe(2);
+    expect(missingBase.stderr).toContain('Usage:');
+    const baseWithoutFlag = run('--base', 'c'.repeat(40));
+    expect(baseWithoutFlag.status).toBe(2);
+    const malformedBase = run('--enforce-changed', '--base', 'not-a-commit');
+    expect(malformedBase.status).toBe(2);
+    expect(malformedBase.stderr).toContain('--base must be a full lowercase');
   });
 });
