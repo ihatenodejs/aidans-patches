@@ -1,0 +1,2009 @@
+// GitHub App-side promotion controller for the canonical `dev` -> `main`
+// dashboard (plans 07 and 12).
+//
+// This module is the only place that turns authenticated GitHub events and
+// maintainer comments into promotion decisions. It owns no durable truth:
+// signed report envelopes, approvals, carry-forward comparisons and replay
+// records live in `promotion-store.ts`; report digests, reviewed-input
+// fingerprints and signed-envelope verification live in `promotion-report.ts`;
+// and all GitHub API access goes through `promotion-github.ts`.
+//
+// Safety invariants enforced here:
+//   * a report is accepted only through the store's signed-envelope verifier
+//     with pinned report ID/digest and an independently resolved current
+//     state; a missing or failing current-state resolver fails closed,
+//   * the incoming report is never used to construct the "current" state,
+//   * every approval and every later use re-reads the actor's live GitHub
+//     permission; bots, apps and non-maintainers never authorize anything,
+//   * the approval command is exact, parsed without shell interpolation and
+//     bound to the canonical dashboard PR,
+//   * check and comment publication is idempotent and keyed by the exact
+//     candidate revision; foreign or duplicate comments are never touched,
+//   * no code path merges, releases, deploys, executes candidate code or reads
+//     provider credentials.
+
+import {
+  PROMOTION_BASE_BRANCH,
+  PROMOTION_CANDIDATE_BRANCH,
+  PROMOTION_CHECK_NAME,
+  isMaintainerPermission,
+  parseWebhookDelivery,
+} from './promotion-github';
+import type {
+  GitHubActor,
+  GitHubBranchRef,
+  GitHubCheckRun,
+  GitHubCheckRunInput,
+  GitHubIssueComment,
+  GitHubPullRequest,
+  GitHubRepositoryPermission,
+  HeaderSource,
+  ParsedWebhookDelivery,
+} from './promotion-github';
+import {
+  promotionReportDigest,
+  type PromotionCurrentState,
+  type PromotionReportEnvelope,
+} from '../../tools/insights-review/src/promotion-report';
+import {
+  PromotionStoreError,
+  promotionApprovalAttribution,
+  type PromotionActor,
+  type PromotionDecision,
+  type PromotionReportRecord,
+  type PromotionStore,
+  type PromotionTargetLease,
+} from '../../tools/insights-review/src/promotion-store';
+import { sha256Hex } from '../../tools/insights-review/src/paths';
+
+export const PROMOTION_DASHBOARD_TITLE = 'Promotion: dev → main';
+export const PROMOTION_DASHBOARD_START_MARKER =
+  '<!-- insights-promotion-dashboard:v1:start -->';
+export const PROMOTION_DASHBOARD_END_MARKER =
+  '<!-- insights-promotion-dashboard:v1:end -->';
+export const PROMOTION_COMMENT_START_MARKER =
+  '<!-- insights-promotion-comment:v1:start -->';
+export const PROMOTION_COMMENT_END_MARKER =
+  '<!-- insights-promotion-comment:v1:end -->';
+export const PROMOTION_APPROVAL_COMMAND_PREFIX = '/insights-approve';
+export const PROMOTION_ATTRIBUTION_VERSION = 'promotion-attribution-v1';
+export const PROMOTION_CHANNEL = 'stable';
+export const PROMOTION_LEASE_TTL_MS = 120_000;
+export const PROMOTION_EXTERNAL_PROTECTION_REQUIREMENT =
+  'Required externally: strict up-to-date branch protection/ruleset on main must require the Insights Promotion Gate. Periodic revalidation and this controller do not replace that boundary.';
+
+/**
+ * Deployment-enforced single-writer boundary. `serialize` must drain all
+ * previously in-flight publications and prevent another process from running
+ * a publication concurrently. An ordinary in-process mutex does not satisfy
+ * this contract.
+ */
+export interface PromotionPublicationWriter {
+  serialize<T>(task: () => Promise<T>): Promise<T>;
+}
+
+export type PromotionPublicationSerialization = 'enforced' | 'unresolved';
+
+type PromotionEvaluation = Omit<PromotionGateResult, 'dashboard' | 'check'>;
+
+const REVISION = /^[0-9a-f]{40}$/;
+const APPROVAL_COMMAND =
+  /^\/insights-approve report=(rpt-[0-9a-f]{64}) fingerprint=([0-9a-f]{64})$/;
+
+export interface PromotionApprovalCommand {
+  reportId: string;
+  fingerprint: string;
+  /** Exact trimmed command text that was hashed into the approval record. */
+  text: string;
+}
+
+/**
+ * Parse only the exact approval command accepted on the dashboard PR.
+ * Wildcards, extra arguments, alternate spacing and trailing text reject.
+ */
+export function parsePromotionApprovalCommand(
+  body: string,
+): PromotionApprovalCommand | null {
+  if (typeof body !== 'string') return null;
+  const text = body.trim();
+  const match = APPROVAL_COMMAND.exec(text);
+  if (!match) return null;
+  return { reportId: match[1]!, fingerprint: match[2]!, text };
+}
+
+/** Render the exact command a maintainer must post on the dashboard PR. */
+export function promotionApprovalCommand(
+  reportId: string,
+  fingerprint: string,
+): string {
+  return `${PROMOTION_APPROVAL_COMMAND_PREFIX} report=${reportId} fingerprint=${fingerprint}`;
+}
+
+export type PromotionPrerequisiteStatus =
+  'success' | 'pending' | 'failure' | 'skipped';
+
+export interface PromotionPrerequisite {
+  readonly name: string;
+  readonly status: PromotionPrerequisiteStatus;
+  readonly details?: string;
+}
+
+export interface PromotionPrerequisiteInput {
+  readonly repository: string;
+  readonly candidateBranch: string;
+  readonly candidateRevision: string;
+  readonly baseBranch: string;
+  readonly baseRevision: string;
+  readonly reportId: string | null;
+}
+
+export type PromotionPrerequisiteResolver = (
+  input: PromotionPrerequisiteInput,
+) =>
+  readonly PromotionPrerequisite[] | Promise<readonly PromotionPrerequisite[]>;
+
+export interface PromotionCurrentStateInput {
+  readonly repository: string;
+  readonly candidateBranch: string;
+  readonly candidateRevision: string;
+  readonly baseBranch: string;
+  readonly baseRevision: string;
+  readonly reportId: string | null;
+}
+
+/**
+ * Trusted, independent current-state resolver. It must rebuild the state from
+ * the repository and trusted tooling; it must never derive it from a report.
+ */
+export type PromotionCurrentStateResolver = (
+  input: PromotionCurrentStateInput,
+) => PromotionCurrentState | null | Promise<PromotionCurrentState | null>;
+
+/** The GitHub transport operations this controller needs. */
+export interface PromotionGitHub {
+  getBranchHead(branch: string): Promise<GitHubBranchRef>;
+  listPullRequests(query: {
+    state?: 'open' | 'closed' | 'all';
+    head?: string;
+    base?: string;
+  }): Promise<GitHubPullRequest[]>;
+  getRepositoryPermission(login: string): Promise<GitHubRepositoryPermission>;
+  ensurePromotionDashboard(input: {
+    title: string;
+    body: string;
+    draft?: boolean;
+  }): Promise<{
+    pullRequest: GitHubPullRequest;
+    created: boolean;
+    updated: boolean;
+  }>;
+  upsertPullRequestComment(
+    number: number,
+    marker: string,
+    body: string,
+    trustedBotUserId: number,
+  ): Promise<{ comment: GitHubIssueComment; created: boolean }>;
+  upsertCheckRun(
+    input: GitHubCheckRunInput,
+  ): Promise<{ checkRun: GitHubCheckRun; created: boolean }>;
+}
+
+export interface PromotionAppOptions {
+  github: PromotionGitHub;
+  store: PromotionStore;
+  /** Exact canonical repository (`owner/name`). */
+  repository: string;
+  /** Webhook HMAC secret; never rendered or logged. */
+  webhookSecret: string;
+  /** Immutable numeric user ID of this App's bot account. */
+  trustedBotUserId: number;
+  /**
+   * Independent current-state resolver. When absent, reconciliation fails
+   * closed instead of trusting the incoming report.
+   */
+  resolveCurrentState?: PromotionCurrentStateResolver | null;
+  /** Resolves prerequisite check state for the exact candidate. */
+  resolvePrerequisites?: PromotionPrerequisiteResolver | null;
+  /**
+   * Stable identity of this reconciler for the store's durable target lease.
+   * Missing means GitHub writes fail closed.
+   */
+  leaseHolderId?: string | null;
+  /** Deployment-enforced serialized publication boundary. */
+  publicationWriter?: PromotionPublicationWriter | null;
+  /** Milliseconds since the Unix epoch; defaults to `Date.now`. */
+  now?: () => number;
+  channel?: string;
+  dashboardTitle?: string;
+  dashboardDraft?: boolean;
+}
+
+export type PromotionGateStatus = 'success' | 'failure' | 'in_progress';
+
+export interface PromotionGateCheckPublication {
+  readonly checkRunId: number;
+  readonly headSha: string;
+  readonly status: GitHubCheckRunInput['status'];
+  readonly conclusion: GitHubCheckRunInput['conclusion'];
+  readonly created: boolean;
+}
+
+export interface PromotionDashboardPublication {
+  readonly pullRequestNumber: number;
+  readonly created: boolean;
+  readonly updated: boolean;
+  readonly commentId: number;
+  readonly commentCreated: boolean;
+}
+
+export interface PromotionGateResult {
+  /** True only when every required condition for the exact candidate passed. */
+  readonly ok: boolean;
+  readonly reason: string;
+  readonly reasons: readonly string[];
+  readonly nowMs: number;
+  readonly candidateRevision: string | null;
+  readonly baseRevision: string | null;
+  readonly report: PromotionReportRecord | null;
+  readonly verificationStatus: string | null;
+  readonly decision: PromotionDecision | null;
+  /** Live actor permission re-read at decision time. */
+  readonly actor: PromotionActor | null;
+  readonly prerequisites: readonly PromotionPrerequisite[];
+  readonly dashboard: PromotionDashboardPublication | null;
+  readonly check: PromotionGateCheckPublication | null;
+  /** Stable gate marker for a check summary: success/failure/in_progress. */
+  readonly gateStatus: PromotionGateStatus;
+  /** `enforced` only when a deployment serialized writer was supplied. */
+  readonly publicationSerialization: PromotionPublicationSerialization;
+}
+
+export interface PromotionReconcileOptions {
+  /** A signed report envelope to verify and append before deciding. */
+  reportEnvelope?: PromotionReportEnvelope;
+  /** Pin one stored report; otherwise the newest report for the target. */
+  reportId?: string;
+}
+
+export type PromotionWebhookStatus =
+  'processed' | 'duplicate' | 'ignored' | 'rejected';
+
+export interface PromotionWebhookResult {
+  readonly status: PromotionWebhookStatus;
+  readonly deliveryId: string | null;
+  readonly event: string | null;
+  readonly reason: string | null;
+  readonly approval: {
+    readonly approvalId: string;
+    readonly created: boolean;
+  } | null;
+  readonly gate: PromotionGateResult | null;
+}
+
+export interface PromotionWebhookRequest {
+  readonly headers: HeaderSource;
+  readonly rawBody: string | Uint8Array | ArrayBuffer;
+}
+
+const PULL_REQUEST_ACTIONS: Record<string, true> = {
+  opened: true,
+  synchronize: true,
+  reopened: true,
+  edited: true,
+  converted_to_draft: true,
+  ready_for_review: true,
+};
+
+interface ActorVerification {
+  ok: boolean;
+  reasons: string[];
+  actor: PromotionActor | null;
+}
+
+function uniqueReasons(values: readonly string[]): string[] {
+  return [...new Set(values)];
+}
+
+function sameTarget(
+  a: {
+    repository: string;
+    candidateBranch: string;
+    baseBranch: string;
+    channel: string;
+  },
+  b: {
+    repository: string;
+    candidateBranch: string;
+    baseBranch: string;
+    channel: string;
+  },
+): boolean {
+  return (
+    a.repository === b.repository &&
+    a.candidateBranch === b.candidateBranch &&
+    a.baseBranch === b.baseBranch &&
+    a.channel === b.channel
+  );
+}
+
+function rawBodyBuffer(raw: string | Uint8Array | ArrayBuffer): Buffer {
+  if (typeof raw === 'string') return Buffer.from(raw, 'utf8');
+  if (raw instanceof Uint8Array) return Buffer.from(raw);
+  return Buffer.from(new Uint8Array(raw));
+}
+
+function webhookErrorReason(error: unknown): string {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string'
+  )
+    return error.code.toUpperCase().replace(/-/g, '_');
+  return 'WEBHOOK_REJECTED';
+}
+
+function storeErrorReason(error: unknown): {
+  reason: string;
+  reasons: string[];
+} {
+  if (error instanceof PromotionStoreError) {
+    return { reason: error.code, reasons: [error.code, error.message] };
+  }
+  return {
+    reason: 'STORE_ERROR',
+    reasons: [
+      'STORE_ERROR',
+      error instanceof Error ? error.message : 'unknown',
+    ],
+  };
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function validatePrerequisite(value: unknown): PromotionPrerequisite | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.name !== 'string' || record.name.trim().length === 0)
+    return null;
+  if (
+    record.status !== 'success' &&
+    record.status !== 'pending' &&
+    record.status !== 'failure' &&
+    record.status !== 'skipped'
+  )
+    return null;
+  if (record.details !== undefined && typeof record.details !== 'string')
+    return null;
+  return {
+    name: record.name,
+    status: record.status,
+    ...(record.details === undefined ? {} : { details: record.details }),
+  };
+}
+
+/**
+ * Promotion decision/controller. All side effects are GitHub checks, the
+ * canonical dashboard PR body and one marker-owned bot comment; it never
+ * merges, releases, deploys or executes candidate code.
+ */
+export class PromotionApp {
+  private readonly github: PromotionGitHub;
+  private readonly store: PromotionStore;
+  private readonly repository: string;
+  private readonly webhookSecret: string;
+  private readonly trustedBotUserId: number;
+  private readonly resolveCurrentState: PromotionCurrentStateResolver | null;
+  private readonly resolvePrerequisites: PromotionPrerequisiteResolver | null;
+  private readonly leaseHolderId: string | null;
+  private readonly publicationWriter: PromotionPublicationWriter | null;
+  private readonly nowFn: () => number;
+  private readonly channel: string;
+  private readonly dashboardTitle: string;
+  private readonly dashboardDraft: boolean;
+
+  constructor(options: PromotionAppOptions) {
+    if (typeof options !== 'object' || options === null)
+      throw new Error('Promotion app options are required');
+    if (
+      typeof options.repository !== 'string' ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(
+        options.repository,
+      )
+    )
+      throw new Error('Promotion app repository must be exactly owner/name');
+    if (
+      typeof options.webhookSecret !== 'string' ||
+      options.webhookSecret.length === 0
+    )
+      throw new Error('Promotion app webhook secret is required');
+    if (!isPositiveInteger(options.trustedBotUserId))
+      throw new Error('Promotion app trusted bot user ID is required');
+    if (typeof options.github !== 'object' || options.github === null)
+      throw new Error('Promotion app GitHub transport is required');
+    if (typeof options.store !== 'object' || options.store === null)
+      throw new Error('Promotion app store is required');
+    if (
+      options.resolveCurrentState !== undefined &&
+      options.resolveCurrentState !== null &&
+      typeof options.resolveCurrentState !== 'function'
+    )
+      throw new Error('Promotion app current-state resolver is invalid');
+    if (
+      options.resolvePrerequisites !== undefined &&
+      options.resolvePrerequisites !== null &&
+      typeof options.resolvePrerequisites !== 'function'
+    )
+      throw new Error('Promotion app prerequisite resolver is invalid');
+    if (
+      options.leaseHolderId !== undefined &&
+      options.leaseHolderId !== null &&
+      (typeof options.leaseHolderId !== 'string' ||
+        options.leaseHolderId.length === 0 ||
+        options.leaseHolderId.length > 200)
+    )
+      throw new Error('Promotion app lease holder ID is invalid');
+    if (
+      options.publicationWriter !== undefined &&
+      options.publicationWriter !== null &&
+      typeof options.publicationWriter.serialize !== 'function'
+    )
+      throw new Error('Promotion app publication writer is invalid');
+    if (options.now !== undefined && typeof options.now !== 'function')
+      throw new Error('Promotion app clock is invalid');
+    this.github = options.github;
+    this.store = options.store;
+    this.repository = options.repository;
+    this.webhookSecret = options.webhookSecret;
+    this.trustedBotUserId = options.trustedBotUserId;
+    this.resolveCurrentState = options.resolveCurrentState ?? null;
+    this.resolvePrerequisites = options.resolvePrerequisites ?? null;
+    this.leaseHolderId = options.leaseHolderId ?? null;
+    this.publicationWriter = options.publicationWriter ?? null;
+    this.nowFn = options.now ?? Date.now;
+    this.channel = options.channel ?? PROMOTION_CHANNEL;
+    this.dashboardTitle = options.dashboardTitle ?? PROMOTION_DASHBOARD_TITLE;
+    this.dashboardDraft = options.dashboardDraft ?? false;
+  }
+
+  private now(): number {
+    const value = this.nowFn();
+    if (!Number.isFinite(value) || value < 0)
+      throw new Error('Promotion app clock returned an invalid time');
+    return Math.floor(value);
+  }
+
+  private target() {
+    return {
+      repository: this.repository,
+      candidateBranch: PROMOTION_CANDIDATE_BRANCH,
+      baseBranch: PROMOTION_BASE_BRANCH,
+      channel: this.channel,
+    } as const;
+  }
+
+  private latestReport(): PromotionReportRecord | null {
+    const target = this.target();
+    const reports = this.store
+      .listReports()
+      .filter((record) => sameTarget(record.target, target));
+    if (reports.length === 0) return null;
+    return reports.reduce((latest, record) =>
+      record.createdAtMs > latest.createdAtMs ||
+      (record.createdAtMs === latest.createdAtMs &&
+        record.reportId > latest.reportId)
+        ? record
+        : latest,
+    );
+  }
+
+  private async resolveState(
+    candidateRevision: string,
+    baseRevision: string,
+    reportId: string | null,
+  ): Promise<{ current: PromotionCurrentState | null; reason: string | null }> {
+    if (!this.resolveCurrentState)
+      return {
+        current: null,
+        reason: 'CURRENT_STATE_RESOLVER_MISSING',
+      };
+    try {
+      const current = await this.resolveCurrentState({
+        repository: this.repository,
+        candidateBranch: PROMOTION_CANDIDATE_BRANCH,
+        candidateRevision,
+        baseBranch: PROMOTION_BASE_BRANCH,
+        baseRevision,
+        reportId,
+      });
+      if (!current)
+        return { current: null, reason: 'CURRENT_STATE_UNAVAILABLE' };
+      return { current, reason: null };
+    } catch {
+      return { current: null, reason: 'CURRENT_STATE_RESOLVER_FAILED' };
+    }
+  }
+
+  private async actorPermission(
+    numericId: number,
+    login: string,
+  ): Promise<ActorVerification> {
+    let permission: GitHubRepositoryPermission;
+    try {
+      permission = await this.github.getRepositoryPermission(login);
+    } catch {
+      return { ok: false, reasons: ['PERMISSION_LOOKUP_FAILED'], actor: null };
+    }
+    if (!permission.user)
+      return {
+        ok: false,
+        reasons: ['APPROVER_IDENTITY_MISSING'],
+        actor: null,
+      };
+    if (permission.user.type !== 'User')
+      return { ok: false, reasons: ['APPROVER_NOT_HUMAN'], actor: null };
+    if (permission.user.id !== numericId)
+      return {
+        ok: false,
+        reasons: ['APPROVER_IDENTITY_MISMATCH'],
+        actor: null,
+      };
+    if (!isMaintainerPermission(permission))
+      return {
+        ok: false,
+        reasons: ['APPROVER_NOT_MAINTAINER'],
+        actor: null,
+      };
+    const level: 'maintain' | 'admin' =
+      permission.roleName === 'admin' ||
+      permission.userPermissions?.admin === true
+        ? 'admin'
+        : 'maintain';
+    return {
+      ok: true,
+      reasons: [],
+      actor: {
+        numericId: permission.user.id,
+        login: permission.user.login,
+        permission: level,
+        kind: 'user',
+      },
+    };
+  }
+
+  private recordCarryForwards(
+    report: PromotionReportRecord,
+    current: PromotionCurrentState,
+    nowMs: number,
+  ): string[] {
+    const failures: string[] = [];
+    const target = this.target();
+    for (const approval of this.store.listApprovals()) {
+      if (approval.reportId === report.reportId) continue;
+      if (!sameTarget(approval.target, target)) continue;
+      const comparisonId = `cf-${sha256Hex(
+        `${approval.approvalId}\n${report.reportId}`,
+      )}`;
+      try {
+        this.store.recordCarryForward({
+          comparisonId,
+          approvalId: approval.approvalId,
+          reportId: report.reportId,
+          comparedAtMs: nowMs,
+          current,
+        });
+      } catch (error) {
+        failures.push(storeErrorReason(error).reason);
+      }
+    }
+    return failures;
+  }
+
+  private async evaluatePrerequisites(
+    candidateRevision: string,
+    baseRevision: string,
+    reportId: string | null,
+  ): Promise<{
+    items: PromotionPrerequisite[];
+    reasons: string[];
+    failed: boolean;
+    pending: boolean;
+    unavailable: string | null;
+  }> {
+    if (!this.resolvePrerequisites)
+      return {
+        items: [],
+        reasons: ['PREREQUISITES_RESOLVER_MISSING'],
+        failed: true,
+        pending: false,
+        unavailable: 'PREREQUISITES_RESOLVER_MISSING',
+      };
+    let values: readonly PromotionPrerequisite[];
+    try {
+      values = await this.resolvePrerequisites({
+        repository: this.repository,
+        candidateBranch: PROMOTION_CANDIDATE_BRANCH,
+        candidateRevision,
+        baseBranch: PROMOTION_BASE_BRANCH,
+        baseRevision,
+        reportId,
+      });
+    } catch {
+      return {
+        items: [],
+        reasons: ['PREREQUISITES_UNAVAILABLE'],
+        failed: true,
+        pending: false,
+        unavailable: 'PREREQUISITES_UNAVAILABLE',
+      };
+    }
+    if (!Array.isArray(values))
+      return {
+        items: [],
+        reasons: ['PREREQUISITES_MALFORMED'],
+        failed: true,
+        pending: false,
+        unavailable: 'PREREQUISITES_MALFORMED',
+      };
+    const items: PromotionPrerequisite[] = [];
+    for (const value of values) {
+      const item = validatePrerequisite(value);
+      if (!item)
+        return {
+          items,
+          reasons: ['PREREQUISITES_MALFORMED'],
+          failed: true,
+          pending: false,
+          unavailable: 'PREREQUISITES_MALFORMED',
+        };
+      items.push(item);
+    }
+    const failedItems = items.filter(
+      (item) => item.status === 'failure' || item.status === 'skipped',
+    );
+    const pendingItems = items.filter((item) => item.status === 'pending');
+    return {
+      items,
+      reasons: [
+        ...failedItems.map((item) => `PREREQUISITE_FAILED:${item.name}`),
+        ...pendingItems.map((item) => `PREREQUISITE_PENDING:${item.name}`),
+      ],
+      failed: failedItems.length > 0,
+      pending: pendingItems.length > 0,
+      unavailable: null,
+    };
+  }
+
+  private renderDashboard(
+    result: Omit<PromotionGateResult, 'dashboard' | 'check'>,
+  ): string {
+    const target = this.target();
+    const report = result.report;
+    const decision = result.decision;
+    const actor = result.actor;
+    const blockers =
+      result.reasons.length === 0
+        ? ['- none']
+        : result.reasons.map((reason) => `- \`${reason}\``);
+    const approval = actor
+      ? [
+          `- Approved by @${actor.login} (\`${actor.permission}\`) via approval \`${
+            decision?.approvalId ?? 'unknown'
+          }\` (${decision?.mode ?? 'direct'}).`,
+          `- ${promotionApprovalAttribution(
+            actor.login,
+            report?.reportId ?? 'unknown',
+            report?.reviewedRelevantInputFingerprint ?? 'unknown',
+          )}`,
+        ]
+      : ['- No valid maintainer approval is recorded for this candidate.'];
+    const command =
+      report &&
+      report.status === 'current' &&
+      result.verificationStatus === 'current'
+        ? promotionApprovalCommand(
+            report.reportId,
+            report.reviewedRelevantInputFingerprint,
+          )
+        : null;
+    return [
+      PROMOTION_DASHBOARD_START_MARKER,
+      `## ${this.dashboardTitle}`,
+      '',
+      `- Repository: \`${target.repository}\``,
+      `- Candidate: \`${target.candidateBranch}@${
+        result.candidateRevision ?? 'unknown'
+      }\``,
+      `- Base: \`${target.baseBranch}@${result.baseRevision ?? 'unknown'}\``,
+      `- Channel: \`${target.channel}\``,
+      `- Gate: **${result.gateStatus}** (\`${result.reason}\`)`,
+      report
+        ? `- Report: \`${report.reportId}\` — status \`${report.status}\`, digest \`${report.reportDigest}\``
+        : '- Report: none',
+      report
+        ? `- Reviewed-input fingerprint: \`${report.reviewedRelevantInputFingerprint}\``
+        : '- Reviewed-input fingerprint: none',
+      report ? `- Report expiry: \`${report.expiresAtIso}\`` : null,
+      report ? `- Report created: \`${report.createdAtIso}\`` : null,
+      '',
+      '### Approval',
+      '',
+      ...approval,
+      '',
+      'The agent report is advisory evidence. Approval is a GitHub-authenticated maintainer action, not independent verification, a reviewer verdict or proof that the report claims are true.',
+      '',
+      '### Blockers',
+      '',
+      ...blockers,
+      '',
+      '### Required external protection',
+      '',
+      PROMOTION_EXTERNAL_PROTECTION_REQUIREMENT,
+      '',
+      ...(command
+        ? ['### Approval command', '', '```', command, '```', '']
+        : [
+            'No approval command is available until a current report exists.',
+            '',
+          ]),
+      PROMOTION_DASHBOARD_END_MARKER,
+    ]
+      .filter((line): line is string => line !== null)
+      .join('\n');
+  }
+
+  private renderComment(content: string): string {
+    return [
+      PROMOTION_COMMENT_START_MARKER,
+      content
+        .replace(PROMOTION_DASHBOARD_START_MARKER, '')
+        .replace(PROMOTION_DASHBOARD_END_MARKER, '')
+        .trim(),
+      PROMOTION_COMMENT_END_MARKER,
+    ].join('\n');
+  }
+
+  private async publishDashboard(
+    result: Omit<PromotionGateResult, 'dashboard' | 'check'>,
+  ): Promise<PromotionDashboardPublication> {
+    const body = this.renderDashboard(result);
+    const { pullRequest, created, updated } =
+      await this.github.ensurePromotionDashboard({
+        title: this.dashboardTitle,
+        body,
+        draft: this.dashboardDraft,
+      });
+    if (
+      pullRequest.head.ref !== PROMOTION_CANDIDATE_BRANCH ||
+      pullRequest.base.ref !== PROMOTION_BASE_BRANCH
+    )
+      throw new Error(
+        'Promotion dashboard pull request does not have the canonical dev -> main shape',
+      );
+    const comment = await this.github.upsertPullRequestComment(
+      pullRequest.number,
+      PROMOTION_COMMENT_START_MARKER,
+      this.renderComment(body),
+      this.trustedBotUserId,
+    );
+    return {
+      pullRequestNumber: pullRequest.number,
+      created,
+      updated,
+      commentId: comment.comment.id,
+      commentCreated: comment.created,
+    };
+  }
+
+  private checkSummary(
+    result: Omit<PromotionGateResult, 'dashboard' | 'check'>,
+  ): { title: string; summary: string; text: string } {
+    const title =
+      result.gateStatus === 'success'
+        ? `Promotion gate passed for ${result.candidateRevision ?? 'candidate'}`
+        : `Promotion gate ${result.gateStatus}: ${result.reason}`;
+    const lines = [
+      `Candidate: ${PROMOTION_CANDIDATE_BRANCH}@${
+        result.candidateRevision ?? 'unknown'
+      }`,
+      `Base: ${PROMOTION_BASE_BRANCH}@${result.baseRevision ?? 'unknown'}`,
+      `Report: ${result.report?.reportId ?? 'none'}`,
+      `Report digest: ${result.report?.reportDigest ?? 'none'}`,
+      `Reviewed-input fingerprint: ${
+        result.report?.reviewedRelevantInputFingerprint ?? 'none'
+      }`,
+      `Reasons: ${result.reasons.length === 0 ? 'none' : result.reasons.join(', ')}`,
+      PROMOTION_EXTERNAL_PROTECTION_REQUIREMENT,
+    ];
+    if (result.actor)
+      lines.push(
+        promotionApprovalAttribution(
+          result.actor.login,
+          result.report?.reportId ?? 'unknown',
+          result.report?.reviewedRelevantInputFingerprint ?? 'unknown',
+        ),
+      );
+    return {
+      title,
+      summary: title,
+      text: lines.join('\n'),
+    };
+  }
+
+  private async publishCheck(
+    result: Omit<PromotionGateResult, 'dashboard' | 'check'>,
+  ): Promise<PromotionGateCheckPublication> {
+    if (!result.candidateRevision)
+      throw new Error('Cannot publish a promotion check without a candidate');
+    const status: GitHubCheckRunInput['status'] =
+      result.gateStatus === 'in_progress' ? 'in_progress' : 'completed';
+    const conclusion: GitHubCheckRunInput['conclusion'] =
+      status === 'completed'
+        ? result.gateStatus === 'success'
+          ? 'success'
+          : 'failure'
+        : undefined;
+    const output = this.checkSummary(result);
+    const { checkRun, created } = await this.github.upsertCheckRun({
+      name: PROMOTION_CHECK_NAME,
+      headSha: result.candidateRevision,
+      status,
+      ...(conclusion === undefined ? {} : { conclusion }),
+      output,
+      startedAt: new Date(result.nowMs).toISOString(),
+      ...(status === 'completed'
+        ? { completedAt: new Date(result.nowMs).toISOString() }
+        : {}),
+      ...(result.report
+        ? { externalId: `insights-promotion:${result.report.reportDigest}` }
+        : {}),
+    });
+    return {
+      checkRunId: checkRun.id,
+      headSha: result.candidateRevision,
+      status,
+      conclusion: conclusion ?? null,
+      created,
+    };
+  }
+
+  /** Verify, append and return one signed report for the exact current state. */
+  async ingestReport(
+    envelope: PromotionReportEnvelope,
+  ): Promise<PromotionReportRecord> {
+    const devRef = await this.github.getBranchHead(PROMOTION_CANDIDATE_BRANCH);
+    const mainRef = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+    const candidateRevision = devRef.object.sha;
+    const baseRevision = mainRef.object.sha;
+    if (!REVISION.test(candidateRevision) || !REVISION.test(baseRevision))
+      throw new Error('GitHub returned an invalid branch revision');
+    const { current, reason } = await this.resolveState(
+      candidateRevision,
+      baseRevision,
+      envelope.report.reportId,
+    );
+    if (!current) throw new Error(reason ?? 'CURRENT_STATE_UNAVAILABLE');
+    return this.store.appendReport(envelope, {
+      nowMs: this.now(),
+      current,
+      expectedReportId: envelope.report.reportId,
+      expectedReportDigest: promotionReportDigest(envelope.report),
+    });
+  }
+
+  /**
+   * Recompute the exact current candidate/base, independently resolve state,
+   * evaluate the signed report and approval, re-check the actor, publish the
+   * idempotent check and update the dashboard.
+   *
+   * All GitHub writes require a durable fenced lease and a deployment-serialized
+   * writer; otherwise the gate fails closed without claiming success. Strict
+   * branch protection remains an external requirement.
+   */
+  async reconcile(
+    options: PromotionReconcileOptions = {},
+  ): Promise<PromotionGateResult> {
+    const nowMs = this.now();
+    const serialization: PromotionPublicationSerialization = this
+      .publicationWriter
+      ? 'enforced'
+      : 'unresolved';
+    if (!this.leaseHolderId) {
+      return {
+        ...this.failureEvaluation(nowMs, 'LEASE_UNAVAILABLE', [
+          'LEASE_UNAVAILABLE',
+        ]),
+        dashboard: null,
+        check: null,
+        publicationSerialization: serialization,
+      };
+    }
+    let lease: PromotionTargetLease;
+    try {
+      lease = this.store.acquireTargetLease({
+        target: this.target(),
+        holderId: this.leaseHolderId,
+        leaseMs: PROMOTION_LEASE_TTL_MS,
+        nowMs,
+      });
+    } catch {
+      return {
+        ...this.failureEvaluation(nowMs, 'LEASE_UNAVAILABLE', [
+          'LEASE_UNAVAILABLE',
+        ]),
+        dashboard: null,
+        check: null,
+        publicationSerialization: serialization,
+      };
+    }
+    try {
+      return await this.reconcileWithLease(
+        options,
+        nowMs,
+        lease,
+        serialization,
+      );
+    } finally {
+      try {
+        this.store.releaseTargetLease({
+          target: this.target(),
+          holderId: this.leaseHolderId,
+          fencingToken: lease.fencingToken,
+          nowMs: this.now(),
+        });
+      } catch {
+        // A stale token must never delete a successor's lease.
+      }
+    }
+  }
+
+  /** Periodic expiry/revalidation entry point for the trusted service. */
+  async revalidate(): Promise<PromotionGateResult> {
+    return this.reconcile();
+  }
+
+  /** Recovery retry after a failed publication. Never deduplicates failures. */
+  async retry(): Promise<PromotionGateResult> {
+    return this.reconcile();
+  }
+
+  private failureEvaluation(
+    nowMs: number,
+    reason: string,
+    reasons: readonly string[],
+    candidateRevision: string | null = null,
+    baseRevision: string | null = null,
+  ): PromotionEvaluation {
+    return {
+      ok: false,
+      reason,
+      reasons: uniqueReasons(reasons),
+      nowMs,
+      candidateRevision,
+      baseRevision,
+      report: null,
+      verificationStatus: null,
+      decision: null,
+      actor: null,
+      prerequisites: [],
+      gateStatus: 'failure',
+      publicationSerialization: this.publicationWriter
+        ? 'enforced'
+        : 'unresolved',
+    };
+  }
+
+  private async reconcileWithLease(
+    options: PromotionReconcileOptions,
+    nowMs: number,
+    lease: PromotionTargetLease,
+    serialization: PromotionPublicationSerialization,
+  ): Promise<PromotionGateResult> {
+    const baseResult: Omit<PromotionGateResult, 'reason' | 'reasons'> = {
+      ok: false,
+      nowMs,
+      candidateRevision: null,
+      baseRevision: null,
+      report: null,
+      verificationStatus: null,
+      decision: null,
+      actor: null,
+      prerequisites: [],
+      gateStatus: 'failure',
+      dashboard: null,
+      check: null,
+      publicationSerialization: serialization,
+    };
+
+    let candidateRevision: string;
+    try {
+      const devRef = await this.github.getBranchHead(
+        PROMOTION_CANDIDATE_BRANCH,
+      );
+      candidateRevision = devRef.object.sha;
+    } catch {
+      const fallback = this.latestReport()?.candidateRevision ?? null;
+      if (fallback) {
+        return this.publishWithGuards(
+          {
+            ...baseResult,
+            candidateRevision: fallback,
+            reason: 'REFS_UNAVAILABLE',
+            reasons: ['REFS_UNAVAILABLE'],
+          },
+          lease,
+          serialization,
+        );
+      }
+      return {
+        ...baseResult,
+        reason: 'REFS_UNAVAILABLE',
+        reasons: ['REFS_UNAVAILABLE'],
+      };
+    }
+    if (!REVISION.test(candidateRevision))
+      return {
+        ...baseResult,
+        candidateRevision,
+        reason: 'REFS_INVALID',
+        reasons: ['REFS_INVALID'],
+      };
+    baseResult.candidateRevision = candidateRevision;
+
+    let baseRevision: string;
+    try {
+      const mainRef = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+      baseRevision = mainRef.object.sha;
+    } catch {
+      return this.publishWithGuards(
+        {
+          ...baseResult,
+          candidateRevision,
+          reason: 'BASE_REFS_UNAVAILABLE',
+          reasons: ['BASE_REFS_UNAVAILABLE'],
+        },
+        lease,
+        serialization,
+      );
+    }
+    if (!REVISION.test(baseRevision))
+      return this.publishWithGuards(
+        {
+          ...baseResult,
+          candidateRevision,
+          baseRevision,
+          reason: 'REFS_INVALID',
+          reasons: ['REFS_INVALID'],
+        },
+        lease,
+        serialization,
+      );
+    baseResult.baseRevision = baseRevision;
+
+    if (candidateRevision === baseRevision)
+      return {
+        ...baseResult,
+        reason: 'NO_PROMOTION_DELTA',
+        reasons: ['NO_PROMOTION_DELTA'],
+      };
+
+    let report: PromotionReportRecord | null = null;
+    let reportFailure: { reason: string; reasons: string[] } | null = null;
+
+    const { current, reason: currentReason } = await this.resolveState(
+      candidateRevision,
+      baseRevision,
+      options.reportEnvelope?.report.reportId ?? options.reportId ?? null,
+    );
+    if (!current) {
+      reportFailure = {
+        reason: currentReason ?? 'CURRENT_STATE_UNAVAILABLE',
+        reasons: [currentReason ?? 'CURRENT_STATE_UNAVAILABLE'],
+      };
+    }
+
+    if (options.reportEnvelope) {
+      if (!current) {
+        // reportFailure already reflects the unavailable trusted state.
+      } else {
+        try {
+          report = this.store.appendReport(options.reportEnvelope, {
+            nowMs,
+            current,
+            expectedReportId: options.reportEnvelope.report.reportId,
+            expectedReportDigest: promotionReportDigest(
+              options.reportEnvelope.report,
+            ),
+          });
+        } catch (error) {
+          reportFailure = storeErrorReason(error);
+        }
+      }
+    } else if (options.reportId) {
+      report = this.store.getReport(options.reportId);
+      if (!report)
+        reportFailure = {
+          reason: 'REPORT_UNKNOWN',
+          reasons: ['REPORT_UNKNOWN'],
+        };
+    } else {
+      report = this.latestReport();
+    }
+
+    let decision: PromotionDecision | null = null;
+    let actor: PromotionActor | null = null;
+    let verificationStatus: string | null = null;
+    const reasons: string[] = [];
+
+    if (!report && !reportFailure)
+      reportFailure = { reason: 'REPORT_MISSING', reasons: ['REPORT_MISSING'] };
+
+    if (report && current) {
+      reasons.push(...this.recordCarryForwards(report, current, nowMs));
+      try {
+        decision = this.store.evaluatePromotion({
+          reportId: report.reportId,
+          nowMs,
+          current,
+        });
+      } catch (error) {
+        reasons.push(storeErrorReason(error).reason);
+      }
+      verificationStatus = decision?.reportStatus ?? null;
+      if (decision) {
+        if (decision.authorized && decision.actor) {
+          const verified = await this.actorPermission(
+            decision.actor.numericId,
+            decision.actor.login,
+          );
+          if (!verified.ok) {
+            reasons.push(...verified.reasons);
+            decision = {
+              ...decision,
+              authorized: false,
+              reason: verified.reasons[0] ?? 'APPROVER_UNAUTHORIZED',
+              reasons: uniqueReasons([
+                ...decision.reasons,
+                ...verified.reasons,
+              ]),
+            };
+          } else {
+            actor = verified.actor;
+          }
+        } else if (decision.authorized) {
+          reasons.push('APPROVER_MISSING');
+          decision = {
+            ...decision,
+            authorized: false,
+            reason: 'APPROVER_MISSING',
+            reasons: uniqueReasons([...decision.reasons, 'APPROVER_MISSING']),
+          };
+        }
+      }
+    }
+
+    const prerequisite = await this.evaluatePrerequisites(
+      candidateRevision,
+      baseRevision,
+      report?.reportId ?? null,
+    );
+    reasons.push(...prerequisite.reasons);
+
+    let gateStatus: PromotionGateStatus = 'failure';
+    let gateReason: string;
+    if (reportFailure) {
+      gateReason = reportFailure.reason;
+      reasons.unshift(...reportFailure.reasons);
+    } else if (!decision) {
+      gateReason = 'DECISION_UNAVAILABLE';
+      reasons.push('DECISION_UNAVAILABLE');
+    } else if (!decision.authorized) {
+      gateReason = decision.reason;
+      reasons.unshift(...decision.reasons);
+    } else if (prerequisite.unavailable) {
+      gateReason = prerequisite.unavailable;
+    } else if (prerequisite.failed) {
+      gateReason = 'PREREQUISITES_FAILED';
+      reasons.push('PREREQUISITES_FAILED');
+    } else if (prerequisite.pending) {
+      gateStatus = 'in_progress';
+      gateReason = 'PREREQUISITES_PENDING';
+    } else {
+      gateStatus = 'success';
+      gateReason = 'AUTHORIZED';
+    }
+
+    const result: Omit<PromotionGateResult, 'dashboard' | 'check'> = {
+      ok: gateStatus === 'success',
+      reason: gateReason,
+      reasons: uniqueReasons(reasons),
+      nowMs,
+      candidateRevision,
+      baseRevision,
+      report,
+      verificationStatus,
+      decision,
+      actor,
+      prerequisites: prerequisite.items,
+      gateStatus,
+      publicationSerialization: serialization,
+    };
+
+    return this.publishWithGuards(result, lease, serialization);
+  }
+
+  private downgradeEvaluation(
+    evaluation: PromotionEvaluation,
+    reason: string,
+    extraReasons: readonly string[] = [],
+    status: PromotionGateStatus = 'failure',
+  ): PromotionEvaluation {
+    return {
+      ...evaluation,
+      ok: false,
+      gateStatus: status,
+      reason,
+      reasons: uniqueReasons([...evaluation.reasons, ...extraReasons, reason]),
+    };
+  }
+
+  private renewLease(lease: PromotionTargetLease): boolean {
+    if (!this.leaseHolderId) return false;
+    try {
+      this.store.renewTargetLease({
+        target: this.target(),
+        holderId: this.leaseHolderId,
+        fencingToken: lease.fencingToken,
+        leaseMs: PROMOTION_LEASE_TTL_MS,
+        nowMs: this.now(),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async guardBeforePublish(
+    evaluation: PromotionEvaluation,
+    lease: PromotionTargetLease,
+  ): Promise<PromotionEvaluation | null> {
+    if (!this.leaseHolderId) return null;
+    let next = evaluation;
+    if (!this.renewLease(lease)) return null;
+    if (!next.candidateRevision) return next;
+
+    let devRevision: string | null = null;
+    try {
+      devRevision = (
+        await this.github.getBranchHead(PROMOTION_CANDIDATE_BRANCH)
+      ).object.sha;
+    } catch {
+      return this.downgradeEvaluation(next, 'REFS_UNAVAILABLE_ON_REVALIDATION');
+    }
+    if (!REVISION.test(devRevision))
+      return this.downgradeEvaluation(next, 'REFS_INVALID_ON_REVALIDATION');
+    if (devRevision !== next.candidateRevision) {
+      next = this.downgradeEvaluation(
+        { ...next, candidateRevision: devRevision },
+        'CANDIDATE_MOVED_DURING_EVALUATION',
+      );
+    }
+
+    let baseRevision: string | null = null;
+    try {
+      baseRevision = (await this.github.getBranchHead(PROMOTION_BASE_BRANCH))
+        .object.sha;
+    } catch {
+      return this.downgradeEvaluation(
+        next,
+        'BASE_REFS_UNAVAILABLE_ON_REVALIDATION',
+      );
+    }
+    if (!REVISION.test(baseRevision))
+      return this.downgradeEvaluation(next, 'REFS_INVALID_ON_REVALIDATION');
+    if (baseRevision !== next.baseRevision) {
+      next = this.downgradeEvaluation(
+        { ...next, baseRevision },
+        'BASE_MOVED_DURING_EVALUATION',
+      );
+    }
+
+    if (next.gateStatus !== 'success') return next;
+
+    if (!next.candidateRevision)
+      return this.downgradeEvaluation(next, 'CANDIDATE_REVISION_UNAVAILABLE');
+    if (!next.baseRevision)
+      return this.downgradeEvaluation(next, 'BASE_REVISION_UNAVAILABLE');
+    const candidate = next.candidateRevision;
+    const base = next.baseRevision;
+    const reportId = next.report?.reportId ?? null;
+    const prerequisite = await this.evaluatePrerequisites(
+      candidate,
+      base,
+      reportId,
+    );
+    if (prerequisite.unavailable)
+      return this.downgradeEvaluation(next, prerequisite.unavailable);
+    if (prerequisite.failed)
+      return this.downgradeEvaluation(next, 'PREREQUISITES_FAILED');
+    if (prerequisite.pending)
+      return this.downgradeEvaluation(
+        next,
+        'PREREQUISITES_PENDING',
+        [],
+        'in_progress',
+      );
+
+    const state = await this.resolveState(candidate, base, reportId);
+    if (!state.current)
+      return this.downgradeEvaluation(
+        next,
+        state.reason ?? 'CURRENT_STATE_UNAVAILABLE',
+      );
+    if (!next.report) return this.downgradeEvaluation(next, 'REPORT_MISSING');
+    const approvedReportId = next.report.reportId;
+    let decision: PromotionDecision;
+    try {
+      decision = this.store.evaluatePromotion({
+        reportId: approvedReportId,
+        nowMs: this.now(),
+        current: state.current,
+      });
+    } catch (error) {
+      return this.downgradeEvaluation(next, storeErrorReason(error).reason);
+    }
+    if (!decision.authorized)
+      return this.downgradeEvaluation(
+        { ...next, decision, actor: null },
+        decision.reason,
+        decision.reasons,
+      );
+    if (!decision.actor)
+      return this.downgradeEvaluation(
+        { ...next, decision, actor: null },
+        'APPROVER_MISSING',
+      );
+    const verified = await this.actorPermission(
+      decision.actor.numericId,
+      decision.actor.login,
+    );
+    if (!verified.ok || !verified.actor)
+      return this.downgradeEvaluation(
+        { ...next, decision, actor: null },
+        verified.reasons[0] ?? 'APPROVER_UNAUTHORIZED',
+        verified.reasons,
+      );
+    next = { ...next, decision, actor: verified.actor };
+    if (!this.renewLease(lease)) return null;
+    return next;
+  }
+
+  private async publishWithGuards(
+    evaluation: PromotionEvaluation,
+    lease: PromotionTargetLease,
+    serialization: PromotionPublicationSerialization,
+  ): Promise<PromotionGateResult> {
+    const writer = this.publicationWriter;
+    if (!writer) {
+      return {
+        ...evaluation,
+        ok: false,
+        gateStatus: 'failure',
+        reason: 'PUBLICATION_RACE_UNRESOLVED',
+        reasons: uniqueReasons([
+          ...evaluation.reasons,
+          'PUBLICATION_RACE_UNRESOLVED',
+          PROMOTION_EXTERNAL_PROTECTION_REQUIREMENT,
+        ]),
+        dashboard: null,
+        check: null,
+        publicationSerialization: 'unresolved',
+      };
+    }
+    if (!evaluation.candidateRevision)
+      return {
+        ...evaluation,
+        ok: false,
+        gateStatus: 'failure',
+        reason: 'CANDIDATE_REVISION_UNAVAILABLE',
+        reasons: uniqueReasons([
+          ...evaluation.reasons,
+          'CANDIDATE_REVISION_UNAVAILABLE',
+        ]),
+        dashboard: null,
+        check: null,
+        publicationSerialization: serialization,
+      };
+
+    let dashboard: PromotionDashboardPublication | null = null;
+    let check: PromotionGateCheckPublication | null = null;
+    const publicationReasons: string[] = [];
+    let published: PromotionEvaluation | null = null;
+    let serializationFailed = false;
+    try {
+      published = await writer.serialize(async () => {
+        const guarded = await this.guardBeforePublish(evaluation, lease);
+        if (!guarded) return null;
+        let effective = guarded;
+        if (!this.renewLease(lease)) return null;
+        try {
+          dashboard = await this.publishDashboard(effective);
+        } catch {
+          publicationReasons.push('DASHBOARD_PUBLICATION_FAILED');
+          effective = this.downgradeEvaluation(
+            effective,
+            'DASHBOARD_PUBLICATION_FAILED',
+          );
+        }
+        if (!this.renewLease(lease)) return null;
+        try {
+          check = await this.publishCheck(effective);
+        } catch {
+          publicationReasons.push('CHECK_PUBLICATION_FAILED');
+          effective = this.downgradeEvaluation(
+            effective,
+            'CHECK_PUBLICATION_FAILED',
+          );
+        }
+        if (!this.renewLease(lease))
+          effective = this.downgradeEvaluation(effective, 'LEASE_LOST');
+        return effective;
+      });
+    } catch {
+      serializationFailed = true;
+    }
+
+    if (serializationFailed)
+      return {
+        ...evaluation,
+        ok: false,
+        gateStatus: 'failure',
+        reason: 'PUBLICATION_SERIALIZATION_FAILED',
+        reasons: uniqueReasons([
+          ...evaluation.reasons,
+          'PUBLICATION_SERIALIZATION_FAILED',
+        ]),
+        dashboard: null,
+        check: null,
+        publicationSerialization: 'enforced',
+      };
+    if (!published)
+      return {
+        ...evaluation,
+        ok: false,
+        gateStatus: 'failure',
+        reason: 'LEASE_LOST',
+        reasons: uniqueReasons([...evaluation.reasons, 'LEASE_LOST']),
+        dashboard: null,
+        check: null,
+        publicationSerialization: 'enforced',
+      };
+
+    return {
+      ...published,
+      ok: published.gateStatus === 'success',
+      reasons: uniqueReasons([...published.reasons, ...publicationReasons]),
+      dashboard,
+      check,
+      publicationSerialization: 'enforced',
+    };
+  }
+
+  private approvalIdForComment(commentId: number): string {
+    return `ap-${sha256Hex(`${this.repository}\n${commentId}`)}`;
+  }
+
+  private revokeApprovalForComment(
+    commentId: number,
+    sender: GitHubActor,
+    reason: string,
+  ): { approvalId: string; revoked: boolean } | null {
+    const approvalId = this.approvalIdForComment(commentId);
+    const approval = this.store.getApproval(approvalId);
+    if (!approval) return { approvalId, revoked: false };
+    if (this.store.getRevocation(approvalId))
+      return { approvalId, revoked: true };
+    try {
+      this.store.revokeApproval({
+        revocationId: `rv-${sha256Hex(`${this.repository}\n${commentId}`)}`,
+        approvalId,
+        reason,
+        revokedAtMs: this.now(),
+        actor: {
+          numericId: sender.id,
+          login: sender.login,
+          kind: 'user',
+        },
+      });
+    } catch {
+      return null;
+    }
+    return { approvalId, revoked: true };
+  }
+
+  private async dashboardPullRequest(): Promise<GitHubPullRequest | null> {
+    const matches = await this.github.listPullRequests({
+      state: 'open',
+      head: PROMOTION_CANDIDATE_BRANCH,
+      base: PROMOTION_BASE_BRANCH,
+    });
+    if (matches.length > 1)
+      throw new Error('Multiple open promotion dashboard pull requests exist');
+    return matches[0] ?? null;
+  }
+
+  private async recordApproval(
+    payload: Extract<
+      ParsedWebhookDelivery,
+      { event: 'issue_comment' }
+    >['payload'],
+    command: PromotionApprovalCommand,
+  ): Promise<{
+    approvalId: string | null;
+    created: boolean;
+    reason: string | null;
+  }> {
+    if (payload.comment.user.type !== 'User')
+      return { approvalId: null, created: false, reason: 'APPROVER_NOT_HUMAN' };
+
+    let dashboard: GitHubPullRequest | null;
+    try {
+      dashboard = await this.dashboardPullRequest();
+    } catch (error) {
+      return {
+        approvalId: null,
+        created: false,
+        reason:
+          error instanceof Error &&
+          error.message.includes('Multiple open promotion')
+            ? 'DASHBOARD_AMBIGUOUS'
+            : 'DASHBOARD_UNAVAILABLE',
+      };
+    }
+    if (!dashboard)
+      return {
+        approvalId: null,
+        created: false,
+        reason: 'DASHBOARD_MISSING',
+      };
+    if (payload.issue.number !== dashboard.number)
+      return {
+        approvalId: null,
+        created: false,
+        reason: 'NOT_DASHBOARD_PULL_REQUEST',
+      };
+
+    const record = this.store.getReport(command.reportId);
+    if (!record)
+      return { approvalId: null, created: false, reason: 'REPORT_UNKNOWN' };
+    if (!sameTarget(record.target, this.target()))
+      return { approvalId: null, created: false, reason: 'TARGET_MISMATCH' };
+    if (record.reviewedRelevantInputFingerprint !== command.fingerprint)
+      return {
+        approvalId: null,
+        created: false,
+        reason: 'FINGERPRINT_MISMATCH',
+      };
+
+    const nowMs = this.now();
+    let devRef: GitHubBranchRef;
+    let mainRef: GitHubBranchRef;
+    try {
+      devRef = await this.github.getBranchHead(PROMOTION_CANDIDATE_BRANCH);
+      mainRef = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+    } catch {
+      return { approvalId: null, created: false, reason: 'REFS_UNAVAILABLE' };
+    }
+    const { current, reason: currentReason } = await this.resolveState(
+      devRef.object.sha,
+      mainRef.object.sha,
+      record.reportId,
+    );
+    if (!current)
+      return {
+        approvalId: null,
+        created: false,
+        reason: currentReason ?? 'CURRENT_STATE_UNAVAILABLE',
+      };
+
+    const verified = this.store.evaluatePromotion({
+      reportId: record.reportId,
+      nowMs,
+      current,
+    });
+    if (verified.reportStatus !== 'current') {
+      return {
+        approvalId: null,
+        created: false,
+        reason: verified.reason,
+      };
+    }
+
+    const permission = await this.actorPermission(
+      payload.comment.user.id,
+      payload.comment.user.login,
+    );
+    if (!permission.ok || !permission.actor)
+      return {
+        approvalId: null,
+        created: false,
+        reason: permission.reasons[0] ?? 'APPROVER_UNAUTHORIZED',
+      };
+
+    const approvalId = this.approvalIdForComment(payload.comment.id);
+    const commandDigest = sha256Hex(command.text);
+    const existing = this.store.getApproval(approvalId);
+    if (existing) {
+      if (
+        existing.reportId !== record.reportId ||
+        existing.reportDigest !== record.reportDigest ||
+        existing.sourceCommentId !== String(payload.comment.id) ||
+        existing.commandDigest !== commandDigest
+      )
+        return {
+          approvalId: null,
+          created: false,
+          reason: 'APPROVAL_CONFLICT',
+        };
+      return { approvalId, created: false, reason: null };
+    }
+
+    const input = {
+      approvalId,
+      reportId: record.reportId,
+      reportDigest: record.reportDigest,
+      reviewedRelevantInputFingerprint: record.reviewedRelevantInputFingerprint,
+      actor: permission.actor,
+      sourceCommentId: String(payload.comment.id),
+      commandDigest,
+      approvedAtMs: nowMs,
+      expiresAtMs: null,
+      attributionVersion: PROMOTION_ATTRIBUTION_VERSION,
+    };
+    try {
+      this.store.appendApproval(input, {
+        nowMs,
+        current,
+        expectedReportId: record.reportId,
+        expectedReportDigest: record.reportDigest,
+      });
+    } catch (error) {
+      return {
+        approvalId: null,
+        created: false,
+        reason: storeErrorReason(error).reason,
+      };
+    }
+    return { approvalId, created: true, reason: null };
+  }
+
+  /**
+   * Verify and dispatch one signed GitHub webhook. Duplicate deliveries are
+   * recorded separately and never republish checks or comments.
+   */
+  async handleWebhook(
+    request: PromotionWebhookRequest,
+  ): Promise<PromotionWebhookResult> {
+    let delivery: ParsedWebhookDelivery;
+    try {
+      delivery = parseWebhookDelivery({
+        secret: this.webhookSecret,
+        headers: request.headers,
+        rawBody: request.rawBody,
+        repository: this.repository,
+      });
+    } catch (error) {
+      return {
+        status: 'rejected',
+        deliveryId: null,
+        event: null,
+        reason: webhookErrorReason(error),
+        approval: null,
+        gate: null,
+      };
+    }
+
+    if (delivery.event === 'push') {
+      if (delivery.payload.ref === `refs/heads/${PROMOTION_BASE_BRANCH}`) {
+        const gate = await this.reconcile();
+        return {
+          status: 'processed',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'BASE_REF_CHANGED',
+          approval: null,
+          gate,
+        };
+      }
+      if (delivery.payload.ref !== 'refs/heads/dev' || delivery.payload.deleted)
+        return {
+          status: 'ignored',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'UNTRUSTED_PUSH_REF',
+          approval: null,
+          gate: null,
+        };
+      let resolvedRevision: string;
+      try {
+        const head = await this.github.getBranchHead(
+          PROMOTION_CANDIDATE_BRANCH,
+        );
+        resolvedRevision = head.object.sha;
+      } catch {
+        return {
+          status: 'rejected',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'REFS_UNAVAILABLE',
+          approval: null,
+          gate: null,
+        };
+      }
+      if (!REVISION.test(resolvedRevision))
+        return {
+          status: 'rejected',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'REFS_INVALID',
+          approval: null,
+          gate: null,
+        };
+      const payloadDigest = sha256Hex(rawBodyBuffer(request.rawBody));
+      let recorded;
+      try {
+        recorded = this.store.recordEventDelivery({
+          deliveryId: delivery.deliveryId,
+          source: 'webhook',
+          eventKind: 'push',
+          repository: this.repository,
+          ref: delivery.payload.ref,
+          resolvedRevision,
+          payloadDigest,
+          coalescingKey: sha256Hex(
+            `${this.repository}\n${delivery.payload.ref}\n${resolvedRevision}`,
+          ),
+          authentication: {
+            authenticated: true,
+            method: 'hmac',
+            evidenceDigest: payloadDigest,
+          },
+          receivedAtMs: this.now(),
+        });
+      } catch (error) {
+        return {
+          status: 'rejected',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: storeErrorReason(error).reason,
+          approval: null,
+          gate: null,
+        };
+      }
+      // A recorded delivery is not proof that publication completed. Always
+      // reconcile so a failed publication is retried on replay.
+      const gate = await this.reconcile();
+      return {
+        status: recorded.recorded ? 'processed' : 'duplicate',
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        reason: recorded.recorded
+          ? null
+          : (recorded.deduplicatedBy ?? 'DELIVERY_REPLAY'),
+        approval: null,
+        gate,
+      };
+    }
+
+    if (delivery.event === 'issue_comment') {
+      if (!delivery.payload.issue.pullRequest)
+        return {
+          status: 'ignored',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'UNAPPROVAL_COMMENT_EVENT',
+          approval: null,
+          gate: null,
+        };
+      const action = delivery.payload.action;
+      if (action !== 'created' && action !== 'edited' && action !== 'deleted')
+        return {
+          status: 'ignored',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'UNAPPROVAL_COMMENT_EVENT',
+          approval: null,
+          gate: null,
+        };
+      const sender = delivery.payload.sender;
+      if (!sender)
+        return {
+          status: 'rejected',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'WEBHOOK_SENDER_MISSING',
+          approval: null,
+          gate: null,
+        };
+      if (sender.type !== 'User')
+        return {
+          status: 'rejected',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'WEBHOOK_SENDER_NOT_HUMAN',
+          approval: null,
+          gate: null,
+        };
+      const comment = delivery.payload.comment;
+      if (action === 'edited' && sender.id !== comment.user.id)
+        return {
+          status: 'rejected',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'ALTERNATE_COMMENT_EDITOR',
+          approval: null,
+          gate: null,
+        };
+
+      const approvalId = this.approvalIdForComment(comment.id);
+      const existing = this.store.getApproval(approvalId);
+      if (action !== 'created') {
+        if (!existing)
+          return {
+            status: 'ignored',
+            deliveryId: delivery.deliveryId,
+            event: delivery.event,
+            reason: 'NO_APPROVAL_TO_REVOKE',
+            approval: null,
+            gate: null,
+          };
+        const command = parsePromotionApprovalCommand(comment.body.trim());
+        let revocationReason: string | null = null;
+        if (action === 'deleted') revocationReason = 'APPROVAL_COMMENT_DELETED';
+        else if (!command) revocationReason = 'APPROVAL_COMMAND_WITHDRAWN';
+        else if (
+          command.reportId !== existing.reportId ||
+          sha256Hex(command.text) !== existing.commandDigest ||
+          command.fingerprint !== existing.reviewedRelevantInputFingerprint
+        )
+          revocationReason = 'APPROVAL_COMMAND_CHANGED';
+        if (!revocationReason) {
+          const gate = await this.reconcile({
+            reportId: existing.reportId,
+          });
+          return {
+            status: 'processed',
+            deliveryId: delivery.deliveryId,
+            event: delivery.event,
+            reason: null,
+            approval: { approvalId, created: false },
+            gate,
+          };
+        }
+        const revoked = this.revokeApprovalForComment(
+          comment.id,
+          sender,
+          revocationReason,
+        );
+        if (revoked === null)
+          return {
+            status: 'rejected',
+            deliveryId: delivery.deliveryId,
+            event: delivery.event,
+            reason: 'REVOCATION_FAILED',
+            approval: null,
+            gate: null,
+          };
+        const gate = await this.reconcile({
+          reportId: existing.reportId,
+        });
+        return {
+          status: 'processed',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: revocationReason,
+          approval: { approvalId, created: false },
+          gate,
+        };
+      }
+
+      if (sender.id !== comment.user.id)
+        return {
+          status: 'rejected',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'COMMENT_SENDER_MISMATCH',
+          approval: null,
+          gate: null,
+        };
+
+      const body = comment.body.trim();
+      const command = parsePromotionApprovalCommand(body);
+      if (!command) {
+        if (body.startsWith(PROMOTION_APPROVAL_COMMAND_PREFIX))
+          return {
+            status: 'rejected',
+            deliveryId: delivery.deliveryId,
+            event: delivery.event,
+            reason: 'INVALID_APPROVAL_COMMAND',
+            approval: null,
+            gate: null,
+          };
+        return {
+          status: 'ignored',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'NOT_AN_APPROVAL_COMMAND',
+          approval: null,
+          gate: null,
+        };
+      }
+      const approval = await this.recordApproval(delivery.payload, command);
+      if (!approval.approvalId)
+        return {
+          status: 'rejected',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: approval.reason ?? 'APPROVAL_REJECTED',
+          approval: null,
+          gate: null,
+        };
+      const gate = await this.reconcile({ reportId: command.reportId });
+      return {
+        status: 'processed',
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        reason: null,
+        approval: {
+          approvalId: approval.approvalId,
+          created: approval.created,
+        },
+        gate,
+      };
+    }
+
+    if (delivery.event === 'pull_request') {
+      if (
+        delivery.payload.pullRequest.head.ref !== PROMOTION_CANDIDATE_BRANCH ||
+        delivery.payload.pullRequest.base.ref !== PROMOTION_BASE_BRANCH
+      )
+        return {
+          status: 'ignored',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'NOT_CANONICAL_DASHBOARD_EVENT',
+          approval: null,
+          gate: null,
+        };
+      if (!Object.hasOwn(PULL_REQUEST_ACTIONS, delivery.payload.action))
+        return {
+          status: 'ignored',
+          deliveryId: delivery.deliveryId,
+          event: delivery.event,
+          reason: 'UNSUPPORTED_PULL_REQUEST_ACTION',
+          approval: null,
+          gate: null,
+        };
+      const gate = await this.reconcile();
+      return {
+        status: 'processed',
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        reason: null,
+        approval: null,
+        gate,
+      };
+    }
+
+    return {
+      status: 'ignored',
+      deliveryId: delivery.deliveryId,
+      event: delivery.event,
+      reason: 'UNSUPPORTED_EVENT',
+      approval: null,
+      gate: null,
+    };
+  }
+}
