@@ -25,6 +25,8 @@ targets (ADR-0001). Git-tracked files under `insights/` are the canonical
 research record. Neither this proposal nor a merge implies source or record
 acceptance; independent decisions are required under ADR-0003 and ADR-0004.
 
+## Contract
+
 ### Identity grammar
 
 The adopted contract defines these identifiers; implementations must not invent
@@ -148,16 +150,16 @@ the future site must consume only a publication-validated derived view.
 
 ## Subsystem boundaries and ownership
 
-| Module                  | Owner               | Paths                                                                                                                                       | Responsibility                                                                                                                             | State                                                                              |
-| ----------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| Schema and validation   | Schema owner        | `insights/schema/`, `scripts/insights/types.ts`, `scripts/insights/ids.ts`, `scripts/insights/validate.ts`, `scripts/insights/canonical.ts` | Entity schemas, ID grammar, canonical serialization and local validation; trusted history and release checks are separate.                 | Local implementation exists; broader checks planned                                |
-| Registry                | Registry owner      | `insights/registry/`, `scripts/insights/registry.ts`                                                                                        | Provider, implementation, and taxonomy records; alias normalization and collision rejection.                                               | Local implementation exists                                                        |
-| Dataset and history     | Dataset owner       | `insights/apps/`, `insights/historical/`, `scripts/insights/dataset.ts`                                                                     | Local dataset loading and checks; full release applicability and publication eligibility require future checks.                            | Local implementation exists; release and publication checks not implemented        |
-| Artifact evidence       | APK Lab owner       | `tools/apk-lab/`                                                                                                                            | Produces reproducible static/dynamic evidence, artifact and signer digests, and bounded observations. Never commits proprietary artifacts. | Existing CLI; privacy evidence not integrated                                      |
-| Review engine           | Review owner        | `tools/insights-review/`                                                                                                                    | Asynchronous review workers consuming validated data and producing proposals. No direct writes to `insights/` or release metadata.         | Implemented; unattended execution blocked until a verified provider sandbox exists |
-| Site integration        | Site owner          | `site/src/data/insights.ts`, `site/src/components/insights/`, `site/src/pages/insights/`                                                    | Deterministic presentation of the validated view only. Must not recompute coverage or invent effective records.                            | Not implemented                                                                    |
-| CI and publication gate | Release/CI owner    | `.github/workflows/`, `scripts/`                                                                                                            | Enforce validation and redaction at merge, release, and stable publication boundaries. No model calls in mandatory CI.                     | Not implemented                                                                    |
-| Compiled metadata       | Patch build/release | `patches/src/main/kotlin/util/PatchListGenerator.kt`, root `patches-list.json`                                                              | Sole authority for patch names, targets, options, dependencies, and application signatures. Generated, never hand-edited.                  | Existing                                                                           |
+| Module                  | Owner               | Paths                                                                                                                                       | Responsibility                                                                                                                             | State                                                                                               |
+| ----------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| Schema and validation   | Schema owner        | `insights/schema/`, `scripts/insights/types.ts`, `scripts/insights/ids.ts`, `scripts/insights/validate.ts`, `scripts/insights/canonical.ts` | Entity schemas, ID grammar, canonical serialization and local validation; trusted history and release checks are separate.                 | Local implementation exists; broader checks planned                                                 |
+| Registry                | Registry owner      | `insights/registry/`, `scripts/insights/registry.ts`                                                                                        | Provider, implementation, and taxonomy records; alias normalization and collision rejection.                                               | Local implementation exists                                                                         |
+| Dataset and history     | Dataset owner       | `insights/apps/`, `insights/historical/`, `scripts/insights/dataset.ts`                                                                     | Local dataset loading and checks; full release applicability and publication eligibility require future checks.                            | Local implementation exists; release and publication checks not implemented                         |
+| Artifact evidence       | APK Lab owner       | `tools/apk-lab/`                                                                                                                            | Produces reproducible static/dynamic evidence, artifact and signer digests, and bounded observations. Never commits proprietary artifacts. | Existing CLI; privacy evidence not integrated                                                       |
+| Review engine           | Review owner        | `tools/insights-review/`                                                                                                                    | Asynchronous review workers consuming validated data and producing proposals. No direct writes to `insights/` or release metadata.         | Implemented; production OMP execution, unattended bulk runs and reviewer attestation remain blocked |
+| Site integration        | Site owner          | `site/src/data/insights.ts`, `site/src/components/insights/`, `site/src/pages/insights/`                                                    | Deterministic presentation of the validated view only. Must not recompute coverage or invent effective records.                            | Not implemented                                                                                     |
+| CI and publication gate | Release/CI owner    | `.github/workflows/`, `scripts/`                                                                                                            | Enforce validation and redaction at merge, release, and stable publication boundaries. No model calls in mandatory CI.                     | Not implemented                                                                                     |
+| Compiled metadata       | Patch build/release | `patches/src/main/kotlin/util/PatchListGenerator.kt`, root `patches-list.json`                                                              | Sole authority for patch names, targets, options, dependencies, and application signatures. Generated, never hand-edited.                  | Existing                                                                                            |
 
 Boundary rules:
 
@@ -173,6 +175,42 @@ Boundary rules:
 - Compiled metadata is read-only for every insights module.
 - The site and Worker do not read raw evidence refs; they read the validated
   derived view.
+
+### Automated review direction
+
+On 2026-12-03 the operator approved a proposed direction: hourly deterministic,
+model-free discovery; daily bounded research and independent agent review on an
+opt-in Debian/systemd host (T330/Proxmox suggested, not provisioned); an OMP
+worker under an explicitly authorized provider; advisory PR review; and
+separately human-approved stable publication in GitHub Actions. This is
+direction only. Production OMP execution remains `OMP_EXECUTION_BLOCKED`,
+unattended bulk runs remain gated by the benchmark gate and unimplemented
+reviewer-decision attestation, and no credentials, spending, activation or
+deployment are authorized.
+
+The researcher and reviewer are separate roles and invocations; the reviewer
+does not author the proposal and evaluates its bounded evidence packet. Verdicts
+are structured, evidence- and fingerprint-bound (task key, record/scope
+fingerprint, packet and proposal digests, applicable metadata/source/release
+bindings), carry reviewer identity/config provenance (provider, resolved model
+identity, selectors/fallbacks, worker revision, prompt/schema/config digests),
+and preserve explicit accepted, rejected, deferred and unknown dispositions.
+Missing or mismatched bindings and unresolved/deferred verdicts fail closed;
+changed inputs invalidate the verdict. Provenance is self-reported until
+attestation exists.
+
+Neither role may commit, merge, push, release, publish or deploy. Proposals and
+verdicts remain proposals; an agent verdict may become the named independent
+acceptance event only once a future approved and implemented identity and
+attestation policy, including the corresponding ADR-0003 reviewer-definition
+amendment, verifies reviewer independence, configuration, evidence and
+claim fingerprints under that policy's human-review escalation rules. That
+capability is unsupported today, so current verdicts are review evidence and no
+acceptance is fabricated. Existing decision chains, authenticated release
+provenance, redaction and publication gates are unchanged. Mandatory CI stays
+deterministic, offline and model-free; model-backed PR review is advisory and
+non-required. Stable publication and deployment still require the final human
+approval and all ADR-0005 bindings.
 
 ### Trusted artifact check boundary
 
@@ -235,8 +273,12 @@ enforced; a reported pass is not research acceptance.
 10. **Acceptance is recorded, never inferred.** Both source applicability and
     each observation or coverage claim require explicit named, dated,
     independent acceptance events. A merge, release, ADR, automated run, or
-    absence of objection never implies acceptance. Pending and rejected claims
-    are excluded from publication without hiding an accepted predecessor.
+    absence of objection never implies acceptance. An agent verdict is review
+    evidence unless and until an approved, implemented identity and attestation
+    policy permits an authenticated agent reviewer to serve as the named
+    independent event; automated roles have no commit, merge or publication
+    authority. Pending and rejected claims are excluded from publication
+    without hiding an accepted predecessor.
 
 ## Migration and rollback policy
 

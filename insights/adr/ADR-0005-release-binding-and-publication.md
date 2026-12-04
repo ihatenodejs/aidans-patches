@@ -2,6 +2,7 @@
 
 Status: Proposed
 Date: 2026-11-27
+Direction: automated review direction approved by the operator on 2026-12-03, including a future authenticated agent reviewer under an approved identity and attestation policy; implementation, identity authentication and deployment approval are not established
 Contract: insights contract v1 §IDENTITY, §COVERAGE, §SERIALIZATION/IO
 Protected settings and deployment approval remain separate.
 
@@ -112,9 +113,49 @@ views independently resolve accepted records and successors as in ADR-0004;
 each displayed coverage claim also needs accepted source and, where applicable,
 carry-forward decisions. Observations require their own independent accepted
 decisions. Pending and rejected claims cannot publish, and neither merge,
-release, automation, nor an ADR implies acceptance. Missing or mismatched
+release, automation, nor an ADR implies acceptance; an agent verdict is not
+acceptance unless a future approved identity and attestation policy permits an
+authenticated agent reviewer to serve as the named event. Missing or mismatched
 bindings fail closed. The selected dataset revision, release manifest and
 export digest are recorded together for reproducible rollback.
+
+### Automated review direction
+
+On 2026-12-03 the operator approved a direction for automated review while
+retaining this ADR's publication boundary: hourly deterministic, model-free
+discovery and daily bounded research plus independent agent review on an opt-in
+Debian/systemd host (T330/Proxmox suggested, not provisioned); an OMP worker
+under an explicitly authorized provider; advisory agent review of pull requests;
+and separately human-approved stable publication in GitHub Actions.
+
+The researcher and reviewer are separate roles and invocations; the reviewer
+does not author the proposal and evaluates the bounded evidence packet. Each
+structured verdict binds the task key, record and scope fingerprint,
+evidence-packet digest, proposal digest, and applicable metadata, source and
+release bindings, with an explicit accepted, rejected, deferred or unknown
+disposition, bounded rationale and limitations. It records reviewer identity and
+configuration provenance (provider, resolved model identity, selector/fallback,
+worker and dependency revisions, prompt-policy, output-schema and configuration
+digests). Changed inputs invalidate the verdict; missing or mismatched bindings
+and unknown/deferred verdicts fail closed. Provenance is self-reported until
+authenticated attestation exists.
+
+Neither role may commit, merge, push, release, publish or deploy. An agent
+verdict is supporting review evidence today; it may become the named independent
+acceptance event under ADR-0003 or ADR-0004 only once a future approved and
+implemented identity and attestation policy, including the corresponding
+ADR-0003 reviewer-definition amendment, verifies reviewer independence,
+configuration, evidence and claim fingerprints under that policy's human-review
+escalation rules. That capability is unsupported today, so no agent acceptance
+is fabricated. The existing source, claim, observation and carry-forward
+decision chains, trusted release provenance, redaction and fail-closed
+requirements are unchanged. Unattended activation, provider credentials,
+spending and host provisioning are not authorized; the OMP production path
+remains disabled, unattended bulk runs remain blocked, and reviewer-decision
+attestation remains unimplemented. Stable publication and deployment still
+require the separate recorded final human approval in GitHub Actions and every
+binding in this ADR. This direction establishes no release, research acceptance,
+authenticated identity or deployment permission.
 
 ### Release topology and rollback implications
 
