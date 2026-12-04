@@ -57,6 +57,16 @@ export interface TargetBinding {
     evidenceVersionBound: boolean;
   };
   artifact: ArtifactBinding;
+  versionResearch: {
+    status: 'documented' | 'artifact-fields-consistent' | 'unbound';
+    evidenceVersionExclusive: boolean;
+  };
+  variantEvidence: Array<{
+    variant: string;
+    versionCode: number;
+    matched: boolean;
+    evidenceVersionExclusive: boolean;
+  }>;
   coverage: TargetCoverageBinding[];
   status: TargetBindingStatus;
   diagnostics: BindingDiagnostic[];
@@ -92,6 +102,8 @@ const LIMITATIONS = [
   'Target status and gates are observation/artifact binding only; coverage is provenance-only, and missing coverage is unknown rather than evidence of absence.',
   'Documented-only binding may include observations whose presence is unknown; it is not artifact or variant verification.',
   'Variant-bound means an accepted artifact identity is metadata-compatible and internally consistent with the declared target; it is self-asserted, not artifact-byte, signer, or split verification.',
+  'Version research and per-variant matches describe locally accepted, self-asserted fields only; they do not authenticate artifacts, sources, reviewers, or evidence.',
+  'A version-exclusive citation is exclusive only within the local dataset; it does not establish that the citation actually applies to the claimed artifact or variant.',
   'Source closure completeness is unverified; manifests and fingerprints are caller-authored.',
   'The dataset digest is a local digest over loaded canonical documents, not a trusted revision.',
   'This report is diagnostic and does not authorize publication.',
@@ -288,6 +300,7 @@ function classifyArtifact(
   versionCodes: Record<string, number> | null,
   packageName: string,
   versionName: string | null,
+  declaredVariants: Set<string>,
 ): { artifact: ArtifactBinding; failures: string[] } {
   if (!accepted.length) return { artifact: 'none', failures: [] };
   const artifacts = accepted.map((observation) => observation.artifact);
@@ -296,6 +309,16 @@ function classifyArtifact(
   const failures: string[] = [];
   for (const observation of accepted) {
     if (!observation.artifact) continue;
+    if (
+      isOtherDeclaredVariant(
+        observation.artifact,
+        versionCodes,
+        packageName,
+        versionName,
+        declaredVariants,
+      )
+    )
+      continue;
     const reason = artifactFailure(
       observation.artifact,
       versionCodes,
@@ -304,8 +327,129 @@ function classifyArtifact(
     );
     if (reason) failures.push(`${observation.id}: ${reason}`);
   }
+  if (versionCodes !== null) {
+    for (const [variant, code] of Object.entries(versionCodes)) {
+      if (
+        !accepted.some(
+          ({ artifact }) =>
+            artifact !== null &&
+            artifact.variant === variant &&
+            artifact.versionCode === code &&
+            artifactFieldsConsistent(artifact, packageName, versionName) &&
+            artifactFailure(
+              artifact,
+              versionCodes,
+              packageName,
+              versionName,
+            ) === null,
+        )
+      )
+        failures.push(`missing complete artifact for ${variant} code ${code}`);
+    }
+  }
   if (failures.length) return { artifact: 'unresolved', failures };
   return { artifact: 'variant-bound', failures: [] };
+}
+
+function artifactFieldsConsistent(
+  artifact: ArtifactIdentity,
+  packageName: string,
+  versionName: string | null,
+): boolean {
+  return (
+    versionName !== null &&
+    artifact.packageName === packageName &&
+    artifact.versionName === versionName &&
+    artifact.versionCode !== null &&
+    artifact.artifactDigest !== null &&
+    artifact.signerDigest !== null &&
+    artifact.unresolved.length === 0 &&
+    splitSetComplete(artifact.splitSet)
+  );
+}
+
+function isOtherDeclaredVariant(
+  artifact: ArtifactIdentity,
+  versionCodes: Record<string, number> | null,
+  packageName: string,
+  versionName: string | null,
+  declaredVariants: Set<string>,
+): boolean {
+  return (
+    versionCodes !== null &&
+    artifact.variant !== null &&
+    artifact.versionCode !== null &&
+    versionCodes[artifact.variant] !== artifact.versionCode &&
+    declaredVariants.has(
+      canonicalJson([artifact.variant, artifact.versionCode]),
+    ) &&
+    artifactFieldsConsistent(artifact, packageName, versionName)
+  );
+}
+
+function versionResearchStatus(
+  accepted: ObservationsDocument['observations'],
+  versionCodes: Record<string, number> | null,
+  packageName: string,
+  versionName: string | null,
+  declaredVariants: Set<string>,
+): TargetBinding['versionResearch']['status'] {
+  if (!accepted.length) return 'unbound';
+  const artifacts = accepted.flatMap((entry) =>
+    entry.artifact ? [entry.artifact] : [],
+  );
+  if (!artifacts.length) return 'documented';
+  return artifacts.every(
+    (artifact) =>
+      isOtherDeclaredVariant(
+        artifact,
+        versionCodes,
+        packageName,
+        versionName,
+        declaredVariants,
+      ) ||
+      (artifactFieldsConsistent(artifact, packageName, versionName) &&
+        (versionCodes === null ||
+          artifactFailure(artifact, versionCodes, packageName, versionName) ===
+            null)),
+  )
+    ? 'artifact-fields-consistent'
+    : 'unbound';
+}
+
+function variantEvidence(
+  accepted: ObservationsDocument['observations'],
+  versionCodes: Record<string, number> | null,
+  packageName: string,
+  versionName: string | null,
+  versions: Map<string, Set<string>>,
+): TargetBinding['variantEvidence'] {
+  return Object.entries(versionCodes ?? {})
+    .sort(([a], [b]) => cmp(a, b))
+    .map(([variant, versionCode]) => {
+      let matched = false;
+      let evidenceVersionExclusive = false;
+      for (const observation of accepted) {
+        const { artifact } = observation;
+        if (
+          artifact !== null &&
+          artifact.variant === variant &&
+          artifact.versionCode === versionCode &&
+          artifactFieldsConsistent(artifact, packageName, versionName) &&
+          artifactFailure(artifact, versionCodes, packageName, versionName) ===
+            null
+        ) {
+          matched = true;
+          if (
+            observationHasExclusiveCitation(observation, packageName, versions)
+          ) {
+            evidenceVersionExclusive = true;
+            break;
+          }
+        }
+      }
+      return { variant, versionCode, matched, evidenceVersionExclusive };
+    });
 }
 
 function evidenceVersionIndex(dataset: Dataset): Map<string, Set<string>> {
@@ -324,22 +468,30 @@ function evidenceVersionIndex(dataset: Dataset): Map<string, Set<string>> {
   return versions;
 }
 
+function observationHasExclusiveCitation(
+  observation: Observation,
+  packageName: string,
+  versions: Map<string, Set<string>>,
+): boolean {
+  return observation.evidence.some((evidence) => {
+    const identities = evidenceIdentities(evidence);
+    return (
+      identities.length > 0 &&
+      identities.every(
+        (identity) =>
+          versions.get(JSON.stringify([packageName, identity]))?.size === 1,
+      )
+    );
+  });
+}
+
 function hasExclusiveCitation(
   accepted: ObservationsDocument['observations'],
   packageName: string,
   versions: Map<string, Set<string>>,
 ): boolean {
   return accepted.some((observation) =>
-    observation.evidence.some((evidence) => {
-      const identities = evidenceIdentities(evidence);
-      return (
-        identities.length > 0 &&
-        identities.every(
-          (identity) =>
-            versions.get(JSON.stringify([packageName, identity]))?.size === 1,
-        )
-      );
-    }),
+    observationHasExclusiveCitation(observation, packageName, versions),
   );
 }
 
@@ -633,6 +785,14 @@ export function deriveTargetBindings(
     coverageViews.set(packageName, view);
     return view;
   };
+  const declaredVariantsByVersion = new Map<string, Set<string>>();
+  for (const target of inventory.targets) {
+    const key = canonicalJson([target.packageName, target.version]);
+    const declared = declaredVariantsByVersion.get(key) ?? new Set<string>();
+    for (const [variant, code] of Object.entries(target.versionCodes ?? {}))
+      declared.add(canonicalJson([variant, code]));
+    declaredVariantsByVersion.set(key, declared);
+  }
   const targets: TargetBinding[] = [];
   for (const target of inventory.targets) {
     const document = observationsDocument(
@@ -641,6 +801,9 @@ export function deriveTargetBindings(
       target.version,
     );
     const accepted = acceptedObservations(document);
+    const declaredVariants = declaredVariantsByVersion.get(
+      canonicalJson([target.packageName, target.version]),
+    )!;
     const pending = document
       ? document.observations.filter(
           (observation) =>
@@ -659,6 +822,7 @@ export function deriveTargetBindings(
       target.versionCodes,
       target.packageName,
       target.version,
+      declaredVariants,
     );
     const diagnostics: BindingDiagnostic[] = [];
     if (artifact === 'none')
@@ -710,8 +874,17 @@ export function deriveTargetBindings(
         diagnostics,
       ),
     );
+    const variants = variantEvidence(
+      accepted,
+      target.versionCodes,
+      target.packageName,
+      target.version,
+      versions,
+    );
     const status: TargetBindingStatus =
-      artifact === 'variant-bound'
+      artifact === 'variant-bound' &&
+      variants.length > 0 &&
+      variants.every((entry) => entry.matched)
         ? 'variant-bound'
         : artifact === 'documented-only'
           ? 'version-bound'
@@ -729,6 +902,17 @@ export function deriveTargetBindings(
         evidenceVersionBound,
       },
       artifact,
+      versionResearch: {
+        status: versionResearchStatus(
+          accepted,
+          target.versionCodes,
+          target.packageName,
+          target.version,
+          declaredVariants,
+        ),
+        evidenceVersionExclusive: evidenceVersionBound,
+      },
+      variantEvidence: variants,
       coverage,
       status,
       diagnostics,
@@ -914,6 +1098,19 @@ function main(): void {
         failures.push(
           `${evidenceVersionUnbound} target(s) without version-exclusive evidence`,
         );
+      if (options.requireVariantBound) {
+        const incomplete = report.targets.filter(
+          (target) =>
+            target.variantEvidence.length === 0 ||
+            target.variantEvidence.some(
+              (entry) => !entry.matched || !entry.evidenceVersionExclusive,
+            ),
+        ).length;
+        if (incomplete)
+          failures.push(
+            `${incomplete} target(s) without complete version-exclusive variant evidence`,
+          );
+      }
       if (coverageUnaccepted)
         failures.push(`${coverageUnaccepted} unaccepted coverage record(s)`);
       if (coverageUnboundSource)

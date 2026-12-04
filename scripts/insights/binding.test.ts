@@ -1415,6 +1415,18 @@ describe('insights target bindings', () => {
     const variant = target(report, 'com.example.variant', '1.2');
     expect(variant.artifact).toBe('variant-bound');
     expect(variant.status).toBe('variant-bound');
+    expect(variant.versionResearch).toEqual({
+      status: 'artifact-fields-consistent',
+      evidenceVersionExclusive: true,
+    });
+    expect(variant.variantEvidence).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 12,
+        matched: true,
+        evidenceVersionExclusive: true,
+      },
+    ]);
     expect(variant.patches).toEqual(['Variant patch']);
     expect(variant.observations).toEqual({
       document: 1,
@@ -1439,6 +1451,18 @@ describe('insights target bindings', () => {
     const documented = target(report, 'com.example.documented', '2.0');
     expect(documented.artifact).toBe('documented-only');
     expect(documented.status).toBe('version-bound');
+    expect(documented.versionResearch).toEqual({
+      status: 'documented',
+      evidenceVersionExclusive: true,
+    });
+    expect(documented.variantEvidence).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 20,
+        matched: false,
+        evidenceVersionExclusive: false,
+      },
+    ]);
     expect(documented.diagnostics).toContainEqual(
       expect.objectContaining({ code: 'TARGET_DOCUMENTED_ONLY' }),
     );
@@ -1456,6 +1480,11 @@ describe('insights target bindings', () => {
     const absent = target(report, 'com.example.unbound', '4.0');
     expect(absent.artifact).toBe('none');
     expect(absent.status).toBe('unbound');
+    expect(absent.versionResearch).toEqual({
+      status: 'unbound',
+      evidenceVersionExclusive: false,
+    });
+    expect(absent.variantEvidence).toEqual([]);
     expect(absent.observations).toEqual({
       document: 0,
       accepted: 0,
@@ -1503,6 +1532,12 @@ describe('insights target bindings', () => {
       expect(
         target(report, 'com.example.shared', version).observations,
       ).toMatchObject({ accepted: 1, evidenceVersionBound: false });
+    expect(target(report, 'com.example.shared', '3.0').versionResearch).toEqual(
+      {
+        status: 'documented',
+        evidenceVersionExclusive: false,
+      },
+    );
     expect(
       target(report, 'com.example.shared', '3.0').diagnostics,
     ).toContainEqual(
@@ -1514,6 +1549,84 @@ describe('insights target bindings', () => {
       target(report, 'com.example.variant', '1.2').observations
         .evidenceVersionBound,
     ).toBe(true);
+  });
+
+  test('requires variant-exclusive citation on the matching observation itself', () => {
+    const { root, dataset, metadataPath, metadataSha256 } =
+      sharedEvidenceVariantFixture();
+    const doc = observation(
+      'obs-com-example-evidence-1.0-002',
+      '5'.repeat(40),
+      null,
+    );
+    const identity = artifact('com.example.evidence', '1.0', {
+      versionCode: 1,
+      variant: 'arm64',
+      splitSet: completeSplitSet,
+    });
+    const setArtifactCitation = (commit: string) => {
+      const matching = observation(
+        'obs-com-example-evidence-1.0-001',
+        commit,
+        identity,
+      );
+      const entries = [matching, doc];
+      put(
+        dataset,
+        'apps/com.example.evidence/1.0/observations.json',
+        observationDocument(
+          'com.example.evidence',
+          '1.0',
+          1,
+          entries,
+          entries.map((entry, index) =>
+            decision(
+              entry.id,
+              entry.scopeFingerprint,
+              'accepted',
+              `2026-02-0${index + 1}T00:00:00Z`,
+            ),
+          ),
+        ),
+      );
+      return target(
+        derive(dataset, metadataPath, metadataSha256),
+        'com.example.evidence',
+        '1.0',
+      );
+    };
+    const shared = setArtifactCitation(SHARED_COMMIT);
+    expect(shared.versionResearch.evidenceVersionExclusive).toBe(true);
+    expect(shared.variantEvidence).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 1,
+        matched: true,
+        evidenceVersionExclusive: false,
+      },
+    ]);
+    const strict = run(
+      root,
+      '--metadata',
+      metadataPath,
+      '--dataset',
+      dataset,
+      '--channel',
+      'stable',
+      '--require-variant-bound',
+    );
+    expect(strict.status).toBe(1);
+    expect(strict.stderr).toContain(
+      'without complete version-exclusive variant evidence',
+    );
+    expect(setArtifactCitation('6'.repeat(40)).variantEvidence).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 1,
+        matched: true,
+        evidenceVersionExclusive: true,
+      },
+    ]);
   });
 
   test('binds coverage only with an accepted record and accepted source', () => {
@@ -1595,6 +1708,10 @@ describe('insights target bindings', () => {
     });
     expect(superseded.artifact).toBe('documented-only');
     expect(superseded.status).toBe('version-bound');
+    expect(superseded.versionResearch.status).toBe('documented');
+    expect(superseded.variantEvidence.every((entry) => !entry.matched)).toBe(
+      true,
+    );
   });
 
   test('rejects an artifact whose version code is ambiguous across declared variants', () => {
@@ -1604,11 +1721,329 @@ describe('insights target bindings', () => {
     const ambiguous = target(report, 'com.example.ambiguous', '1.0');
     expect(ambiguous.artifact).toBe('unresolved');
     expect(ambiguous.status).toBe('unbound');
+    expect(ambiguous.versionResearch.status).toBe('unbound');
+    expect(ambiguous.variantEvidence).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 1,
+        matched: false,
+        evidenceVersionExclusive: false,
+      },
+      {
+        variant: 'x86',
+        versionCode: 1,
+        matched: false,
+        evidenceVersionExclusive: false,
+      },
+    ]);
     const diagnostic = ambiguous.diagnostics.find(
       (entry) => entry.code === 'TARGET_ARTIFACT_UNRESOLVED',
     );
     expect(diagnostic?.message).toContain('ambiguous');
   });
+
+  test('separates version research from variant binding without declared codes', () => {
+    const { dataset, metadataPath } = variantOnlyFixture();
+    writeFileSync(
+      metadataPath,
+      canonicalJson({
+        version: 'fixture-only',
+        patches: [
+          patch('Only patch', 'com.example.only', [
+            { version: '9.0', versionCodes: null },
+          ]),
+        ],
+      }),
+    );
+    const metadataSha256 = sha256(readFileSync(metadataPath));
+    const id = 'obs-com-example-only-9.0-001';
+    const identity = artifact('com.example.only', '9.0', {
+      versionCode: 90,
+      variant: 'arm64',
+      splitSet: completeSplitSet,
+    });
+    const setIdentity = (value: ArtifactIdentity) => {
+      const entry = observation(id, '8'.repeat(40), value);
+      put(
+        dataset,
+        'apps/com.example.only/9.0/observations.json',
+        observationDocument(
+          'com.example.only',
+          '9.0',
+          90,
+          [entry],
+          [
+            decision(
+              id,
+              entry.scopeFingerprint,
+              'accepted',
+              '2026-02-01T00:00:00Z',
+            ),
+          ],
+        ),
+      );
+      return target(
+        derive(dataset, metadataPath, metadataSha256),
+        'com.example.only',
+        '9.0',
+      );
+    };
+    const complete = setIdentity(identity);
+    expect(complete.status).toBe('unbound');
+    expect(complete.versionResearch).toEqual({
+      status: 'artifact-fields-consistent',
+      evidenceVersionExclusive: true,
+    });
+    expect(complete.variantEvidence).toEqual([]);
+    for (const unresolved of [
+      { ...identity, variant: null, unresolved: ['/variant'] },
+      { ...identity, artifactDigest: null, unresolved: ['/artifactDigest'] },
+      { ...identity, signerDigest: null, unresolved: ['/signerDigest'] },
+      { ...identity, splitSet: null, unresolved: ['/splitSet'] },
+    ]) {
+      expect(setIdentity(unresolved).versionResearch.status).toBe('unbound');
+    }
+  });
+
+  test('matches each declared variant independently using effective accepted artifacts', () => {
+    const { root, dataset, metadataPath } = variantOnlyFixture();
+    writeFileSync(
+      metadataPath,
+      canonicalJson({
+        version: 'fixture-only',
+        patches: [
+          patch('Only patch', 'com.example.only', [
+            { version: '9.0', versionCodes: { x86: 91, arm64: 90 } },
+          ]),
+        ],
+      }),
+    );
+    const metadataSha256 = sha256(readFileSync(metadataPath));
+    const arm = observation(
+      'obs-com-example-only-9.0-001',
+      '8'.repeat(40),
+      artifact('com.example.only', '9.0', {
+        versionCode: 90,
+        variant: 'arm64',
+        splitSet: completeSplitSet,
+      }),
+    );
+    const x86 = observation(
+      'obs-com-example-only-9.0-002',
+      '9'.repeat(40),
+      artifact('com.example.only', '9.0', {
+        versionCode: 91,
+        variant: 'x86',
+        splitSet: completeSplitSet,
+      }),
+    );
+    const setEntries = (entries: Observation[], accepted: Observation[]) => {
+      put(
+        dataset,
+        'apps/com.example.only/9.0/observations.json',
+        observationDocument(
+          'com.example.only',
+          '9.0',
+          null,
+          entries,
+          accepted.map((entry, index) =>
+            decision(
+              entry.id,
+              entry.scopeFingerprint,
+              'accepted',
+              `2026-02-0${index + 1}T00:00:00Z`,
+            ),
+          ),
+        ),
+      );
+      return target(
+        derive(dataset, metadataPath, metadataSha256),
+        'com.example.only',
+        '9.0',
+      );
+    };
+    const partial = setEntries([arm, x86], [arm]);
+    expect(partial.status).toBe('unbound');
+    expect(partial.artifact).toBe('unresolved');
+    expect(partial.variantEvidence).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 90,
+        matched: true,
+        evidenceVersionExclusive: true,
+      },
+      {
+        variant: 'x86',
+        versionCode: 91,
+        matched: false,
+        evidenceVersionExclusive: false,
+      },
+    ]);
+    const strict = run(
+      root,
+      '--metadata',
+      metadataPath,
+      '--dataset',
+      dataset,
+      '--channel',
+      'stable',
+      '--require-variant-bound',
+    );
+    expect(strict.status).toBe(1);
+    expect(strict.stderr).toContain(
+      'without complete version-exclusive variant evidence',
+    );
+    expect(JSON.parse(strict.stdout).targets[0].status).toBe('unbound');
+    expect(setEntries([arm, x86], [arm, x86]).variantEvidence).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 90,
+        matched: true,
+        evidenceVersionExclusive: true,
+      },
+      {
+        variant: 'x86',
+        versionCode: 91,
+        matched: true,
+        evidenceVersionExclusive: true,
+      },
+    ]);
+    const incomplete = observation(x86.id, '9'.repeat(40), {
+      ...x86.artifact!,
+      splitSet: null,
+      unresolved: ['/splitSet'],
+    });
+    expect(
+      setEntries([arm, incomplete], [arm, incomplete]).variantEvidence,
+    ).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 90,
+        matched: true,
+        evidenceVersionExclusive: true,
+      },
+      {
+        variant: 'x86',
+        versionCode: 91,
+        matched: false,
+        evidenceVersionExclusive: false,
+      },
+    ]);
+    const missingDigest = observation(x86.id, '9'.repeat(40), {
+      ...x86.artifact!,
+      artifactDigest: null,
+      unresolved: ['/artifactDigest'],
+    });
+    expect(
+      setEntries([arm, missingDigest], [arm, missingDigest]).variantEvidence,
+    ).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 90,
+        matched: true,
+        evidenceVersionExclusive: true,
+      },
+      {
+        variant: 'x86',
+        versionCode: 91,
+        matched: false,
+        evidenceVersionExclusive: false,
+      },
+    ]);
+  });
+
+  for (const scenario of [
+    { name: 'distinct labels and codes', variant: 'x86', code: 91 },
+    { name: 'shared label with different codes', variant: 'arm64', code: 91 },
+    { name: 'different labels with a shared code', variant: 'x86', code: 90 },
+  ]) {
+    test(`binds separate patch variants with ${scenario.name}`, () => {
+      const { dataset, metadataPath } = variantOnlyFixture();
+      writeFileSync(
+        metadataPath,
+        canonicalJson({
+          version: 'fixture-only',
+          patches: [
+            patch('First patch', 'com.example.only', [
+              { version: '9.0', versionCodes: { arm64: 90 } },
+            ]),
+            patch('Second patch', 'com.example.only', [
+              {
+                version: '9.0',
+                versionCodes: { [scenario.variant]: scenario.code },
+              },
+            ]),
+          ],
+        }),
+      );
+      const entries = [
+        observation(
+          'obs-com-example-only-9.0-001',
+          '8'.repeat(40),
+          artifact('com.example.only', '9.0', {
+            versionCode: 90,
+            variant: 'arm64',
+            splitSet: completeSplitSet,
+          }),
+        ),
+        observation(
+          'obs-com-example-only-9.0-002',
+          '9'.repeat(40),
+          artifact('com.example.only', '9.0', {
+            versionCode: scenario.code,
+            variant: scenario.variant,
+            splitSet: completeSplitSet,
+          }),
+        ),
+      ];
+      put(
+        dataset,
+        'apps/com.example.only/9.0/observations.json',
+        observationDocument(
+          'com.example.only',
+          '9.0',
+          null,
+          entries,
+          entries.map((entry, index) =>
+            decision(
+              entry.id,
+              entry.scopeFingerprint,
+              'accepted',
+              `2026-02-0${index + 1}T00:00:00Z`,
+            ),
+          ),
+        ),
+      );
+      const report = derive(
+        dataset,
+        metadataPath,
+        sha256(readFileSync(metadataPath)),
+      );
+      expect(report.targets).toHaveLength(2);
+      for (const binding of report.targets) {
+        expect(binding.status).toBe('variant-bound');
+        expect(binding.versionResearch.status).toBe(
+          'artifact-fields-consistent',
+        );
+        expect(binding.variantEvidence).toHaveLength(1);
+        expect(binding.variantEvidence[0]).toMatchObject({
+          matched: true,
+          evidenceVersionExclusive: true,
+        });
+      }
+      expect(
+        report.targets.find((entry) => entry.patches.includes('First patch'))
+          ?.variantEvidence[0],
+      ).toMatchObject({ variant: 'arm64', versionCode: 90 });
+      expect(
+        report.targets.find((entry) => entry.patches.includes('Second patch'))
+          ?.variantEvidence[0],
+      ).toMatchObject({
+        variant: scenario.variant,
+        versionCode: scenario.code,
+      });
+    });
+  }
 
   test('marks wildcard coverage not-applicable and keeps observations unbound', () => {
     const { dataset, metadataPath, metadataSha256 } = wildcardFixture();
@@ -1654,6 +2089,18 @@ describe('insights target bindings', () => {
     expect(collision.version).toBe('a b');
     expect(collision.artifact).toBe('none');
     expect(collision.status).toBe('unbound');
+    expect(collision.versionResearch).toEqual({
+      status: 'unbound',
+      evidenceVersionExclusive: false,
+    });
+    expect(collision.variantEvidence).toEqual([
+      {
+        variant: 'arm64',
+        versionCode: 1,
+        matched: false,
+        evidenceVersionExclusive: false,
+      },
+    ]);
     expect(collision.observations).toMatchObject({
       document: 0,
       accepted: 0,

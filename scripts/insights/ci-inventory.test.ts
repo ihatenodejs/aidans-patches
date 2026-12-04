@@ -6,15 +6,21 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson } from './canonical';
-import { coverageFingerprint, sourceManifestFingerprint } from './fingerprints';
-import type { Coverage } from './types';
+import { canonicalJson, fingerprint } from './canonical';
+import {
+  coverageFingerprint,
+  observationFingerprint,
+  sourceManifestFingerprint,
+} from './fingerprints';
+import type { Coverage, Observation } from './types';
 
 const cli = fileURLToPath(new URL('./ci-inventory.ts', import.meta.url));
 const roots: string[] = [];
@@ -36,8 +42,22 @@ function manifestTarget(overrides: Record<string, unknown> = {}) {
     id: 'bf-com-example-synthetic-1',
     packageName: 'com.example.synthetic',
     version: '1',
+    versionCode: null,
+    variant: null,
+    channels: ['dev', 'stable'],
     sourceRevision: 'c'.repeat(40),
+    snapshotBlobOid: 'c'.repeat(40),
     metadataSha256: 'c'.repeat(64),
+    chronology: {
+      firstCommitIndex: 0,
+      lastCommitIndex: null,
+      firstCommitTime: null,
+    },
+    predecessor: null,
+    supportIntervals: [],
+    evidenceKinds: [],
+    evidenceAvailability: 'none',
+    provenance: [],
     classification: 'current',
     ...overrides,
   };
@@ -49,8 +69,12 @@ afterEach(() => {
 });
 
 function fixture(options: { git?: boolean; manifestAtBase?: boolean } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'insights-ci-inventory-'));
-  const home = mkdtempSync(join(tmpdir(), 'insights-ci-inventory-home-'));
+  const root = mkdtempSync(
+    join(realpathSync(tmpdir()), 'insights-ci-inventory-'),
+  );
+  const home = mkdtempSync(
+    join(realpathSync(tmpdir()), 'insights-ci-inventory-home-'),
+  );
   roots.push(root, home);
   const put = (path: string, value: unknown) => {
     const full = join(root, path);
@@ -144,7 +168,11 @@ function fixture(options: { git?: boolean; manifestAtBase?: boolean } = {}) {
       },
     ],
   });
-  const manifest = (targets: unknown[]) =>
+  const baseMetadata = put(
+    'compiled-base.json',
+    readFileSync(metadata, 'utf8'),
+  );
+  const manifest = (targets: unknown[], unresolved: unknown[] = []) =>
     put('dataset/historical/backfill-manifest.json', {
       kind: 'insights-backfill-manifest',
       manifestVersion: 1,
@@ -154,13 +182,13 @@ function fixture(options: { git?: boolean; manifestAtBase?: boolean } = {}) {
         shallow: false,
         complete: true,
         commitCount: 1,
-        roots: [],
-        heads: [],
+        roots: ['b'.repeat(40)],
+        heads: [{ name: 'refs/heads/main', oid: 'b'.repeat(40) }],
         tags: [],
         missingBlobCount: 0,
       },
       targets,
-      unresolved: [],
+      unresolved,
     });
   const git = (...args: string[]) =>
     spawnSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -197,7 +225,7 @@ function fixture(options: { git?: boolean; manifestAtBase?: boolean } = {}) {
         },
       },
     );
-  return { root, metadata, put, run, manifest, base };
+  return { root, metadata, baseMetadata, put, run, manifest, base };
 }
 
 function snapshot(root: string): Record<string, string> {
@@ -461,7 +489,7 @@ describe('CI warning-stage inventory', () => {
       'no-separator',
     ]) {
       const result = run('--historical-metadata', value);
-      expect(result.status).not.toBe(0);
+      expect(result.status).toBe(2);
       expect(result.stderr).toContain('--historical-metadata must be');
     }
     const duplicate = run(
@@ -470,7 +498,7 @@ describe('CI warning-stage inventory', () => {
       '--historical-metadata',
       `${digest}=${metadata}`,
     );
-    expect(duplicate.status).not.toBe(0);
+    expect(duplicate.status).toBe(2);
     expect(duplicate.stderr).toContain('Duplicate historical metadata digest');
     const mismatch = run('--historical-metadata', `${digest}=${metadata}`);
     expect(mismatch.status).not.toBe(0);
@@ -480,14 +508,24 @@ describe('CI warning-stage inventory', () => {
 
 describe('CI changed-target enforcement', () => {
   test('fails a changed target without research when the flag is enabled', () => {
-    const { run, manifest, base } = fixture({ git: true });
+    const { run, manifest, base, baseMetadata } = fixture({ git: true });
     manifest([
       manifestTarget({
         sourceRevision: 'd'.repeat(40),
         metadataSha256: 'd'.repeat(64),
       }),
     ]);
-    const result = run('--enforce-changed', '--base', base!);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(1);
     const output = JSON.parse(result.stdout);
@@ -518,8 +556,18 @@ describe('CI changed-target enforcement', () => {
   });
 
   test('keeps an unchanged pre-existing backlog as a warning', () => {
-    const { run, base } = fixture({ git: true });
-    const result = run('--enforce-changed', '--base', base!);
+    const { run, base, baseMetadata } = fixture({ git: true });
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
     const output = JSON.parse(result.stdout);
@@ -535,13 +583,49 @@ describe('CI changed-target enforcement', () => {
     );
   });
 
+  test('does not turn historical chronology changes into current-source freshness evidence', () => {
+    const { run, manifest, base, baseMetadata } = fixture({ git: true });
+    manifest([
+      manifestTarget({
+        chronology: {
+          firstCommitIndex: 0,
+          lastCommitIndex: 1,
+          firstCommitTime: null,
+        },
+      }),
+    ]);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).enforcement.changedTargets).toEqual([]);
+  });
+
   test('fails closed when the base manifest is missing', () => {
-    const { run, manifest, base } = fixture({
+    const { run, manifest, base, baseMetadata } = fixture({
       git: true,
       manifestAtBase: false,
     });
     manifest([manifestTarget()]);
-    const result = run('--enforce-changed', '--base', base!);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(1);
     const output = JSON.parse(result.stdout);
@@ -573,6 +657,1100 @@ describe('CI changed-target enforcement', () => {
     expect(output.enforcement).toBeUndefined();
     expect(output.warningStageBlockingErrors).toBe(0);
     expect(output.warnings).toBeGreaterThan(0);
+  });
+
+  test('requires matching revision, base artifact and channel', () => {
+    const { run, base, baseMetadata } = fixture({ git: true });
+    expect(run('--enforce-changed', '--base', base!).status).toBe(2);
+    expect(
+      run(
+        '--enforce-changed',
+        '--base',
+        base!,
+        '--base-metadata',
+        baseMetadata,
+        '--base-metadata-revision',
+        'a'.repeat(40),
+        '--channel',
+        'stable',
+      ).status,
+    ).toBe(2);
+    expect(
+      run(
+        '--enforce-changed',
+        '--base',
+        base!,
+        '--base-metadata',
+        baseMetadata,
+        '--base-metadata-revision',
+        base!,
+      ).status,
+    ).toBe(2);
+  });
+
+  test('rejects absent, malformed, empty and symlinked compiled bases', () => {
+    const { root, run, put, base, baseMetadata } = fixture({ git: true });
+    const link = join(root, 'link.json');
+    symlinkSync(baseMetadata, link);
+    const directoryLink = join(root, 'linked-dir');
+    symlinkSync(root, directoryLink);
+    for (const path of [
+      join(root, 'missing.json'),
+      put('bad.json', '{'),
+      put('empty.json', { version: '1', patches: [] }),
+      link,
+      join(directoryLink, 'compiled-base.json'),
+    ]) {
+      const result = run(
+        '--enforce-changed',
+        '--base',
+        base!,
+        '--base-metadata',
+        path,
+        '--base-metadata-revision',
+        base!,
+        '--channel',
+        'dev',
+      );
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout).enforcement.diagnostics).toContainEqual(
+        expect.objectContaining({ code: 'INS_ENFORCE_BASE_METADATA_INVALID' }),
+      );
+    }
+  });
+
+  test('accepts the macOS system /var alias without accepting nested symlinks', () => {
+    const { run, base, baseMetadata } = fixture({ git: true });
+    if (
+      process.platform !== 'darwin' ||
+      !baseMetadata.startsWith('/private/var/')
+    )
+      return;
+    const alias = baseMetadata.slice('/private'.length);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      alias,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(0);
+  });
+
+  test('compares the supplied compiled base, not stale committed metadata or manifest targets', () => {
+    const { run, put, manifest, base, baseMetadata } = fixture({ git: true });
+    const compiled = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    compiled.patches[0].compatiblePackages[0].targets[0].version = '1.0';
+    put('compiled-base.json', compiled);
+    const candidate = structuredClone(compiled);
+    candidate.patches[0].compatiblePackages[0].targets.push({
+      version: '1-0',
+      versionCodes: null,
+    });
+    put('metadata.json', candidate);
+    manifest([]);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(1);
+    const enforcement = JSON.parse(result.stdout).enforcement;
+    expect(enforcement.compiledChanges).toEqual([
+      expect.objectContaining({ version: '1-0', kind: 'new-target' }),
+    ]);
+    expect(enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_COMPILED_TARGET_UNBOUND',
+        version: '1-0',
+      }),
+    );
+  });
+
+  test.each([
+    ['variant-change', [{ version: '1', versionCodes: { arm64: 10 } }]],
+    [
+      'wildcard',
+      [
+        { version: '1', versionCodes: null },
+        { version: null, versionCodes: null },
+      ],
+    ],
+    [
+      'new-target',
+      [
+        { version: '1', versionCodes: null },
+        { version: '2', versionCodes: null },
+      ],
+    ],
+  ])('blocks unbound %s compiled changes', (kind, targets) => {
+    const { run, put, base, baseMetadata } = fixture({ git: true });
+    const candidate = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    if (kind === 'variant-change') {
+      const old = structuredClone(candidate);
+      old.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+        arm64: 9,
+      };
+      put('compiled-base.json', old);
+    }
+    candidate.patches[0].compatiblePackages[0].targets = targets;
+    put('metadata.json', candidate);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'dev',
+    );
+    expect(result.status).toBe(1);
+    const enforcement = JSON.parse(result.stdout).enforcement;
+    expect(enforcement.compiledChanges).toContainEqual(
+      expect.objectContaining({ kind }),
+    );
+    expect(enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'INS_ENFORCE_COMPILED_TARGET_UNBOUND' }),
+    );
+  });
+
+  test('normalizes variant map order without treating it as an expansion', () => {
+    const { run, put, base, baseMetadata } = fixture({ git: true });
+    const compiled = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    compiled.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 1,
+      x86: 2,
+    };
+    put('compiled-base.json', compiled);
+    const candidate = structuredClone(compiled);
+    candidate.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      x86: 2,
+      arm64: 1,
+    };
+    put('metadata.json', candidate);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'dev',
+    );
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).enforcement.compiledChanges).toEqual([]);
+  });
+
+  test('does not substitute unaccepted coverage for a documented candidate', () => {
+    const { run, put, metadata, base, baseMetadata } = fixture({ git: true });
+    const compiled = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    compiled.patches[0].compatiblePackages[0].targets[0].version = '2';
+    put('compiled-base.json', compiled);
+    const digest = createHash('sha256')
+      .update(readFileSync(metadata))
+      .digest('hex');
+    addStaleCoverage(put, digest);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_CANDIDATE_MISSING',
+      }),
+    );
+  });
+
+  test('binds changed targets using documented pre-release candidates', () => {
+    const { run, put, metadata, root, base, baseMetadata } = fixture({
+      git: true,
+    });
+    const candidate = JSON.parse(readFileSync(metadata, 'utf8'));
+    candidate.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 10,
+    };
+    put('metadata.json', candidate);
+    const old = structuredClone(candidate);
+    old.patches[0].compatiblePackages[0].targets[0].version = '2';
+    put('compiled-base.json', old);
+    const digest = createHash('sha256')
+      .update(readFileSync(metadata))
+      .digest('hex');
+    addStaleCoverage(put, digest);
+    const coveragePath = 'dataset/apps/com.example.synthetic/coverage.json';
+    const coverage = JSON.parse(readFileSync(join(root, coveragePath), 'utf8'));
+    const record: Coverage = coverage.coverage[0];
+    record.coverage = 'targeted';
+    record.verification = 'documented';
+    record.evidence = [
+      {
+        type: 'docs-path',
+        path: 'docs/fixture.md',
+        commit: 'f'.repeat(40),
+        lines: null,
+        kind: 'documented-source',
+        asOf: '2026-01-01',
+        note: 'Fixture coverage',
+      },
+    ];
+    record.scopeFingerprint = coverageFingerprint(record);
+    const decision = (recordId: string, scopeFingerprint: string) => {
+      const content = {
+        recordId,
+        scopeFingerprint,
+        disposition: 'accepted',
+        reviewer: 'Independent fixture reviewer',
+        decidedAt: '2026-02-01T00:00:00Z',
+        previousDecision: null,
+      };
+      return { id: fingerprint(content), ...content };
+    };
+    coverage.decisions = [decision(record.id, record.scopeFingerprint)];
+    coverage.sourceDecisions = [
+      decision(
+        `source:${record.sourceRevision}:${record.closureFingerprint}`,
+        record.closureFingerprint,
+      ),
+    ];
+    put(coveragePath, coverage);
+    const candidatePath =
+      'dataset/apps/com.example.synthetic/coverage-candidates.json';
+    const documentedCandidate = {
+      id: 'cand-com-example-synthetic-001',
+      packageName: 'com.example.synthetic',
+      targetVersion: '1',
+      patchId: 'Synthetic patch',
+      optionPredicate: null,
+      category: 'diagnostics',
+      coverage: 'targeted',
+      verification: 'documented',
+      scopeNote: 'Fixture documentation for the compiled default',
+      evidence: record.evidence,
+      author: 'Candidate author',
+      recordedAt: '2026-01-01T00:00:00Z',
+      bundleVersion: null,
+      channel: null,
+      metadataSha256: null,
+      sourceRevision: null,
+      closureFingerprint: null,
+      supersedes: [],
+    };
+    const candidateDocument = {
+      documentType: 'coverage-candidates',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      candidates: [
+        documentedCandidate,
+        {
+          ...documentedCandidate,
+          id: 'cand-com-example-synthetic-002',
+          patchId: 'Another patch',
+        },
+      ],
+    };
+    put(candidatePath, candidateDocument);
+    rmSync(join(root, coveragePath));
+    const observation: Observation = {
+      id: 'obs-com-example-synthetic-1-001',
+      artifact: {
+        packageName: 'com.example.synthetic',
+        versionName: '1',
+        versionCode: 10,
+        variant: 'arm64',
+        splitSet: [{ kind: 'base', name: null, sha256: digest }],
+        artifactDigest: digest,
+        signerDigest: digest,
+        unresolved: [],
+      },
+      implementationId: null,
+      category: 'diagnostics',
+      party: 'third-party',
+      presence: 'documented',
+      analysisScope: 'Fixture scope',
+      confidenceRationale: 'Fixture rationale',
+      toolRevision: null,
+      catalogRevision: null,
+      observedAt: null,
+      recordedAt: '2026-01-01T00:00:00Z',
+      author: 'Fixture author',
+      evidence: [
+        {
+          type: 'docs-path',
+          path: 'docs/fixture.md',
+          commit: 'e'.repeat(40),
+          lines: null,
+          kind: 'documented-source',
+          asOf: '2026-01-01',
+          note: 'Fixture documentation',
+        },
+      ],
+      supersedes: [],
+      scopeFingerprint: '',
+    };
+    observation.scopeFingerprint = observationFingerprint(observation);
+    put('dataset/apps/com.example.synthetic/1/observations.json', {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '1',
+      versionCode: 10,
+      observations: [observation],
+      decisions: [decision(observation.id, observation.scopeFingerprint)],
+    });
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).enforcement).toEqual(
+      expect.objectContaining({
+        ok: true,
+        compiledChanges: [
+          expect.objectContaining({
+            kind: 'new-target',
+            version: '1',
+            candidateIds: ['cand-com-example-synthetic-001'],
+          }),
+        ],
+      }),
+    );
+    for (const replacement of [
+      null,
+      { ...documentedCandidate, patchId: 'Wrong patch' },
+      { ...documentedCandidate, targetVersion: '2' },
+      {
+        ...documentedCandidate,
+        optionPredicate: [{ key: 'mode', value: 'strict' }],
+      },
+      { ...documentedCandidate, verification: 'unknown' },
+      { ...documentedCandidate, coverage: 'unknown' },
+      { ...documentedCandidate, channel: 'dev' },
+      { ...documentedCandidate, metadataSha256: 'f'.repeat(64) },
+    ]) {
+      put(candidatePath, {
+        ...candidateDocument,
+        candidates: replacement ? [replacement] : [],
+      });
+      const invalid = run(
+        '--enforce-changed',
+        '--base',
+        base!,
+        '--base-metadata',
+        baseMetadata,
+        '--base-metadata-revision',
+        base!,
+        '--channel',
+        'stable',
+      );
+      expect(invalid.status).toBe(1);
+      const output = JSON.parse(invalid.stdout);
+      expect(output.report.diagnostics).not.toContainEqual(
+        expect.objectContaining({ code: 'INS002' }),
+      );
+      expect(output.enforcement.diagnostics).toContainEqual(
+        expect.objectContaining({ code: 'INS_ENFORCE_CANDIDATE_MISSING' }),
+      );
+    }
+    const enforcementArgs = [
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    ];
+    const knownClaims = {
+      ...documentedCandidate,
+      sourceRevision: 'b'.repeat(40),
+      closureFingerprint: 'c'.repeat(64),
+    };
+    put(candidatePath, { ...candidateDocument, candidates: [knownClaims] });
+    const known = run(...enforcementArgs);
+    expect(known.status).toBe(0);
+    expect(JSON.parse(known.stdout).limitations).toContain('source truth');
+
+    const conflicting = {
+      ...documentedCandidate,
+      id: 'cand-com-example-synthetic-002',
+      coverage: 'not-addressed',
+    };
+    put(candidatePath, {
+      ...candidateDocument,
+      candidates: [documentedCandidate, conflicting],
+    });
+    const conflict = run(...enforcementArgs);
+    expect(conflict.status).toBe(1);
+    const conflictOutput = JSON.parse(conflict.stdout);
+    expect(conflictOutput.report.diagnostics).not.toContainEqual(
+      expect.objectContaining({ code: 'INS002' }),
+    );
+    expect(conflictOutput.enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'INS_ENFORCE_CANDIDATE_CONFLICT' }),
+    );
+    const correction = { ...conflicting, supersedes: [documentedCandidate.id] };
+    put(candidatePath, {
+      ...candidateDocument,
+      candidates: [documentedCandidate, correction],
+    });
+    const corrected = run(...enforcementArgs);
+    expect(corrected.status).toBe(0);
+    expect(
+      JSON.parse(corrected.stdout).enforcement.compiledChanges,
+    ).toContainEqual(
+      expect.objectContaining({ candidateIds: [correction.id] }),
+    );
+    for (const otherScope of [
+      { ...correction, patchId: 'Another patch' },
+      { ...correction, targetVersion: '2' },
+      { ...correction, optionPredicate: [{ key: 'mode', value: 'strict' }] },
+    ]) {
+      put(candidatePath, {
+        ...candidateDocument,
+        candidates: [documentedCandidate, otherScope],
+      });
+      const moved = run(...enforcementArgs);
+      expect(moved.status).toBe(1);
+      const movedOutput = JSON.parse(moved.stdout);
+      expect(movedOutput.report.diagnostics).not.toContainEqual(
+        expect.objectContaining({ code: 'INS002' }),
+      );
+      expect(movedOutput.enforcement.diagnostics).toContainEqual(
+        expect.objectContaining({ code: 'INS_ENFORCE_CANDIDATE_MISSING' }),
+      );
+    }
+    put(candidatePath, candidateDocument);
+    put(coveragePath, coverage);
+    candidate.patches[0].compatiblePackages[0].targets[0].versionCodes = null;
+    put('metadata.json', candidate);
+    const versionOnlyDigest = createHash('sha256')
+      .update(readFileSync(metadata))
+      .digest('hex');
+    record.metadataSha256 = versionOnlyDigest;
+    record.scopeFingerprint = coverageFingerprint(record);
+    coverage.releaseBindings[0].metadataSha256 = versionOnlyDigest;
+    coverage.decisions = [decision(record.id, record.scopeFingerprint)];
+    put(coveragePath, coverage);
+    const versionOnly = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(versionOnly.status).toBe(0);
+    expect(
+      JSON.parse(versionOnly.stdout).enforcement.compiledChanges,
+    ).toContainEqual(
+      expect.objectContaining({
+        bindingStatus: 'unbound',
+        versionResearch: expect.objectContaining({
+          status: 'artifact-fields-consistent',
+          evidenceVersionExclusive: true,
+        }),
+      }),
+    );
+    const completeSplits = observation.artifact!.splitSet;
+    observation.artifact!.splitSet = null;
+    observation.artifact!.unresolved = ['/splitSet'];
+    observation.scopeFingerprint = observationFingerprint(observation);
+    put('dataset/apps/com.example.synthetic/1/observations.json', {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '1',
+      versionCode: 10,
+      observations: [observation],
+      decisions: [decision(observation.id, observation.scopeFingerprint)],
+    });
+    const unresolvedArtifact = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(unresolvedArtifact.status).toBe(1);
+    const unresolvedOutput = JSON.parse(unresolvedArtifact.stdout);
+    expect(unresolvedOutput.enforcement.ok).toBe(false);
+    expect(unresolvedOutput.enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'INS_ENFORCE_COMPILED_TARGET_UNBOUND' }),
+    );
+    expect(unresolvedOutput.enforcement.diagnostics).not.toContainEqual(
+      expect.objectContaining({ code: 'INS_ENFORCE_BINDING_FAILED' }),
+    );
+    expect(unresolvedOutput.report.diagnostics).not.toContainEqual(
+      expect.objectContaining({ code: 'INS002' }),
+    );
+    expect(unresolvedOutput.enforcement.compiledChanges).toContainEqual(
+      expect.objectContaining({
+        versionResearch: expect.objectContaining({ status: 'unbound' }),
+      }),
+    );
+    observation.artifact!.unresolved = [];
+    observation.artifact!.splitSet = completeSplits;
+    observation.scopeFingerprint = observationFingerprint(observation);
+    put('dataset/apps/com.example.synthetic/1/observations.json', {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '1',
+      versionCode: 10,
+      observations: [observation],
+      decisions: [decision(observation.id, observation.scopeFingerprint)],
+    });
+    candidate.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 10,
+    };
+    put('metadata.json', candidate);
+    record.metadataSha256 = digest;
+    record.scopeFingerprint = coverageFingerprint(record);
+    coverage.releaseBindings[0].metadataSha256 = digest;
+    coverage.decisions = [decision(record.id, record.scopeFingerprint)];
+    put(coveragePath, coverage);
+    put('compiled-base.json', candidate);
+    candidate.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 10,
+      x86: 20,
+    };
+    put('metadata.json', candidate);
+    const missingVariant = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(missingVariant.status).toBe(1);
+    expect(
+      JSON.parse(missingVariant.stdout).enforcement.diagnostics,
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_COMPILED_TARGET_UNBOUND',
+        message: expect.stringContaining('["x86",20]'),
+      }),
+    );
+    const oldBothVariants = structuredClone(candidate);
+    put('compiled-base.json', oldBothVariants);
+    const addedPatch = structuredClone(candidate);
+    addedPatch.patches.push({
+      ...addedPatch.patches[0],
+      name: 'Another patch',
+    });
+    put('metadata.json', addedPatch);
+    const missingPatchVariant = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(missingPatchVariant.status).toBe(1);
+    expect(
+      JSON.parse(missingPatchVariant.stdout).enforcement.diagnostics,
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_COMPILED_TARGET_UNBOUND',
+        message: expect.stringContaining('["x86",20]'),
+      }),
+    );
+    const oldArmOnly = structuredClone(candidate);
+    oldArmOnly.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 10,
+    };
+    put('compiled-base.json', oldArmOnly);
+    put('metadata.json', candidate);
+    const x86Observation = structuredClone(observation);
+    x86Observation.id = 'obs-com-example-synthetic-1-002';
+    x86Observation.artifact!.variant = 'x86';
+    x86Observation.artifact!.versionCode = 20;
+    x86Observation.artifact!.artifactDigest = 'd'.repeat(64);
+    x86Observation.artifact!.splitSet![0].sha256 = 'd'.repeat(64);
+    x86Observation.scopeFingerprint = observationFingerprint(x86Observation);
+    put('dataset/apps/com.example.synthetic/1/observations.json', {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '1',
+      versionCode: null,
+      observations: [observation, x86Observation],
+      decisions: [
+        decision(observation.id, observation.scopeFingerprint),
+        decision(x86Observation.id, x86Observation.scopeFingerprint),
+      ].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))),
+    });
+    const expandedDigest = createHash('sha256')
+      .update(readFileSync(metadata))
+      .digest('hex');
+    record.metadataSha256 = expandedDigest;
+    record.scopeFingerprint = coverageFingerprint(record);
+    coverage.releaseBindings[0].metadataSha256 = expandedDigest;
+    coverage.decisions = [decision(record.id, record.scopeFingerprint)];
+    put(coveragePath, coverage);
+    const coveredVariant = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(coveredVariant.status).toBe(0);
+    put('dataset/apps/com.example.synthetic/1/observations.json', {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '1',
+      versionCode: null,
+      observations: [x86Observation],
+      decisions: [decision(x86Observation.id, x86Observation.scopeFingerprint)],
+    });
+    const changedVariantOnly = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(changedVariantOnly.status).toBe(0);
+    expect(
+      JSON.parse(changedVariantOnly.stdout).enforcement.compiledChanges,
+    ).toContainEqual(expect.objectContaining({ bindingStatus: 'unbound' }));
+    x86Observation.evidence = [
+      {
+        type: 'docs-path',
+        path: 'docs/shared.md',
+        commit: 'a'.repeat(40),
+        lines: null,
+        kind: 'documented-source',
+        asOf: '2026-01-01',
+        note: 'Shared across versions',
+      },
+    ];
+    x86Observation.scopeFingerprint = observationFingerprint(x86Observation);
+    put('dataset/apps/com.example.synthetic/1/observations.json', {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '1',
+      versionCode: null,
+      observations: [observation, x86Observation],
+      decisions: [
+        decision(observation.id, observation.scopeFingerprint),
+        decision(x86Observation.id, x86Observation.scopeFingerprint),
+      ].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))),
+    });
+    const otherVersion = structuredClone(x86Observation);
+    otherVersion.id = 'obs-com-example-synthetic-2-001';
+    otherVersion.artifact = null;
+    otherVersion.scopeFingerprint = observationFingerprint(otherVersion);
+    const otherPath = 'dataset/apps/com.example.synthetic/2/observations.json';
+    put(otherPath, {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '2',
+      versionCode: null,
+      observations: [otherVersion],
+      decisions: [],
+    });
+    const sharedVariant = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(sharedVariant.status).toBe(1);
+    const sharedOutput = JSON.parse(sharedVariant.stdout);
+    expect(sharedOutput.enforcement.compiledChanges).toContainEqual(
+      expect.objectContaining({
+        versionResearch: expect.objectContaining({
+          evidenceVersionExclusive: true,
+        }),
+        variantEvidence: expect.arrayContaining([
+          expect.objectContaining({
+            variant: 'x86',
+            versionCode: 20,
+            matched: true,
+            evidenceVersionExclusive: false,
+          }),
+        ]),
+      }),
+    );
+    expect(sharedOutput.enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'INS_ENFORCE_COMPILED_TARGET_UNBOUND' }),
+    );
+    rmSync(dirname(join(root, otherPath)), { recursive: true });
+    put('dataset/apps/com.example.synthetic/1/observations.json', {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '1',
+      versionCode: 10,
+      observations: [observation],
+      decisions: [decision(observation.id, observation.scopeFingerprint)],
+    });
+    record.metadataSha256 = digest;
+    record.scopeFingerprint = coverageFingerprint(record);
+    coverage.releaseBindings[0].metadataSha256 = digest;
+    coverage.decisions = [decision(record.id, record.scopeFingerprint)];
+    put(coveragePath, coverage);
+    candidate.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 10,
+    };
+    put('metadata.json', candidate);
+    put('compiled-base.json', candidate);
+    candidate.patches.push({ ...candidate.patches[0], name: 'Another patch' });
+    put('metadata.json', candidate);
+    rmSync(join(root, coveragePath));
+    const devResult = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'dev',
+    );
+    expect(devResult.status).toBe(0);
+    expect(JSON.parse(devResult.stdout).enforcement).toEqual(
+      expect.objectContaining({
+        ok: true,
+        compiledChanges: [
+          expect.objectContaining({
+            kind: 'patch-addition',
+            addedPatches: ['Another patch'],
+            candidateIds: ['cand-com-example-synthetic-002'],
+          }),
+        ],
+      }),
+    );
+    candidate.patches.pop();
+    put('metadata.json', candidate);
+    old.patches[0].compatiblePackages[0].targets[0] = {
+      version: '1',
+      versionCodes: { arm64: 9 },
+    };
+    put('compiled-base.json', old);
+    observation.artifact = null;
+    observation.scopeFingerprint = observationFingerprint(observation);
+    put('dataset/apps/com.example.synthetic/1/observations.json', {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.synthetic',
+      versionName: '1',
+      versionCode: 10,
+      observations: [observation],
+      decisions: [decision(observation.id, observation.scopeFingerprint)],
+    });
+    const expansion = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    const expansionReport = JSON.parse(expansion.stdout).enforcement;
+    expect(expansionReport.ok).toBe(false);
+    expect(expansionReport.compiledChanges).toContainEqual(
+      expect.objectContaining({ kind: 'variant-change' }),
+    );
+    expect(expansionReport.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_COMPILED_TARGET_UNBOUND',
+        bindingDiagnostics: expect.arrayContaining([
+          expect.objectContaining({ code: 'TARGET_DOCUMENTED_ONLY' }),
+        ]),
+      }),
+    );
+  });
+  test('requires evidence when unknown base variant codes become concrete', () => {
+    const { run, put, base, baseMetadata } = fixture({ git: true });
+    const candidate = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    candidate.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 10,
+    };
+    put('metadata.json', candidate);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(1);
+    expect(
+      JSON.parse(result.stdout).enforcement.compiledChanges,
+    ).toContainEqual(expect.objectContaining({ kind: 'variant-change' }));
+  });
+
+  test('blocks new universal applicability without inventing targets', () => {
+    const { run, put, base, baseMetadata } = fixture({ git: true });
+    const candidate = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    candidate.patches[0].compatiblePackages = null;
+    put('metadata.json', candidate);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'INS_ENFORCE_UNIVERSAL_PATCH' }),
+    );
+  });
+
+  test('treats universal-to-enumerated applicability as a restriction', () => {
+    const { run, put, base, baseMetadata } = fixture({ git: true });
+    const compiled = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    compiled.patches[0].compatiblePackages = null;
+    put('compiled-base.json', compiled);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).enforcement.compiledChanges).toEqual([]);
+  });
+
+  test('treats a strict variant restriction as unchanged applicability', () => {
+    const { run, put, base, baseMetadata } = fixture({ git: true });
+    const compiled = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    compiled.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 10,
+      x86: 20,
+    };
+    put('compiled-base.json', compiled);
+    compiled.patches[0].compatiblePackages[0].targets[0].versionCodes = {
+      arm64: 10,
+    };
+    put('metadata.json', compiled);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(JSON.parse(result.stdout).enforcement.compiledChanges).toEqual([]);
+  });
+
+  test('blocks only unresolved discovery that can affect changed target scope', () => {
+    const { run, put, manifest, base, baseMetadata } = fixture({ git: true });
+    const item = {
+      id: 'unresolved-001',
+      code: 'DISCOVERY_DECLARATION_UNRESOLVED',
+      reason: 'Fixture unresolved declaration',
+      evidence: null,
+      revision: null,
+      packageName: 'com.example.synthetic',
+      version: '2',
+    };
+    manifest([manifestTarget()], [item]);
+    const args = [
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    ];
+    expect(JSON.parse(run(...args).stdout).enforcement.ok).toBe(true);
+    const candidate = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    candidate.patches[0].compatiblePackages[0].targets.push({
+      version: '3',
+      versionCodes: null,
+    });
+    put('metadata.json', candidate);
+    let report = JSON.parse(run(...args).stdout).enforcement;
+    expect(
+      report.diagnostics.some(
+        (entry: { code: string }) =>
+          entry.code === 'INS_ENFORCE_DISCOVERY_UNRESOLVED',
+      ),
+    ).toBe(false);
+    candidate.patches[0].compatiblePackages[0].targets[1].version = '2';
+    put('metadata.json', candidate);
+    report = JSON.parse(run(...args).stdout).enforcement;
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_DISCOVERY_UNRESOLVED',
+        packageName: 'com.example.synthetic',
+        version: '2',
+      }),
+    );
+    manifest(
+      [manifestTarget()],
+      [{ ...item, packageName: null, version: null }],
+    );
+    report = JSON.parse(run(...args).stdout).enforcement;
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_DISCOVERY_UNRESOLVED',
+        packageName: null,
+      }),
+    );
+  });
+
+  test('blocks removed or identity-reused manifest entries', () => {
+    for (const targets of [
+      [],
+      [manifestTarget({ version: '1+', id: 'bf-com-example-synthetic-1' })],
+    ]) {
+      const { run, manifest, base, baseMetadata } = fixture({ git: true });
+      manifest(targets);
+      const result = run(
+        '--enforce-changed',
+        '--base',
+        base!,
+        '--base-metadata',
+        baseMetadata,
+        '--base-metadata-revision',
+        base!,
+        '--channel',
+        'stable',
+      );
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout).enforcement.ok).toBe(false);
+    }
+  });
+
+  test('returns structured binding errors for a malformed dataset', () => {
+    const { run, put, base, baseMetadata } = fixture({ git: true });
+    put('dataset/registry/providers.json', '{');
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'INS_ENFORCE_BINDING_FAILED' }),
+    );
+  });
+
+  test('blocks newly applicable patches on existing compiled targets', () => {
+    const { run, put, base, baseMetadata } = fixture({ git: true });
+    const candidate = JSON.parse(readFileSync(baseMetadata, 'utf8'));
+    candidate.patches.push({ ...candidate.patches[0], name: 'Another patch' });
+    put('metadata.json', candidate);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.status).toBe(1);
+    const enforcement = JSON.parse(result.stdout).enforcement;
+    expect(enforcement.compiledChanges).toContainEqual(
+      expect.objectContaining({
+        kind: 'patch-addition',
+        addedPatches: ['Another patch'],
+      }),
+    );
+    expect(enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'INS_ENFORCE_COMPILED_TARGET_UNBOUND' }),
+    );
   });
 
   test('requires an explicit base commit for enforcement', () => {
