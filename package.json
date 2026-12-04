@@ -27,7 +27,9 @@
     "deps:security": "bun scripts/deps.ts security",
     "play-accounts": "cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- play-accounts",
     "sync:fizz-version": "bun scripts/sync-fizz-version.ts",
-    "prepare": "bun scripts/install-hooks.ts"
+    "prepare": "bun scripts/install-hooks.ts",
+    "promotion:serve": "bun scripts/insights/promotion-service.ts serve",
+    "promotion:revalidate": "bun scripts/insights/promotion-service.ts revalidate"
   },
   "devDependencies": {
     "@MorpheApp/changelog": "git+https://github.com/MorpheApp/changelog.git#bundle",

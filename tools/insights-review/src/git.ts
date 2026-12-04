@@ -24,7 +24,7 @@ export interface GitReadOptions {
  * from the pinned repository), then the read-only, no-replace, no-fetch,
  * no-prompt environment is set explicitly.
  */
-function gitEnvironment(): NodeJS.ProcessEnv {
+export function gitEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && !key.startsWith('GIT_')) env[key] = value;
@@ -53,12 +53,14 @@ const SAFE_PREFIX = [
   'core.untrackedcache=false',
   '-c',
   'diff.submodule=short',
+  '-c',
+  'diff.ignoreSubmodules=none',
 ] as const;
 
 function runGit(
   root: string,
   args: string[],
-): { ok: boolean; stdout: Buffer; stderr: string } {
+): { ok: boolean; status: number | null; stdout: Buffer; stderr: string } {
   const result = spawnSync('git', [...SAFE_PREFIX, ...args], {
     cwd: root,
     shell: false,
@@ -67,6 +69,7 @@ function runGit(
   });
   return {
     ok: result.status === 0,
+    status: result.status,
     stdout: result.stdout ?? Buffer.alloc(0),
     stderr: (result.stderr ?? Buffer.alloc(0)).toString('utf8').trim(),
   };
@@ -138,6 +141,93 @@ export function commitExists(root: string, revision: string): boolean {
   return isCommitObject(root, revision);
 }
 
+function assertBranchName(ref: unknown): string {
+  if (typeof ref !== 'string' || ref.length === 0 || ref.length > 255)
+    throw new Error(
+      `branch name must be a bounded non-empty string: ${String(ref)}`,
+    );
+  const name = ref.startsWith('refs/heads/')
+    ? ref.slice('refs/heads/'.length)
+    : ref;
+  for (const character of name) {
+    const codePoint = character.codePointAt(0);
+    if (
+      codePoint === undefined ||
+      codePoint <= 0x20 ||
+      codePoint === 0x7f ||
+      '~^:?*[]\\'.includes(character)
+    )
+      throw new Error(`branch name is not a safe Git ref: ${ref}`);
+  }
+  if (
+    name.length === 0 ||
+    name === '@' ||
+    name.startsWith('-') ||
+    name.startsWith('/') ||
+    name.endsWith('/') ||
+    name.endsWith('.') ||
+    name.endsWith('.lock') ||
+    name.includes('..') ||
+    name.includes('@{') ||
+    name.includes('//')
+  )
+    throw new Error(`branch name is not a safe Git ref: ${ref}`);
+  return name;
+}
+
+/**
+ * Resolve an exact local branch head to a full commit SHA. Only
+ * `refs/heads/<branch>` is consulted: short SHAs, tags, remote-tracking refs
+ * and `HEAD` never resolve. The lookup is read-only and never fetches.
+ */
+export function resolveBranch(root: string, ref: string): string {
+  const branch = assertBranchName(ref);
+  const result = runGit(root, [
+    'rev-parse',
+    '--verify',
+    `refs/heads/${branch}^{commit}`,
+  ]);
+  const revision = result.stdout.toString('utf8').trim();
+  if (
+    !result.ok ||
+    !/^[0-9a-f]{40}$/.test(revision) ||
+    !isCommitObject(root, revision)
+  )
+    throw new Error(
+      `branch does not resolve to a commit: ${ref}${result.stderr ? `: ${result.stderr}` : ''}`,
+    );
+  return revision;
+}
+
+/**
+ * True only when `ancestor` is reachable from `descendant`. Both must be
+ * existing commit objects. A shallow repository is rejected rather than
+ * reporting a possibly false negative from truncated history.
+ */
+export function isAncestor(
+  root: string,
+  ancestor: string,
+  descendant: string,
+): boolean {
+  assertFullCommit(ancestor);
+  assertFullCommit(descendant);
+  assertCommitObject(root, ancestor);
+  assertCommitObject(root, descendant);
+  if (isShallow(root))
+    throw new Error('cannot verify ancestry in a shallow repository');
+  const result = runGit(root, [
+    'merge-base',
+    '--is-ancestor',
+    ancestor,
+    descendant,
+  ]);
+  if (result.status === 0) return true;
+  if (result.status === 1) return false;
+  throw new Error(
+    `git merge-base --is-ancestor failed (${ancestor}..${descendant}): ${result.stderr}`,
+  );
+}
+
 export function isShallow(root: string): boolean {
   const probe = runGit(root, ['rev-parse', '--is-shallow-repository']);
   return probe.ok && probe.stdout.toString('utf8').trim() === 'true';
@@ -205,6 +295,7 @@ export function diffPaths(
     'diff',
     '--name-status',
     '--no-renames',
+    '--ignore-submodules=none',
     '-z',
     base,
     head,
@@ -246,6 +337,7 @@ export function diffHunkForPath(
   const args = [
     'diff',
     '--no-renames',
+    '--ignore-submodules=none',
     '--unified=3',
     '--no-textconv',
     '--no-ext-diff',

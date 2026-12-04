@@ -35,6 +35,13 @@ Automation`) with its own status, independent of the aggregate gate.
 - `insights/policy/enforcement.json` and the review engine under
   `tools/insights-review/` describe policy and proposals; they do not grant
   publication authority.
+- `tools/insights-review/src/promotion-*.ts` and
+  `scripts/insights/promotion-*.ts` implement an offline promotion control
+  plane: signed reports, a SQLite report/approval ledger, HMAC detection and a
+  GitHub dashboard/check/approval adapter. No workflow constructs or runs them,
+  and the `Insights Promotion Gate` check, `/insights-approve` command and
+  strict up-to-date ruleset are not active. Configuration and disabled
+  capabilities are in [`insights-promotion.md`](insights-promotion.md).
 
 Repository settings are **not** verifiable from a checkout. The ruleset names,
 required-check list, merge-queue state, bypass actors and environment rules
@@ -67,6 +74,13 @@ merge-queue settings. Approval: repository maintainer/admin. The in-repo half
 (exact job name, always-on Insights verification, gate accounting) is owned by
 the workflow change and is verified by `bun test scripts/insights` plus the
 workflow contract in `.github/AGENTS.md`.
+
+The separate `dev`→`main` promotion gate is not part of `Test & Build Gate` and
+is not required today. Its intended protection — strict up-to-date ruleset on
+`main` requiring the exact `Insights Promotion Gate` check, with no bypass — is
+described in [`insights-promotion.md`](insights-promotion.md) and remains a
+proposal until a maintainer applies it and the gate has a runnable production
+adapter.
 
 ## 2. Separate compatibility and research status
 
