@@ -34,6 +34,7 @@ const D4 = '4'.repeat(40);
 const D5 = '5'.repeat(40);
 const STALE = '9'.repeat(40);
 const MAIN = 'b'.repeat(40);
+const MAIN2 = 'd'.repeat(40);
 const T0 = Date.parse('2026-12-04T00:00:00.000Z');
 const TTL = 1_000;
 
@@ -591,6 +592,83 @@ describe('promotion detection: burst coalescing', () => {
   });
 });
 
+describe('promotion detection: base and head movement', () => {
+  test('a completion for a superseded base does not suppress new-base work', async () => {
+    const store = createStore();
+    const clock = mutableClock();
+    const enqueued: string[] = [];
+    const detection = scheduler({
+      github: fakeGitHub({ dev: [D1, D1], main: [MAIN, MAIN2] }),
+      store,
+      now: clock.now,
+      enqueue: (target) => enqueued.push(target.resolvedRevision),
+    });
+    const body = pushBody();
+    const first = await detection.handlePush(
+      pushRequest('2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a', body),
+    );
+    assertDispatched(first, D1);
+    expect(first.baseRevision).toBe(MAIN);
+
+    const workerLease = store.acquireTargetLease({
+      target: leaseTarget(),
+      holderId: 'downstream-worker',
+      leaseMs: TTL,
+      nowMs: clock.now(),
+    });
+    store.completeEventDelivery({
+      deliveryId: first.deliveryId,
+      completionId: 'completion-base-one',
+      completedAtMs: T0,
+      resultDigest: 'f'.repeat(64),
+      target: leaseTarget(),
+      holderId: workerLease.holderId,
+      fencingToken: workerLease.fencingToken,
+    });
+    store.releaseTargetLease({
+      target: leaseTarget(),
+      holderId: workerLease.holderId,
+      fencingToken: workerLease.fencingToken,
+      nowMs: clock.now(),
+    });
+
+    // main moved; the same authenticated delivery must produce new-base work,
+    // not reuse the old base's completion.
+    const replay = await detection.handlePush(
+      pushRequest('2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a', body),
+    );
+    assertDispatched(replay, D1);
+    expect(replay.baseRevision).toBe(MAIN2);
+    expect(replay.completed).toBe(false);
+    expect(enqueued).toEqual([D1, D1]);
+  });
+
+  test('the same delivery body after the head moves is stale, not a conflict', async () => {
+    const enqueued: string[] = [];
+    const detection = scheduler({
+      github: fakeGitHub({ dev: [D1, D2] }),
+      enqueue: (target) => enqueued.push(target.resolvedRevision),
+    });
+    const body = pushBody();
+    const first = await detection.handlePush(
+      pushRequest('2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b', body),
+    );
+    assertDispatched(first, D1);
+
+    const moved = await detection.handlePush(
+      pushRequest('2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b', body),
+    );
+    expect(moved.status).toBe('superseded');
+    expect(moved.reason).toBe('stale-head');
+    expect(moved.completed).toBe(false);
+    expect(enqueued).toEqual([D1]);
+    const superseded = detection.listSupersededDetections();
+    expect(superseded).toHaveLength(1);
+    expect(superseded[0]?.resolvedRevision).toBe(D1);
+    expect(superseded[0]?.reason).toBe('stale-head');
+  });
+});
+
 describe('promotion detection: durable completion', () => {
   test('a current report for the exact candidate/base completes without dispatching', async () => {
     const base = createStore();
@@ -1030,6 +1108,64 @@ describe('promotion detection: resolution and configuration errors', () => {
     );
     expect((error as Error).message).toContain(D1);
     expect((error as Error).message).toContain('commit vanished');
+  });
+
+  test('lease release failures are reported without masking enqueue success or failure', async () => {
+    const base = createStore();
+    const failingRelease: PromotionDetectionStore = {
+      getEventDelivery: (deliveryId) => base.getEventDelivery(deliveryId),
+      recordEventDelivery: (input) => base.recordEventDelivery(input),
+      listEventDeliveries: () => base.listEventDeliveries(),
+      listReports: () => base.listReports(),
+      isEventDeliveryCompleted: (deliveryId) =>
+        base.isEventDeliveryCompleted(deliveryId),
+      getTargetLease: (target) => base.getTargetLease(target),
+      acquireTargetLease: (input) => base.acquireTargetLease(input),
+      releaseTargetLease: () => {
+        throw new Error('lease store offline');
+      },
+    };
+
+    const success = scheduler({
+      github: fakeGitHub({ dev: [D1] }),
+      store: failingRelease,
+      enqueue: () => undefined,
+    });
+    const dispatched = await success.handlePush(
+      pushRequest('2c2c2c2c-2c2c-4c2c-8c2c-2c2c2c2c2c2c'),
+    );
+    assertDispatched(dispatched, D1);
+    expect(dispatched.leaseReleaseError).toContain('lease store offline');
+
+    const secondBase = createStore();
+    const failingBoth: PromotionDetectionStore = {
+      ...failingRelease,
+      getEventDelivery: (deliveryId) => secondBase.getEventDelivery(deliveryId),
+      recordEventDelivery: (input) => secondBase.recordEventDelivery(input),
+      listEventDeliveries: () => secondBase.listEventDeliveries(),
+      listReports: () => secondBase.listReports(),
+      isEventDeliveryCompleted: (deliveryId) =>
+        secondBase.isEventDeliveryCompleted(deliveryId),
+      getTargetLease: (target) => secondBase.getTargetLease(target),
+      acquireTargetLease: (input) => secondBase.acquireTargetLease(input),
+      releaseTargetLease: () => {
+        throw new Error('lease store offline');
+      },
+    };
+    const failure = scheduler({
+      github: fakeGitHub({ dev: [D1] }),
+      store: failingBoth,
+      enqueue: () => {
+        throw new Error('queue offline');
+      },
+    });
+    const error = await failure
+      .handlePush(pushRequest('2d2d2d2d-2d2d-4d2d-8d2d-2d2d2d2d2d2d'))
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PromotionDetectionError);
+    expect((error as PromotionDetectionError).code).toBe('enqueue-failed');
+    expect((error as Error).message).toContain('queue offline');
+    expect((error as Error).message).toContain('lease store offline');
   });
 
   test('requires a durable lease and rejects resolver scope mismatch', () => {

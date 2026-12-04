@@ -170,6 +170,7 @@ function reviewEngine(
     readonly provider?: {
       readonly kind: 'omp' | 'fake' | 'other';
       readonly production: boolean;
+      readonly identityDigest: string;
     };
     readonly evidenceDigest?: string;
     readonly research?: {
@@ -190,7 +191,11 @@ function reviewEngine(
     digest,
     review() {
       return {
-        provider: overrides.provider ?? { kind: 'fake', production: false },
+        provider: overrides.provider ?? {
+          kind: 'fake',
+          production: false,
+          identityDigest: sha256Hex('fake-provider-identity'),
+        },
         evidenceDigest:
           overrides.evidenceDigest ?? sha256Hex('evidence-packet'),
         research: overrides.research ?? {
@@ -253,6 +258,8 @@ function currentState(report: PromotionReport): PromotionCurrentState {
     target: report.target,
     candidateRevision: report.candidateRevision,
     baseRevision: report.baseRevision,
+    intendedUse: report.intendedUse,
+    reviewProvider: report.reviewProvider,
     relevantInputFingerprint: report.relevantInputFingerprint,
     reviewedRelevantInputFingerprint: report.reviewedRelevantInputFingerprint,
     metadataSha256: report.metadata.sha256,
@@ -276,12 +283,18 @@ async function producerError(
 }
 
 describe('trusted promotion producer', () => {
-  test('derives every identity from pinned bytes and signs a verifiable envelope', async () => {
+  test('derives every identity from pinned bytes and signs a non-approvable controlled envelope', async () => {
     const envelope = await producePromotionReportEnvelope(options());
     const report = envelope.report;
 
     expect(report.status).toBe('current');
     expect(report.statusReason).toBe('CURRENT');
+    expect(report.intendedUse).toBe('controlled-test');
+    expect(report.reviewProvider).toEqual({
+      kind: 'fake',
+      production: false,
+      identityDigest: sha256Hex('fake-provider-identity'),
+    });
     expect(report.candidateRevision).toBe(CANDIDATE);
     expect(report.baseRevision).toBe(BASE);
     expect(envelope.signature.signerId).toBe(SIGNER_ID);
@@ -343,10 +356,16 @@ describe('trusted promotion producer', () => {
         revokedSignerIds: [],
       },
     });
-    expect(verification.ok).toBe(true);
-    expect(verification.status).toBe('current');
+    expect(verification.ok).toBe(false);
+    expect(verification.status).toBe('invalid');
     expect(verification.signatureVerified).toBe(true);
     expect(verification.authorizes).toBe(false);
+    expect(verification.reasons).toContain(
+      'PROMOTION_REPORT_CONTROLLED_TEST_NOT_APPROVABLE',
+    );
+    expect(verification.reasons).toContain(
+      'PROMOTION_REVIEW_PROVIDER_NOT_APPROVABLE',
+    );
   });
 
   test('rejects git bytes that do not match the pinned candidate digest', async () => {
@@ -380,12 +399,16 @@ describe('trusted promotion producer', () => {
     expect(error.code).toBe('FAKE_PROVIDER_FOR_REAL_APPROVAL');
   });
 
-  test('permits a production OMP report only as advisory research', async () => {
+  test('keeps an adapter-declared OMP identity non-approvable under controlled use', async () => {
     const envelope = await producePromotionReportEnvelope(
       options({
-        intendedUse: 'real-approval',
+        intendedUse: 'controlled-test',
         reviewEngine: reviewEngine({
-          provider: { kind: 'omp', production: true },
+          provider: {
+            kind: 'omp',
+            production: true,
+            identityDigest: sha256Hex('omp-identity'),
+          },
           research: {
             status: 'completed',
             agent: 'omp:analyst',
@@ -395,10 +418,67 @@ describe('trusted promotion producer', () => {
         }),
       }),
     );
+    expect(envelope.report.intendedUse).toBe('controlled-test');
+    expect(envelope.report.reviewProvider).toEqual({
+      kind: 'omp',
+      production: true,
+      identityDigest: sha256Hex('omp-identity'),
+    });
     expect(envelope.report.research.agent).toBe('omp:analyst');
     expect(envelope.report.provenance.research).toBe(
       'agent-advisory-unattested',
     );
+
+    const verification = verifyPromotionReportEnvelope(envelope, {
+      nowMs: NOW,
+      current: currentState(envelope.report),
+      enrollment: {
+        signers: [
+          {
+            signerId: SIGNER_ID,
+            publicKeyPem: SIGNING_KEYS.publicKeyPem,
+            targets: [envelope.report.target],
+          },
+        ],
+        revokedSignerIds: [],
+      },
+    });
+    expect(verification.ok).toBe(false);
+    expect(verification.status).toBe('invalid');
+    expect(verification.signatureVerified).toBe(true);
+    expect(verification.reasons).toContain(
+      'PROMOTION_REPORT_CONTROLLED_TEST_NOT_APPROVABLE',
+    );
+  });
+
+  test('requires a sha256 provider identity digest from the adapter', async () => {
+    const error = await producerError(
+      producePromotionReportEnvelope(
+        options({
+          reviewEngine: reviewEngine({
+            provider: { kind: 'fake', production: false, identityDigest: '' },
+          }),
+        }),
+      ),
+    );
+    expect(error.code).toBe('REVIEW_FAILED');
+  });
+
+  test('rejects missing or invalid intended-use values at runtime', async () => {
+    const missing = await producerError(
+      producePromotionReportEnvelope(options({ intendedUse: undefined })),
+    );
+    expect(missing.code).toBe('INVALID_OPTIONS');
+
+    const invalid = await producerError(
+      producePromotionReportEnvelope(
+        options({
+          intendedUse:
+            'bogus' as unknown as PromotionProducerOptions['intendedUse'],
+        }),
+      ),
+    );
+    expect(invalid.code).toBe('INVALID_OPTIONS');
   });
 
   test('rejects an unavailable build identity', async () => {

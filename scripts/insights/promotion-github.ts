@@ -1858,6 +1858,13 @@ export class GitHubPromotionClient {
     );
   }
 
+  async getIssueComment(commentId: number): Promise<GitHubIssueComment> {
+    const id = positiveInteger(commentId, 'comment ID');
+    return parseIssueComment(
+      await this.request('GET', this.repoPath(`/issues/comments/${id}`)),
+    );
+  }
+
   async createPullRequestComment(
     number: number,
     body: string,

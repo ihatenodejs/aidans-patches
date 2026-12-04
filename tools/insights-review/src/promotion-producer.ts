@@ -4,7 +4,11 @@
 // module is the orchestration boundary that *derives* those bytes from pinned
 // immutable candidate inputs through an injected read-only resolver, invokes a
 // deterministic validator and a separate review-engine adapter, and signs the
-// resulting canonical envelope with a dedicated Ed25519 producer key.
+// resulting canonical envelope with a dedicated Ed25519 producer key. The
+// report binds `intendedUse` and the adapter-declared `reviewProvider` identity;
+// only a real-approval report from a production OMP adapter is approvable, and
+// report-layer verification still treats every signed envelope as non-
+// authorizing on its own.
 //
 // It deliberately performs no GitHub write, provider transport, network or
 // filesystem work of its own: every dependency is an injected seam. The
@@ -26,16 +30,24 @@ import type {
   PromotionEngineIdentity,
   PromotionInput,
   PromotionInputKind,
+  PromotionIntendedUse,
   PromotionMetadataIdentity,
   PromotionReport,
   PromotionReportEnvelope,
   PromotionResearchInput,
+  PromotionReviewProvider,
   PromotionSourceClosure,
   PromotionTarget,
   PromotionValidationResult,
   PromotionVerdictReference,
 } from './promotion-report';
 import type { Clock } from './types';
+
+export type {
+  PromotionIntendedUse,
+  PromotionReviewProvider,
+  PromotionReviewProviderKind,
+} from './promotion-report';
 
 /** Stable failure codes; every failure leaves no envelope. */
 export type PromotionProducerErrorCode =
@@ -189,21 +201,18 @@ export interface PromotionReviewEngineInput {
   readonly enforcementPolicyDigest: string;
 }
 
-export type PromotionReviewProviderKind = 'omp' | 'fake' | 'other';
-
-export interface PromotionReviewProviderIdentity {
-  readonly kind: PromotionReviewProviderKind;
-  /** True only for a real production provider, never a fixture adapter. */
-  readonly production: boolean;
-}
-
 /**
  * Advisory research result from a separate review-engine adapter. Verdicts are
  * retained as advisory references; this producer cannot attest reviewer
  * identity, independence or acceptance.
+ *
+ * The adapter is a trusted dependency seam. The producer validates only the
+ * shape and digest of the adapter-declared provider identity; a fixture adapter
+ * that claims `kind:'omp'`/`production:true` is a harness violation, not
+ * authenticated evidence. Callers must inject the reviewed production adapter.
  */
 export interface PromotionReviewEngineResult {
-  readonly provider: PromotionReviewProviderIdentity;
+  readonly provider: PromotionReviewProvider;
   readonly evidenceDigest: string;
   readonly research: PromotionResearchInput;
 }
@@ -261,10 +270,15 @@ export interface PromotionProducerOptions {
   readonly createdAtIso: string;
   readonly expiresAtIso: string;
   /**
-   * `real-approval` refuses fake/non-production providers and requires OMP.
-   * `controlled-test` permits an offline fixture provider for isolated tests.
+   * `real-approval` refuses fake/non-production providers and requires an
+   * OMP production identity digest. `controlled-test` permits an offline
+   * fixture provider and produces a signed but non-approvable envelope.
+   *
+   * Provider identity is adapter-declared. Only a reviewed production adapter
+   * can establish it; a fixture adapter that claims production is a harness
+   * violation, never authenticated evidence.
    */
-  readonly intendedUse: 'real-approval' | 'controlled-test';
+  readonly intendedUse: PromotionIntendedUse;
   /** Optional carried-forward approval binding; a mismatch fails closed. */
   readonly expectedRelevantInputFingerprint?: string;
   readonly expectedReviewedRelevantInputFingerprint?: string;
@@ -315,6 +329,15 @@ function kind(value: unknown, label: string): PromotionInputKind {
   if (typeof value !== 'string' || !Object.hasOwn(INPUT_KINDS, value))
     fail('INVALID_OPTIONS', `${label} is not a recognized input kind`);
   return value as PromotionInputKind;
+}
+
+function parseIntendedUse(value: unknown): PromotionIntendedUse {
+  if (value !== 'real-approval' && value !== 'controlled-test')
+    fail(
+      'INVALID_OPTIONS',
+      'intendedUse must be real-approval or controlled-test',
+    );
+  return value;
 }
 
 function bytes(value: unknown, label: string): Uint8Array {
@@ -452,7 +475,7 @@ function validateValidatorResult(
 function validateReviewResult(
   result: unknown,
   adapter: PromotionReviewEngineAdapter,
-  intendedUse: 'real-approval' | 'controlled-test',
+  intendedUse: PromotionIntendedUse,
 ): PromotionReviewEngineResult {
   if (result === null || typeof result !== 'object' || Array.isArray(result))
     fail('REVIEW_FAILED', 'review engine returned a non-object result');
@@ -475,6 +498,7 @@ function validateReviewResult(
   const production = providerRecord.production;
   if (typeof production !== 'boolean')
     fail('REVIEW_FAILED', 'review engine provider production flag is missing');
+  const providerIdentityDigest = providerRecord.identityDigest;
   if (
     intendedUse === 'real-approval' &&
     !(providerKind === 'omp' && production === true)
@@ -482,6 +506,11 @@ function validateReviewResult(
     fail(
       'FAKE_PROVIDER_FOR_REAL_APPROVAL',
       'real approval requires a production OMP report, not a fake or non-production provider',
+    );
+  if (!isSha256Hex(providerIdentityDigest))
+    fail(
+      'REVIEW_FAILED',
+      'review engine provider identityDigest must be SHA-256',
     );
   const evidenceDigest = record.evidenceDigest;
   if (!isSha256Hex(evidenceDigest))
@@ -529,7 +558,11 @@ function validateReviewResult(
   if (adapter.version.trim().length === 0 || !isSha256Hex(adapter.digest))
     fail('REVIEW_FAILED', 'review engine identity is unavailable');
   return {
-    provider: { kind: providerKind, production },
+    provider: {
+      kind: providerKind,
+      production,
+      identityDigest: providerIdentityDigest,
+    },
     evidenceDigest,
     research: {
       status: 'completed',
@@ -582,6 +615,7 @@ export async function producePromotionReportEnvelope(
   checkForbiddenOptions(options);
 
   const target = normalizeTarget(options.target);
+  const intendedUse = parseIntendedUse(options.intendedUse);
   if (!options.resolver || options.resolver.repository !== target.repository)
     fail(
       'TARGET_MISMATCH',
@@ -839,7 +873,7 @@ export async function producePromotionReportEnvelope(
         enforcementPolicyDigest: enforcementPolicy.sha256,
       }),
       options.reviewEngine,
-      options.intendedUse,
+      intendedUse,
     );
   } catch (error) {
     if (error instanceof PromotionProducerError) throw error;
@@ -861,6 +895,8 @@ export async function producePromotionReportEnvelope(
       target,
       candidateRevision,
       baseRevision,
+      intendedUse,
+      reviewProvider: review.provider,
       relevantInputs: computed,
       metadata,
       bundle,

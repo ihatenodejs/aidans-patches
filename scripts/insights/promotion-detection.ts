@@ -162,6 +162,13 @@ export interface PromotionDetectionStore {
  * token before committing; `STALE_LEASE` means its work lost the fence and must
  * be discarded. The scheduler never inspects, executes or supplies credentials
  * to the downstream work.
+ *
+ * Handoff limitation: the scheduler holds the target lease only across this
+ * callback and releases it when the callback returns. A callback must only
+ * schedule work; it must not synchronously run a component that tries to
+ * acquire the same target lease. If release fails, the outcome reports
+ * `leaseReleaseError` and the lease remains held until expiry; dispatch success
+ * is never silently converted into completion.
  */
 export type PromotionDetectionEnqueue = (
   target: PromotionDetectionTarget,
@@ -206,7 +213,7 @@ export interface PromotionDetectionTarget {
   readonly deliveryId: string;
 }
 
-export type PromotionSupersededReason = 'newer-detection';
+export type PromotionSupersededReason = 'newer-detection' | 'stale-head';
 
 export interface PromotionSupersededDetection {
   readonly repository: string;
@@ -242,6 +249,9 @@ export interface PromotionDetectionOutcome {
   readonly detectorVersion: string;
   readonly delivery: PromotionEventDeliveryResult;
   readonly lease: PromotionTargetLease | null;
+  /** Set when the dispatch lease could not be released; the lease then
+   * remains held until expiry and the next dispatch is deferred. */
+  readonly leaseReleaseError: string | null;
   readonly reason: string;
   readonly superseded: readonly PromotionSupersededDetection[];
 }
@@ -697,11 +707,11 @@ export class PromotionDetectionScheduler {
       : false;
 
     let delivery: PromotionEventDeliveryResult | null = null;
+    let staleHead: PromotionEventDeliveryRecord | null = null;
     const existing = this.store.getEventDelivery(facts.deliveryId);
     if (existing) {
       if (
         existing.payloadDigest !== facts.payloadDigest ||
-        existing.resolvedRevision !== resolvedRevision ||
         existing.ref !== PROMOTION_CANDIDATE_REF ||
         existing.repository.toLowerCase() !== this.repository.toLowerCase()
       ) {
@@ -710,11 +720,14 @@ export class PromotionDetectionScheduler {
           `Delivery ${facts.deliveryId} is already recorded with different authenticated facts`,
         );
       }
+      if (existing.resolvedRevision !== resolvedRevision) {
+        staleHead = existing;
+      }
       delivery = {
         recorded: false,
         duplicate: true,
         deduplicatedBy: 'delivery-id',
-        completed: this.store.isEventDeliveryCompleted(facts.deliveryId),
+        completed: false,
         record: existing,
       };
     } else {
@@ -739,21 +752,21 @@ export class PromotionDetectionScheduler {
         if (storeErrorCode(error) === 'CONFLICTING_DELIVERY') {
           const recorded = this.store.getEventDelivery(facts.deliveryId);
           if (recorded) {
-            if (
-              recorded.payloadDigest !== facts.payloadDigest ||
-              recorded.resolvedRevision !== resolvedRevision
-            ) {
+            if (recorded.payloadDigest !== facts.payloadDigest) {
               throw new PromotionDetectionError(
                 'delivery-conflict',
-                `Delivery ${facts.deliveryId} lost a conflicting race with different authenticated facts`,
+                `Delivery ${facts.deliveryId} lost a conflicting race with different authenticated bytes`,
                 { cause: error },
               );
+            }
+            if (recorded.resolvedRevision !== resolvedRevision) {
+              staleHead = recorded;
             }
             delivery = {
               recorded: false,
               duplicate: true,
               deduplicatedBy: 'delivery-id',
-              completed: this.store.isEventDeliveryCompleted(facts.deliveryId),
+              completed: false,
               record: recorded,
             };
           } else {
@@ -775,9 +788,24 @@ export class PromotionDetectionScheduler {
       );
     }
 
+    if (staleHead) {
+      const record = this.recordStaleHead(staleHead, baseRevision);
+      return this.outcome(
+        target,
+        delivery,
+        'superseded',
+        'stale-head',
+        false,
+        null,
+        [record],
+      );
+    }
+
+    const currentWork =
+      delivery.record.coalescingKey !== null &&
+      delivery.record.coalescingKey.startsWith(`d${detectionKey}:`);
     const completed =
-      delivery.completed ||
-      priorCompleted ||
+      (currentWork && (delivery.completed || priorCompleted)) ||
       this.hasCompletedReport(resolvedRevision, baseRevision, nowMs);
     if (completed) {
       return this.outcome(
@@ -789,10 +817,14 @@ export class PromotionDetectionScheduler {
         null,
       );
     }
-    // A non-recovery event is a request, not completion. If this detection
-    // was already requested and no durable completion exists, defer to the
-    // hourly recovery path instead of enqueueing a second copy.
-    if (facts.source !== 'recovery' && (prior !== null || delivery.duplicate)) {
+    // A non-recovery event is a request, not completion. If this exact
+    // detection was already requested and no durable completion exists, defer
+    // to the hourly recovery path instead of enqueueing a second copy. A
+    // delivery recorded for a superseded base is not a request for the
+    // current base and proceeds.
+    const alreadyRequested =
+      prior !== null || (currentWork && delivery.duplicate);
+    if (facts.source !== 'recovery' && alreadyRequested) {
       return this.outcome(
         target,
         delivery,
@@ -803,6 +835,33 @@ export class PromotionDetectionScheduler {
       );
     }
     return this.submit(target, delivery, facts.source === 'recovery');
+  }
+
+  private recordStaleHead(
+    delivery: PromotionEventDeliveryRecord,
+    baseRevision: string,
+  ): PromotionSupersededDetection {
+    return this.recordSuperseded(
+      {
+        repository: delivery.repository,
+        ref: PROMOTION_CANDIDATE_REF,
+        baseRef: PROMOTION_BASE_REF,
+        resolvedRevision: delivery.resolvedRevision,
+        baseRevision,
+        channel: this.channel,
+        detectionKey: detectionKeyFor(
+          delivery.repository,
+          PROMOTION_CANDIDATE_REF,
+          delivery.resolvedRevision,
+          baseRevision,
+          this.channel,
+          this.detectorVersion,
+        ),
+        detectorVersion: this.detectorVersion,
+        deliveryId: delivery.deliveryId,
+      },
+      'stale-head',
+    );
   }
 
   private findPriorDetection(
@@ -1073,6 +1132,7 @@ export class PromotionDetectionScheduler {
     try {
       await this.enqueue(target, frozenLease);
       queue.dispatched.add(target.detectionKey);
+      const releaseError = this.releaseLease(frozenLease, nowMs);
       item.resolve(
         this.outcome(
           target,
@@ -1081,29 +1141,30 @@ export class PromotionDetectionScheduler {
           'enqueued',
           false,
           frozenLease,
+          [],
+          releaseError,
         ),
       );
     } catch (error) {
       queue.dispatched.delete(target.detectionKey);
+      const releaseError = this.releaseLease(frozenLease, nowMs);
+      const suffix = releaseError
+        ? `; lease release also failed: ${releaseError}`
+        : '';
       item.reject(
         new PromotionDetectionError(
           'enqueue-failed',
-          `Enqueue failed for ${target.repository} ${target.ref} at ${target.resolvedRevision}: ${errorMessage(error)}`,
+          `Enqueue failed for ${target.repository} ${target.ref} at ${target.resolvedRevision}: ${errorMessage(error)}${suffix}`,
           { cause: error },
         ),
       );
-    } finally {
-      // The lease fences only the dispatch handoff. The downstream writer
-      // acquires its own target lease (renewing through completion) so the
-      // next stage is never blocked by a lease this adapter no longer owns.
-      await this.releaseLease(frozenLease, nowMs);
     }
   }
 
-  private async releaseLease(
+  private releaseLease(
     lease: PromotionTargetLease,
     nowMs: number,
-  ): Promise<void> {
+  ): string | null {
     try {
       this.store.releaseTargetLease({
         target: lease.target,
@@ -1111,9 +1172,9 @@ export class PromotionDetectionScheduler {
         fencingToken: lease.fencingToken,
         nowMs,
       });
-    } catch {
-      // A stale or expired lease is already unusable; never mask the original
-      // failure or the newer dispatch.
+      return null;
+    } catch (error) {
+      return errorMessage(error);
     }
   }
 
@@ -1148,6 +1209,7 @@ export class PromotionDetectionScheduler {
     completed: boolean,
     lease: PromotionTargetLease | null,
     superseded: readonly PromotionSupersededDetection[] = [],
+    leaseReleaseError: string | null = null,
   ): PromotionDetectionOutcome {
     return {
       status,
@@ -1163,6 +1225,7 @@ export class PromotionDetectionScheduler {
       detectorVersion: target.detectorVersion,
       delivery,
       lease,
+      leaseReleaseError,
       reason,
       superseded,
     };

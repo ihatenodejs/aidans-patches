@@ -107,6 +107,12 @@ function reportInput(
     target: TARGET,
     candidateRevision: A,
     baseRevision: B,
+    intendedUse: 'real-approval',
+    reviewProvider: {
+      kind: 'omp',
+      production: true,
+      identityDigest: digest('review-provider'),
+    },
     relevantInputs: [
       {
         path: 'insights/apps/com.example/1.0.0.json',
@@ -186,6 +192,8 @@ function currentState(
     target: report.target,
     candidateRevision: report.candidateRevision,
     baseRevision: report.baseRevision,
+    intendedUse: report.intendedUse,
+    reviewProvider: report.reviewProvider,
     relevantInputFingerprint: report.relevantInputFingerprint,
     reviewedRelevantInputFingerprint: report.reviewedRelevantInputFingerprint,
     metadataSha256: report.metadata.sha256,
@@ -353,6 +361,19 @@ describe('promotion store: signed report envelopes', () => {
       };
       expectPromotionError(
         () => append(store, badSignature),
+        'REPORT_VERIFICATION_FAILED',
+      );
+
+      const controlledTest = signedEnvelope({
+        intendedUse: 'controlled-test',
+        reviewProvider: {
+          kind: 'fake',
+          production: false,
+          identityDigest: digest('fake-provider'),
+        },
+      });
+      expectPromotionError(
+        () => append(store, controlledTest),
         'REPORT_VERIFICATION_FAILED',
       );
 
@@ -677,6 +698,33 @@ describe('promotion store: carry-forward and invalidation', () => {
       });
       expect(stale.authorized).toBe(false);
       expect(stale.reason).toBe('REPORT_VERIFICATION_FAILED');
+
+      const providerStale = store.evaluatePromotion({
+        reportId: fresh.reportId,
+        approvalId: approval.approvalId,
+        nowMs: T0 + 3_200,
+        current: currentState(fresh.report, {
+          reviewProvider: {
+            ...fresh.report.reviewProvider,
+            identityDigest: digest('other-review-provider'),
+          },
+        }),
+      });
+      expect(providerStale.authorized).toBe(false);
+      expect(providerStale.reasons).toContain(
+        'PROMOTION_REVIEW_PROVIDER_STALE',
+      );
+
+      const useStale = store.evaluatePromotion({
+        reportId: fresh.reportId,
+        approvalId: approval.approvalId,
+        nowMs: T0 + 3_200,
+        current: currentState(fresh.report, {
+          intendedUse: 'controlled-test',
+        }),
+      });
+      expect(useStale.authorized).toBe(false);
+      expect(useStale.reasons).toContain('PROMOTION_INTENDED_USE_STALE');
     });
   });
 

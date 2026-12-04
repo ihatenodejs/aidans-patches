@@ -98,6 +98,12 @@ function reportInput(
     target: { ...TARGET },
     candidateRevision,
     baseRevision,
+    intendedUse: 'real-approval',
+    reviewProvider: {
+      kind: 'omp',
+      production: true,
+      identityDigest: digest('review-provider'),
+    },
     relevantInputs,
     metadata: { path: 'patches-list.json', sha256: digest('metadata') },
     bundle: { version: '1.2.3', sha256: digest('bundle') },
@@ -147,6 +153,8 @@ function stateFrom(report: PromotionReport): PromotionCurrentState {
     target: report.target,
     candidateRevision: report.candidateRevision,
     baseRevision: report.baseRevision,
+    intendedUse: report.intendedUse,
+    reviewProvider: report.reviewProvider,
     relevantInputFingerprint: report.relevantInputFingerprint,
     reviewedRelevantInputFingerprint: report.reviewedRelevantInputFingerprint,
     metadataSha256: report.metadata.sha256,
@@ -210,6 +218,7 @@ class FakeGitHub {
     [PROMOTION_BASE_BRANCH]: BASE_A,
   };
   permissions = new Map<string, GitHubRepositoryPermission | Error>();
+  reviewComments = new Map<number, GitHubIssueComment>();
   pullRequest: GitHubPullRequest | null = null;
   checks: GitHubCheckRun[] = [];
   checkInputs: GitHubCheckRunInput[] = [];
@@ -260,6 +269,12 @@ class FakeGitHub {
     if (value instanceof Error) throw value;
     if (!value) throw new Error(`no permission configured for ${login}`);
     return value;
+  }
+
+  async getIssueComment(commentId: number) {
+    const comment = this.reviewComments.get(commentId);
+    if (!comment) throw new Error(`no comment ${commentId}`);
+    return comment;
   }
 
   async ensurePromotionDashboard(input: {
@@ -558,25 +573,36 @@ async function approve(
     senderType?: string;
   } = {},
 ) {
-  const body = signedBody(
-    issueCommentBody({
-      body:
-        options.body ??
-        promotionApprovalCommand(
-          report.reportId,
-          options.fingerprint ?? report.reviewedRelevantInputFingerprint,
-        ),
-      login: options.login,
-      userId: options.userId,
-      type: options.type,
-      number: options.number,
-      commentId: options.commentId,
-      action: options.action,
-      senderId: options.senderId,
-      senderLogin: options.senderLogin,
-      senderType: options.senderType,
-    }),
-  );
+  const payload = issueCommentBody({
+    body:
+      options.body ??
+      promotionApprovalCommand(
+        report.reportId,
+        options.fingerprint ?? report.reviewedRelevantInputFingerprint,
+      ),
+    login: options.login,
+    userId: options.userId,
+    type: options.type,
+    number: options.number,
+    commentId: options.commentId,
+    action: options.action,
+    senderId: options.senderId,
+    senderLogin: options.senderLogin,
+    senderType: options.senderType,
+  });
+  if (payload.action === 'deleted') {
+    h.github.reviewComments.delete(payload.comment.id);
+  } else {
+    h.github.reviewComments.set(payload.comment.id, {
+      id: payload.comment.id,
+      body: payload.comment.body,
+      user: payload.comment.user,
+      createdAt: CREATED,
+      updatedAt: CREATED,
+      htmlUrl: `https://github.com/${REPOSITORY}/pull/${DASHBOARD}#issuecomment-${payload.comment.id}`,
+    });
+  }
+  const body = signedBody(payload);
   return h.app.handleWebhook({
     headers: webhookHeaders(
       'issue_comment',
@@ -1313,5 +1339,99 @@ describe('promotion approval withdrawal and base movement', () => {
     expect(result.check?.conclusion).toBe('failure');
     expect(result.reasons.join(' ')).toContain('PROMOTION_REPORT_EXPIRED');
     expect(h.store.getReport(report.reportId)).not.toBeNull();
+  });
+});
+
+describe('promotion production report and live approval comment', () => {
+  async function approvedFixture() {
+    const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const h = harness({ current: fixture.report });
+    await h.app.reconcile({ reportEnvelope: fixture.envelope });
+    const result = await approve(h, fixture.report);
+    expect(result.gate?.ok).toBe(true);
+    return { h, ...fixture };
+  }
+
+  test('rejects controlled-test reports with NON_PRODUCTION_REPORT before approval', async () => {
+    const fixture = signedReport(
+      reportInput(CANDIDATE_A, BASE_A, { intendedUse: 'controlled-test' }),
+    );
+    const h = harness({ current: fixture.report });
+    const result = await h.app.reconcile({
+      reportEnvelope: fixture.envelope,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('NON_PRODUCTION_REPORT');
+    expect(result.check?.conclusion).toBe('failure');
+    expect(h.store.listReports()).toEqual([]);
+  });
+
+  test('rejects fake/non-production providers with NON_PRODUCTION_REPORT', async () => {
+    const fakeProvider = {
+      kind: 'fake' as const,
+      production: false,
+      identityDigest: digest('fake-provider'),
+    };
+    expect(() =>
+      buildPromotionReport(
+        reportInput(CANDIDATE_A, BASE_A, {
+          reviewProvider: fakeProvider,
+        }),
+      ),
+    ).toThrow();
+
+    const fixture = signedReport(
+      reportInput(CANDIDATE_A, BASE_A, {
+        intendedUse: 'controlled-test',
+        reviewProvider: fakeProvider,
+      }),
+    );
+    const h = harness({ current: fixture.report });
+    const result = await h.app.reconcile({
+      reportEnvelope: fixture.envelope,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('NON_PRODUCTION_REPORT');
+    expect(result.check?.conclusion).toBe('failure');
+    expect(h.store.listReports()).toEqual([]);
+  });
+
+  test('invalidates authorization when the live approval comment was withdrawn without a delivery', async () => {
+    const { h, report } = await approvedFixture();
+    h.github.reviewComments.set(555, {
+      ...h.github.reviewComments.get(555)!,
+      body: 'withdrawn quietly',
+    });
+    const result = await h.app.reconcile({
+      reportId: report.reportId,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('APPROVAL_COMMENT_WITHDRAWN');
+    expect(result.check?.conclusion).toBe('failure');
+  });
+
+  test('invalidates authorization when the live comment author no longer matches', async () => {
+    const { h, report } = await approvedFixture();
+    h.github.reviewComments.set(555, {
+      ...h.github.reviewComments.get(555)!,
+      user: { id: 9999, login: 'impostor', type: 'User' },
+    });
+    const result = await h.app.reconcile({
+      reportId: report.reportId,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('APPROVAL_COMMENT_AUTHOR_MISMATCH');
+    expect(result.check?.conclusion).toBe('failure');
+  });
+
+  test('invalidates authorization when the live approval comment is gone', async () => {
+    const { h, report } = await approvedFixture();
+    h.github.reviewComments.delete(555);
+    const result = await h.app.reconcile({
+      reportId: report.reportId,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('APPROVAL_COMMENT_UNAVAILABLE');
+    expect(result.check?.conclusion).toBe('failure');
   });
 });

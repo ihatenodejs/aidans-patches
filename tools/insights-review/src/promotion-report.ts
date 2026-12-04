@@ -5,6 +5,9 @@
 // revisions, every relevant input's path/kind/content digest, the compiled
 // target identities, the source closure, validator/evidence/engine and policy
 // digests, the documented agent research result, and its validity window.
+// Every report also binds its intended use and exact review-provider identity;
+// controlled-test reports and fake/non-production providers are never
+// approvable by the signed-envelope gate.
 //
 // This module performs no Git, filesystem, network, provider, GitHub or approval
 // work. Every digest and revision is caller-supplied, so accepting a value into
@@ -45,6 +48,18 @@ export type PromotionReportStatus = 'current' | 'stale' | 'invalid' | 'error';
 /** Overall verification outcome; `missing` means no report existed. */
 export type PromotionReportVerificationStatus =
   'current' | 'stale' | 'invalid' | 'error' | 'missing';
+
+export type PromotionIntendedUse = 'real-approval' | 'controlled-test';
+
+export type PromotionReviewProviderKind = 'omp' | 'fake' | 'other';
+
+/** Exact producer/provider identity; only OMP production is approval-eligible. */
+export interface PromotionReviewProvider {
+  readonly kind: PromotionReviewProviderKind;
+  readonly production: boolean;
+  /** SHA-256 of the exact resolved provider/model identity bytes. */
+  readonly identityDigest: string;
+}
 
 export type PromotionInputKind =
   | 'research-delta'
@@ -178,6 +193,10 @@ export interface PromotionReportInput {
   readonly target: PromotionTarget;
   readonly candidateRevision: string;
   readonly baseRevision: string;
+  /** Only `real-approval` reports can pass the approvability gate. */
+  readonly intendedUse: PromotionIntendedUse;
+  /** Exact provider identity; real approval requires OMP production. */
+  readonly reviewProvider: PromotionReviewProvider;
   readonly relevantInputs: readonly PromotionInput[];
   readonly metadata: PromotionMetadataIdentity;
   readonly bundle: PromotionBundleIdentity;
@@ -207,6 +226,8 @@ export interface PromotionReportContent {
   readonly target: PromotionTarget;
   readonly candidateRevision: string;
   readonly baseRevision: string;
+  readonly intendedUse: PromotionIntendedUse;
+  readonly reviewProvider: PromotionReviewProvider;
   readonly relevantInputs: readonly PromotionInput[];
   readonly relevantInputFingerprint: string;
   readonly metadata: PromotionMetadataIdentity;
@@ -245,6 +266,8 @@ export interface PromotionCurrentState {
   readonly target: PromotionTarget;
   readonly candidateRevision: string;
   readonly baseRevision: string;
+  readonly intendedUse: PromotionIntendedUse;
+  readonly reviewProvider: PromotionReviewProvider;
   readonly relevantInputFingerprint: string;
   /** Expected carried-forward identity including target/policy/evidence digests. */
   readonly reviewedRelevantInputFingerprint: string;
@@ -369,6 +392,7 @@ const SOURCE_CLOSURE_KEYS = [
   'fingerprint',
   'completeness',
 ] as const;
+const REVIEW_PROVIDER_KEYS = ['kind', 'production', 'identityDigest'] as const;
 const VALIDATION_KEYS = [
   'status',
   'validatorVersion',
@@ -402,6 +426,8 @@ const REPORT_CONTENT_KEYS = [
   'target',
   'candidateRevision',
   'baseRevision',
+  'intendedUse',
+  'reviewProvider',
   'relevantInputs',
   'relevantInputFingerprint',
   'metadata',
@@ -428,6 +454,8 @@ const REPORT_INPUT_KEYS = [
   'target',
   'candidateRevision',
   'baseRevision',
+  'intendedUse',
+  'reviewProvider',
   'relevantInputs',
   'metadata',
   'bundle',
@@ -449,6 +477,8 @@ const CURRENT_STATE_KEYS = [
   'target',
   'candidateRevision',
   'baseRevision',
+  'intendedUse',
+  'reviewProvider',
   'relevantInputFingerprint',
   'reviewedRelevantInputFingerprint',
   'metadataSha256',
@@ -477,6 +507,7 @@ const SIGN_OPTIONS_KEYS = ['report', 'signerId', 'privateKeyPem'] as const;
 export const PROMOTION_REPORT_LIMITATIONS: readonly string[] = [
   'Report construction hashes caller-supplied inputs; it does not authenticate their provenance, source truth, or source-closure completeness.',
   'Agent research and reviewer verdict references are advisory and unattested; they are not an independent authenticated review and never substitute for a separately authenticated human promotion approval.',
+  'Controlled-test reports and non-production/fake providers remain verifiable for isolation but are never approvable; only a signed real-approval report from an enrolled production OMP provider can reach an approval check.',
   'A matching report ID or digest proves byte integrity only; a valid Ed25519 envelope signature proves possession of a target-scoped enrolled key only, not evidence truth, reviewer identity or approval.',
   'Current refs, target/policy state and complete source closure must be resolved from independent trusted Git/GitHub/config state, never copied from the report being verified.',
   'The unsigned integrity verifier never authorizes; only a signed-envelope check with independently resolved current state can precede a separate human authorization decision.',
@@ -733,6 +764,35 @@ function parseBundle(value: unknown): PromotionBundleIdentity {
   };
 }
 
+function parseIntendedUse(
+  value: unknown,
+  label = 'intendedUse',
+): PromotionIntendedUse {
+  if (value !== 'real-approval' && value !== 'controlled-test')
+    throw new Error(`${label} must be real-approval or controlled-test`);
+  return value;
+}
+
+function parseReviewProvider(value: unknown): PromotionReviewProvider {
+  const record = closedObject(value, 'reviewProvider', REVIEW_PROVIDER_KEYS);
+  if (
+    record.kind !== 'omp' &&
+    record.kind !== 'fake' &&
+    record.kind !== 'other'
+  )
+    throw new Error('reviewProvider.kind is not recognized');
+  if (typeof record.production !== 'boolean')
+    throw new Error('reviewProvider.production must be boolean');
+  return {
+    kind: record.kind,
+    production: record.production,
+    identityDigest: assertSha256Hex(
+      record.identityDigest,
+      'reviewProvider.identityDigest',
+    ),
+  };
+}
+
 function parseSourceClosure(value: unknown): PromotionSourceClosure {
   const record = closedObject(value, 'sourceClosure', SOURCE_CLOSURE_KEYS);
   if (record.completeness !== 'unverified')
@@ -847,6 +907,8 @@ function reviewedRelevantInputFingerprintFrom(
       schemaVersion: content.schemaVersion,
       kind: content.kind,
       target: content.target,
+      intendedUse: content.intendedUse,
+      reviewProvider: content.reviewProvider,
       relevantInputs: content.relevantInputs,
       relevantInputFingerprint: content.relevantInputFingerprint,
       metadata: content.metadata,
@@ -892,6 +954,8 @@ function assertCurrentState(value: unknown): PromotionCurrentState {
       'current.candidateRevision',
     ),
     baseRevision: assertCommit(record.baseRevision, 'current.baseRevision'),
+    intendedUse: parseIntendedUse(record.intendedUse, 'current.intendedUse'),
+    reviewProvider: parseReviewProvider(record.reviewProvider),
     relevantInputFingerprint: assertSha256Hex(
       record.relevantInputFingerprint,
       'current.relevantInputFingerprint',
@@ -954,6 +1018,13 @@ export function buildPromotionReport(
   const baseRevision = assertCommit(record.baseRevision, 'baseRevision');
   if (candidateRevision === baseRevision)
     throw new Error('candidateRevision must differ from baseRevision');
+  const intendedUse = parseIntendedUse(record.intendedUse);
+  const reviewProvider = parseReviewProvider(record.reviewProvider);
+  if (
+    intendedUse === 'real-approval' &&
+    (reviewProvider.kind !== 'omp' || reviewProvider.production !== true)
+  )
+    throw new Error('real-approval requires a production OMP review provider');
   const relevantInputs = parseRelevantInputs(
     record.relevantInputs,
     'relevantInputs',
@@ -1027,6 +1098,8 @@ export function buildPromotionReport(
     target,
     candidateRevision,
     baseRevision,
+    intendedUse,
+    reviewProvider,
     relevantInputs,
     relevantInputFingerprint: relevantInputFingerprintFrom(relevantInputs),
     metadata,
@@ -1079,6 +1152,8 @@ function parseReport(value: unknown): PromotionReport {
     'candidateRevision',
   );
   const baseRevision = assertCommit(record.baseRevision, 'baseRevision');
+  const intendedUse = parseIntendedUse(record.intendedUse);
+  const reviewProvider = parseReviewProvider(record.reviewProvider);
   const relevantInputs = parseRelevantInputs(
     record.relevantInputs,
     'relevantInputs',
@@ -1132,6 +1207,8 @@ function parseReport(value: unknown): PromotionReport {
     target,
     candidateRevision,
     baseRevision,
+    intendedUse,
+    reviewProvider,
     relevantInputs,
     relevantInputFingerprint: assertSha256Hex(
       record.relevantInputFingerprint,
@@ -1180,6 +1257,17 @@ function sameTarget(a: PromotionTarget, b: PromotionTarget): boolean {
   );
 }
 
+function sameReviewProvider(
+  a: PromotionReviewProvider,
+  b: PromotionReviewProvider,
+): boolean {
+  return (
+    a.kind === b.kind &&
+    a.production === b.production &&
+    a.identityDigest === b.identityDigest
+  );
+}
+
 function emptyVerification(
   status: PromotionReportVerificationStatus,
   reasons: string[],
@@ -1206,13 +1294,15 @@ function emptyVerification(
  * passed `current` report whose target, candidate/base revisions, relevant
  * input fingerprint and compiled/source identities exactly match the supplied
  * current state. This result is integrity-only (`authorizes: false`); it is
- * not authentication, reviewer approval or promotion authorization. Use
- * `verifyPromotionReportEnvelope` for signer authentication. Current state and
- * complete source closure must come from independent trusted resolution, not
- * from the report itself. Report-internal hashes are recomputed;
- * caller-supplied metadata, bundle, source-closure, validator, evidence and
- * policy digests are format-checked and current-state compared, not recomputed
- * from bytes here.
+ * not authentication, reviewer approval or promotion authorization. A
+ * real-approval report backed by a fake/non-production provider is invalid;
+ * controlled-test reports still require the signed-envelope gate, which never
+ * marks them approvable. Use `verifyPromotionReportEnvelope` for signer
+ * authentication. Current state and complete source closure must come from
+ * independent trusted resolution, not from the report itself. Report-internal
+ * hashes are recomputed; caller-supplied metadata, bundle, source-closure,
+ * validator, evidence and policy digests are format-checked and current-state
+ * compared, not recomputed from bytes here.
  */
 export function verifyPromotionReportIntegrity(
   value: unknown,
@@ -1304,6 +1394,13 @@ export function verifyPromotionReportIntegrity(
       reasons.push('PROMOTION_REPORT_DIGEST_PIN_MISMATCH');
   }
 
+  if (
+    report.intendedUse === 'real-approval' &&
+    (report.reviewProvider.kind !== 'omp' ||
+      report.reviewProvider.production !== true)
+  )
+    reasons.push('PROMOTION_REAL_APPROVAL_PROVIDER_INVALID');
+
   let invalid = reasons.length > 0;
   let error = false;
   let stale = false;
@@ -1331,6 +1428,14 @@ export function verifyPromotionReportIntegrity(
   if (!sameTarget(report.target, current.target)) {
     invalid = true;
     reasons.push('PROMOTION_TARGET_MISMATCH');
+  }
+  if (report.intendedUse !== current.intendedUse) {
+    stale = true;
+    reasons.push('PROMOTION_INTENDED_USE_STALE');
+  }
+  if (!sameReviewProvider(report.reviewProvider, current.reviewProvider)) {
+    stale = true;
+    reasons.push('PROMOTION_REVIEW_PROVIDER_STALE');
   }
   if (report.candidateRevision !== current.candidateRevision) {
     stale = true;
@@ -1484,6 +1589,12 @@ function assertReportIntegrity(report: PromotionReport): void {
     throw new Error('candidateRevision must differ from baseRevision');
   if (report.sourceClosure.revision !== report.candidateRevision)
     throw new Error('sourceClosure.revision must equal candidateRevision');
+  if (
+    report.intendedUse === 'real-approval' &&
+    (report.reviewProvider.kind !== 'omp' ||
+      report.reviewProvider.production !== true)
+  )
+    throw new Error('real-approval requires a production OMP review provider');
   if (
     report.status === 'current' &&
     (report.validation.status !== 'passed' ||
@@ -1703,10 +1814,12 @@ export function signPromotionReport(
  * optional pinned report identity, exact current target/refs and time.
  * Missing/invalid keys, unknown/revoked signers, revoked-key aliases,
  * target-scope mismatches, invalid signatures, malformed reports, not-yet-valid
- * timestamps and expiry all fail closed. `ok` is signed-envelope acceptance
- * only (`authorizes: false`); it is not evidence truth, independent review or
- * publication authorization. Current state and complete source closure must be
- * resolved independently of the report.
+ * timestamps and expiry all fail closed. Controlled-test reports and reports
+ * from fake/non-production providers remain signature-verifiable but are never
+ * approvable. `ok` is signed-envelope acceptance only (`authorizes: false`); it
+ * is not evidence truth, independent review or publication authorization.
+ * Current state and complete source closure must be resolved independently of
+ * the report.
  */
 export function verifyPromotionReportEnvelope(
   value: unknown,
@@ -1731,6 +1844,18 @@ export function verifyPromotionReportEnvelope(
     options,
   );
   const reasons = [...reportVerification.reasons];
+  let reportNotApprovable = false;
+  if (envelope.report.intendedUse !== 'real-approval') {
+    reportNotApprovable = true;
+    reasons.push('PROMOTION_REPORT_CONTROLLED_TEST_NOT_APPROVABLE');
+  }
+  if (
+    envelope.report.reviewProvider.kind !== 'omp' ||
+    envelope.report.reviewProvider.production !== true
+  ) {
+    reportNotApprovable = true;
+    reasons.push('PROMOTION_REVIEW_PROVIDER_NOT_APPROVABLE');
+  }
   let signatureInvalid = false;
   let signatureVerified = false;
 
@@ -1789,9 +1914,10 @@ export function verifyPromotionReportEnvelope(
     }
   }
 
-  const status: PromotionReportVerificationStatus = signatureInvalid
-    ? 'invalid'
-    : reportVerification.status;
+  const status: PromotionReportVerificationStatus =
+    signatureInvalid || reportNotApprovable
+      ? 'invalid'
+      : reportVerification.status;
   return {
     ...reportVerification,
     verificationKind: 'signed-envelope',

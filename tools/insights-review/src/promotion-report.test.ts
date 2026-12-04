@@ -33,6 +33,12 @@ const TARGET = {
 
 const digest = (label: string): string => sha256Hex(`fixture:${label}`);
 
+const PROVIDER = {
+  kind: 'omp',
+  production: true,
+  identityDigest: digest('provider'),
+} as const;
+
 function inputFor(
   overrides: Partial<PromotionReportInput> = {},
 ): PromotionReportInput {
@@ -40,6 +46,8 @@ function inputFor(
     target: { ...TARGET },
     candidateRevision: CANDIDATE_A,
     baseRevision: BASE_A,
+    intendedUse: 'real-approval',
+    reviewProvider: { ...PROVIDER },
     relevantInputs: [
       {
         path: 'patches-list.json',
@@ -103,6 +111,8 @@ function currentState(
     target: report.target,
     candidateRevision: report.candidateRevision,
     baseRevision: report.baseRevision,
+    intendedUse: report.intendedUse,
+    reviewProvider: report.reviewProvider,
     relevantInputFingerprint: report.relevantInputFingerprint,
     reviewedRelevantInputFingerprint: report.reviewedRelevantInputFingerprint,
     metadataSha256: report.metadata.sha256,
@@ -224,6 +234,83 @@ describe('promotion report contract', () => {
     expect(malformedPin.reasons).toContain(
       'PROMOTION_EXPECTED_REPORT_ID_INVALID',
     );
+  });
+
+  test('provider and intended-use changes are bound and stale', () => {
+    const baseline = reportFor();
+    const changedProvider = reportFor({
+      reviewProvider: {
+        ...PROVIDER,
+        identityDigest: digest('provider-2'),
+      },
+    });
+    const providerStale = verify(baseline, currentState(changedProvider));
+    expect(providerStale.integrityOk).toBe(false);
+    expect(providerStale.status).toBe('stale');
+    expect(providerStale.reasons).toContain('PROMOTION_REVIEW_PROVIDER_STALE');
+    expect(changedProvider.reviewedRelevantInputFingerprint).not.toBe(
+      baseline.reviewedRelevantInputFingerprint,
+    );
+    expect(changedProvider.reportId).not.toBe(baseline.reportId);
+
+    const controlled = reportFor({
+      intendedUse: 'controlled-test',
+      reviewProvider: {
+        kind: 'fake',
+        production: false,
+        identityDigest: digest('fake-provider'),
+      },
+    });
+    expect(controlled.reviewedRelevantInputFingerprint).not.toBe(
+      baseline.reviewedRelevantInputFingerprint,
+    );
+    expect(controlled.reportId).not.toBe(baseline.reportId);
+    const intentStale = verify(baseline, currentState(controlled));
+    expect(intentStale.status).toBe('stale');
+    expect(intentStale.reasons).toContain('PROMOTION_INTENDED_USE_STALE');
+  });
+
+  test('rejects real-approval reports backed by fake providers or malformed markers', () => {
+    const input = inputFor();
+    expect(() =>
+      buildPromotionReport({
+        ...input,
+        reviewProvider: {
+          kind: 'fake',
+          production: true,
+          identityDigest: digest('fake-provider'),
+        },
+      }),
+    ).toThrow('real-approval requires a production OMP review provider');
+
+    expect(() =>
+      buildPromotionReport({
+        ...input,
+        intendedUse: 'nope' as never,
+      }),
+    ).toThrow('intendedUse');
+
+    expect(() =>
+      buildPromotionReport({
+        ...input,
+        reviewProvider: {
+          kind: 'omp',
+          production: 'yes' as never,
+          identityDigest: digest('provider'),
+        },
+      }),
+    ).toThrow('reviewProvider.production');
+
+    expect(() =>
+      buildPromotionReport({
+        ...input,
+        reviewProvider: {
+          kind: 'omp',
+          production: true,
+          identityDigest: 'not-a-digest',
+        },
+      }),
+    ).toThrow('reviewProvider.identityDigest');
   });
 
   test('unrelated revisions and times keep the carried-forward fingerprint', () => {
@@ -607,6 +694,55 @@ describe('promotion report envelope signatures', () => {
     expect(wrongPin.ok).toBe(false);
     expect(wrongPin.status).toBe('invalid');
     expect(wrongPin.reasons).toContain('PROMOTION_REPORT_ID_PIN_MISMATCH');
+  });
+
+  test('controlled-test fake envelopes verify the producer but are never approvable', () => {
+    const report = reportFor({
+      intendedUse: 'controlled-test',
+      reviewProvider: {
+        kind: 'fake',
+        production: false,
+        identityDigest: digest('fake-provider'),
+      },
+    });
+    const envelope = signed(report);
+    const result = verifyPromotionReportEnvelope(envelope, {
+      nowMs: NOW,
+      current: currentState(report),
+      enrollment,
+    });
+
+    expect(result.signatureVerified).toBe(true);
+    expect(result.integrityOk).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe('invalid');
+    expect(result.reasons).toContain(
+      'PROMOTION_REPORT_CONTROLLED_TEST_NOT_APPROVABLE',
+    );
+    expect(result.reasons).toContain(
+      'PROMOTION_REVIEW_PROVIDER_NOT_APPROVABLE',
+    );
+  });
+
+  test('signed envelopes become stale when the current provider changes', () => {
+    const report = reportFor();
+    const envelope = signed(report);
+    const changedProvider = reportFor({
+      reviewProvider: {
+        ...PROVIDER,
+        identityDigest: digest('provider-2'),
+      },
+    });
+
+    const result = verifyPromotionReportEnvelope(envelope, {
+      nowMs: NOW,
+      current: currentState(changedProvider),
+      enrollment,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe('stale');
+    expect(result.signatureVerified).toBe(true);
+    expect(result.reasons).toContain('PROMOTION_REVIEW_PROVIDER_STALE');
   });
 
   test('rejects signature tampering and report tampering', () => {

@@ -977,6 +977,8 @@ function currentStateForReport(report: PromotionReport): PromotionCurrentState {
     target: report.target,
     candidateRevision: report.candidateRevision,
     baseRevision: report.baseRevision,
+    intendedUse: report.intendedUse,
+    reviewProvider: report.reviewProvider,
     relevantInputFingerprint: report.relevantInputFingerprint,
     reviewedRelevantInputFingerprint: report.reviewedRelevantInputFingerprint,
     metadataSha256: report.metadata.sha256,

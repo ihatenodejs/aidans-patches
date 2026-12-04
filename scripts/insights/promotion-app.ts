@@ -168,6 +168,7 @@ export interface PromotionGitHub {
     base?: string;
   }): Promise<GitHubPullRequest[]>;
   getRepositoryPermission(login: string): Promise<GitHubRepositoryPermission>;
+  getIssueComment(commentId: number): Promise<GitHubIssueComment>;
   ensurePromotionDashboard(input: {
     title: string;
     body: string;
@@ -573,6 +574,54 @@ export class PromotionApp {
     };
   }
 
+  private reportApprovalBlocker(
+    report: PromotionReportRecord['report'],
+  ): string | null {
+    if (report.intendedUse !== 'real-approval') return 'NON_PRODUCTION_REPORT';
+    if (
+      report.reviewProvider.kind !== 'omp' ||
+      report.reviewProvider.production !== true
+    )
+      return 'NON_PRODUCTION_REPORT';
+    return null;
+  }
+
+  /**
+   * Re-read the approval comment from GitHub on every authorization use so a
+   * lost edit/delete delivery cannot leave stale authorization. The command
+   * must still be exact, still name the approved report/fingerprint, and the
+   * comment author must still be the recorded human approver.
+   */
+  private async liveApprovalRevalidation(
+    decision: PromotionDecision,
+  ): Promise<string[]> {
+    if (!decision.approvalId) return ['APPROVAL_MISSING'];
+    const approval = this.store.getApproval(decision.approvalId);
+    if (!approval) return ['APPROVAL_MISSING'];
+    const commentId = Number(approval.sourceCommentId);
+    if (!Number.isSafeInteger(commentId) || commentId <= 0)
+      return ['APPROVAL_COMMENT_INVALID'];
+    let comment: GitHubIssueComment;
+    try {
+      comment = await this.github.getIssueComment(commentId);
+    } catch {
+      return ['APPROVAL_COMMENT_UNAVAILABLE'];
+    }
+    if (comment.user.type !== 'User')
+      return ['APPROVAL_COMMENT_AUTHOR_INVALID'];
+    if (comment.user.id !== approval.actor.numericId)
+      return ['APPROVAL_COMMENT_AUTHOR_MISMATCH'];
+    const command = parsePromotionApprovalCommand(comment.body.trim());
+    if (!command) return ['APPROVAL_COMMENT_WITHDRAWN'];
+    if (command.reportId !== approval.reportId)
+      return ['APPROVAL_COMMENT_REPORT_MISMATCH'];
+    if (command.fingerprint !== approval.reviewedRelevantInputFingerprint)
+      return ['APPROVAL_COMMENT_FINGERPRINT_MISMATCH'];
+    if (sha256Hex(command.text) !== approval.commandDigest)
+      return ['APPROVAL_COMMENT_CHANGED'];
+    return [];
+  }
+
   private recordCarryForwards(
     report: PromotionReportRecord,
     current: PromotionCurrentState,
@@ -873,6 +922,8 @@ export class PromotionApp {
   async ingestReport(
     envelope: PromotionReportEnvelope,
   ): Promise<PromotionReportRecord> {
+    const blocker = this.reportApprovalBlocker(envelope.report);
+    if (blocker) throw new Error(blocker);
     const devRef = await this.github.getBranchHead(PROMOTION_CANDIDATE_BRANCH);
     const mainRef = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
     const candidateRevision = devRef.object.sha;
@@ -1105,7 +1156,10 @@ export class PromotionApp {
     }
 
     if (options.reportEnvelope) {
-      if (!current) {
+      const blocker = this.reportApprovalBlocker(options.reportEnvelope.report);
+      if (blocker) {
+        reportFailure = { reason: blocker, reasons: [blocker] };
+      } else if (!current) {
         // reportFailure already reflects the unavailable trusted state.
       } else {
         try {
@@ -1137,10 +1191,14 @@ export class PromotionApp {
     let verificationStatus: string | null = null;
     const reasons: string[] = [];
 
+    if (report && !reportFailure) {
+      const blocker = this.reportApprovalBlocker(report.report);
+      if (blocker) reportFailure = { reason: blocker, reasons: [blocker] };
+    }
     if (!report && !reportFailure)
       reportFailure = { reason: 'REPORT_MISSING', reasons: ['REPORT_MISSING'] };
 
-    if (report && current) {
+    if (report && current && !reportFailure) {
       reasons.push(...this.recordCarryForwards(report, current, nowMs));
       try {
         decision = this.store.evaluatePromotion({
@@ -1154,23 +1212,34 @@ export class PromotionApp {
       verificationStatus = decision?.reportStatus ?? null;
       if (decision) {
         if (decision.authorized && decision.actor) {
-          const verified = await this.actorPermission(
-            decision.actor.numericId,
-            decision.actor.login,
-          );
-          if (!verified.ok) {
-            reasons.push(...verified.reasons);
+          const live = await this.liveApprovalRevalidation(decision);
+          if (live.length > 0) {
+            reasons.push(...live);
             decision = {
               ...decision,
               authorized: false,
-              reason: verified.reasons[0] ?? 'APPROVER_UNAUTHORIZED',
-              reasons: uniqueReasons([
-                ...decision.reasons,
-                ...verified.reasons,
-              ]),
+              reason: live[0]!,
+              reasons: uniqueReasons([...decision.reasons, ...live]),
             };
           } else {
-            actor = verified.actor;
+            const verified = await this.actorPermission(
+              decision.actor.numericId,
+              decision.actor.login,
+            );
+            if (!verified.ok) {
+              reasons.push(...verified.reasons);
+              decision = {
+                ...decision,
+                authorized: false,
+                reason: verified.reasons[0] ?? 'APPROVER_UNAUTHORIZED',
+                reasons: uniqueReasons([
+                  ...decision.reasons,
+                  ...verified.reasons,
+                ]),
+              };
+            } else {
+              actor = verified.actor;
+            }
           }
         } else if (decision.authorized) {
           reasons.push('APPROVER_MISSING');
@@ -1343,6 +1412,9 @@ export class PromotionApp {
         state.reason ?? 'CURRENT_STATE_UNAVAILABLE',
       );
     if (!next.report) return this.downgradeEvaluation(next, 'REPORT_MISSING');
+    const productionBlocker = this.reportApprovalBlocker(next.report.report);
+    if (productionBlocker)
+      return this.downgradeEvaluation(next, productionBlocker);
     const approvedReportId = next.report.reportId;
     let decision: PromotionDecision;
     try {
@@ -1364,6 +1436,13 @@ export class PromotionApp {
       return this.downgradeEvaluation(
         { ...next, decision, actor: null },
         'APPROVER_MISSING',
+      );
+    const live = await this.liveApprovalRevalidation(decision);
+    if (live.length > 0)
+      return this.downgradeEvaluation(
+        { ...next, decision, actor: null },
+        live[0]!,
+        live,
       );
     const verified = await this.actorPermission(
       decision.actor.numericId,
@@ -1578,6 +1657,13 @@ export class PromotionApp {
     const record = this.store.getReport(command.reportId);
     if (!record)
       return { approvalId: null, created: false, reason: 'REPORT_UNKNOWN' };
+    const productionBlocker = this.reportApprovalBlocker(record.report);
+    if (productionBlocker)
+      return {
+        approvalId: null,
+        created: false,
+        reason: productionBlocker,
+      };
     if (!sameTarget(record.target, this.target()))
       return { approvalId: null, created: false, reason: 'TARGET_MISMATCH' };
     if (record.reviewedRelevantInputFingerprint !== command.fingerprint)
