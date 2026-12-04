@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { canonicalJson } from './publisher';
+import { PROMOTION_BUILD_ATTESTATION_DOMAIN } from './promotion-build';
 import { sha256Hex } from './paths';
 import {
   promotionRelevantInputFingerprint,
@@ -283,6 +285,393 @@ async function producerError(
 }
 
 describe('trusted promotion producer', () => {
+  test('passes only selected, verified base and candidate evidence to the adapter', async () => {
+    const registry = 'insights/registry/providers.json';
+    const candidateRegistry = '{"candidate":true}';
+    const baseContents: Record<string, string> = {
+      [SOURCE_A]: 'class OldApp\n',
+      [registry]: '{"base":true}',
+    };
+    const resolver = makeResolver({ bytes: { [registry]: candidateRegistry } });
+    const readCandidate = resolver.readBlob.bind(resolver);
+    const baseResolver: PromotionProducerResolver = {
+      ...resolver,
+      readBlob(revision, path) {
+        if (revision === BASE && path in baseContents)
+          return new TextEncoder().encode(baseContents[path]!);
+        return readCandidate(revision, path);
+      },
+    };
+    const pins = [SOURCE_A, registry].map((path) => ({
+      path,
+      baseRevision: BASE,
+      base: {
+        status: 'present' as const,
+        sha256: sha256Hex(baseContents[path]!),
+      },
+      candidateRevision: CANDIDATE,
+      candidateSha256: sha256Hex(
+        path === registry ? candidateRegistry : CONTENT[path]!,
+      ),
+    }));
+    let called = false;
+    const engine = reviewEngine();
+    await producePromotionReportEnvelope(
+      options({
+        resolver: baseResolver,
+        candidateInputs: [
+          ...INPUTS,
+          {
+            path: registry,
+            kind: 'registry',
+            sha256: sha256Hex(candidateRegistry),
+          },
+        ],
+        reviewEvidence: pins,
+        reviewEngine: {
+          ...engine,
+          review(input) {
+            called = true;
+            expect(
+              input.evidence.map((entry) => ({
+                path: entry.path,
+                base:
+                  entry.base.status === 'present'
+                    ? new TextDecoder().decode(entry.base.bytes)
+                    : 'absent',
+                candidate: new TextDecoder().decode(entry.candidate.bytes),
+              })),
+            ).toEqual([
+              {
+                path: SOURCE_A,
+                base: baseContents[SOURCE_A]!,
+                candidate: CONTENT[SOURCE_A]!,
+              },
+              {
+                path: registry,
+                base: baseContents[registry]!,
+                candidate: candidateRegistry,
+              },
+            ]);
+            expect(input.sourceClosure.completeness).toBe('unverified');
+            return engine.review(input);
+          },
+        },
+      }),
+    );
+    expect(called).toBe(true);
+  });
+
+  test('bounds selected candidate and base bytes, including trusted resolver returns', async () => {
+    const limit = 2 * 1024 * 1024;
+    const candidate = Buffer.from('candidate');
+    const base = Buffer.alloc(limit - candidate.length, 97);
+    const sourceInputs = INPUTS.map((input) =>
+      input.path === SOURCE_A
+        ? { ...input, sha256: sha256Hex(candidate) }
+        : input,
+    );
+    const pin = {
+      path: SOURCE_A,
+      baseRevision: BASE,
+      base: { status: 'present' as const, sha256: sha256Hex(base) },
+      candidateRevision: CANDIDATE,
+      candidateSha256: sha256Hex(candidate),
+    };
+    const ordinary = makeResolver();
+    const requests: number[] = [];
+    let oversized = false;
+    const resolver: PromotionProducerResolver = {
+      ...ordinary,
+      readBlobBounded(revision, path, maxBytes) {
+        requests.push(maxBytes);
+        if (path !== SOURCE_A) throw new Error('unexpected bounded read');
+        return revision === BASE && oversized
+          ? Buffer.alloc(base.length + 1)
+          : revision === BASE
+            ? base
+            : candidate;
+      },
+    };
+    const engine = reviewEngine();
+    let calls = 0;
+    const settings = options({
+      resolver,
+      candidateInputs: sourceInputs,
+      sourceClosure: {
+        paths: [SOURCE_A, SOURCE_B],
+        fingerprint: promotionRelevantInputFingerprint(
+          sourceInputs.filter((input) => input.kind === 'source'),
+        ),
+        provenance: 'trusted-read-only-resolver',
+      },
+      reviewEvidence: [pin],
+      reviewEngine: {
+        ...engine,
+        review(input) {
+          calls++;
+          expect(input.evidence[0]!.base.status).toBe('present');
+          return engine.review(input);
+        },
+      },
+    });
+    await producePromotionReportEnvelope(settings);
+    expect(requests).toEqual([limit, limit - candidate.length]);
+    oversized = true;
+    await expect(
+      producePromotionReportEnvelope(settings),
+    ).rejects.toMatchObject({
+      code: 'INVALID_OPTIONS',
+    });
+    expect(calls).toBe(1);
+
+    const fallback = {
+      ...ordinary,
+      readBlob(revision: string, path: string) {
+        if (path === SOURCE_A)
+          return revision === BASE ? Buffer.alloc(limit) : candidate;
+        return ordinary.readBlob(revision, path);
+      },
+    };
+    await expect(
+      producePromotionReportEnvelope({ ...settings, resolver: fallback }),
+    ).rejects.toMatchObject({ code: 'INVALID_OPTIONS' });
+    expect(calls).toBe(1);
+    await expect(
+      producePromotionReportEnvelope({
+        ...settings,
+        resolver: {
+          ...ordinary,
+          readBlobBounded: () => Buffer.alloc(limit + 1),
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_OPTIONS' });
+    expect(calls).toBe(1);
+  });
+
+  test('rejects wrong revisions, altered or missing base evidence before review', async () => {
+    const pin = {
+      path: SOURCE_A,
+      baseRevision: BASE,
+      base: {
+        status: 'present' as const,
+        sha256: sha256Hex(CONTENT[SOURCE_A]!),
+      },
+      candidateRevision: CANDIDATE,
+      candidateSha256: sha256Hex(CONTENT[SOURCE_A]!),
+    };
+    const engine = reviewEngine();
+    let calls = 0;
+    const review = {
+      ...engine,
+      review(input: Parameters<typeof engine.review>[0]) {
+        calls++;
+        return engine.review(input);
+      },
+    };
+    for (const altered of [
+      { ...pin, baseRevision: MOVED },
+      { ...pin, candidateRevision: MOVED },
+      {
+        ...pin,
+        base: { status: 'present' as const, sha256: sha256Hex('altered') },
+      },
+      { ...pin, candidateSha256: sha256Hex('altered') },
+    ]) {
+      await expect(
+        producePromotionReportEnvelope(
+          options({ reviewEvidence: [altered], reviewEngine: review }),
+        ),
+      ).rejects.toBeInstanceOf(PromotionProducerError);
+    }
+    const resolver = makeResolver();
+    await expect(
+      producePromotionReportEnvelope(
+        options({
+          resolver: {
+            ...resolver,
+            readBlob(revision, path) {
+              if (revision === BASE && path === SOURCE_A)
+                throw new Error('missing');
+              return resolver.readBlob(revision, path);
+            },
+          },
+          reviewEvidence: [pin],
+          reviewEngine: review,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(PromotionProducerError);
+    expect(calls).toBe(0);
+  });
+  test('rejects unsafe or independently mismatched dataset roots before review', async () => {
+    const pin = {
+      path: SOURCE_A,
+      baseRevision: BASE,
+      base: {
+        status: 'present' as const,
+        sha256: sha256Hex(CONTENT[SOURCE_A]!),
+      },
+      candidateRevision: CANDIDATE,
+      candidateSha256: sha256Hex(CONTENT[SOURCE_A]!),
+    };
+    const engine = reviewEngine();
+    let called = false;
+    for (const datasetPath of [
+      '../insights',
+      '/insights',
+      'insights/../other',
+      'insights//other',
+      'other',
+    ]) {
+      await expect(
+        producePromotionReportEnvelope(
+          options({
+            datasetPath,
+            reviewEvidence: [pin],
+            reviewEngine: {
+              ...engine,
+              review(input) {
+                called = true;
+                return engine.review(input);
+              },
+            },
+          }),
+        ),
+      ).rejects.toBeInstanceOf(PromotionProducerError);
+    }
+    expect(called).toBe(false);
+  });
+
+  test('requires independent proof of an added base path', async () => {
+    const pin = {
+      path: SOURCE_A,
+      baseRevision: BASE,
+      base: { status: 'absent' as const },
+      candidateRevision: CANDIDATE,
+      candidateSha256: sha256Hex(CONTENT[SOURCE_A]!),
+    };
+    const engine = reviewEngine();
+    let calls = 0;
+    const review = {
+      ...engine,
+      review(input: Parameters<typeof engine.review>[0]) {
+        calls++;
+        expect(input.evidence[0]!.base).toEqual({
+          status: 'absent',
+          revision: BASE,
+        });
+        return engine.review(input);
+      },
+    };
+    const resolver = makeResolver();
+    for (const isAdded of [
+      undefined,
+      () => false,
+      () => {
+        throw new Error('missing tree');
+      },
+    ]) {
+      await expect(
+        producePromotionReportEnvelope(
+          options({
+            resolver: { ...resolver, isAdded },
+            reviewEvidence: [pin],
+            reviewEngine: review,
+          }),
+        ),
+      ).rejects.toBeInstanceOf(PromotionProducerError);
+    }
+    await producePromotionReportEnvelope(
+      options({
+        resolver: { ...resolver, isAdded: () => true },
+        reviewEvidence: [pin],
+        reviewEngine: review,
+      }),
+    );
+    expect(calls).toBe(1);
+  });
+
+  test('rejects prompt paths even if classified as research or source', async () => {
+    const pin = {
+      path: PROMPT_PATH,
+      baseRevision: BASE,
+      base: {
+        status: 'present' as const,
+        sha256: sha256Hex(CONTENT[PROMPT_PATH]!),
+      },
+      candidateRevision: CANDIDATE,
+      candidateSha256: sha256Hex(CONTENT[PROMPT_PATH]!),
+    };
+    // Keep the required prompt policy while adding an unrelated prompt input.
+    const extra = 'prompts/extra.md';
+    const resolver = makeResolver({ bytes: { [extra]: 'prompt\n' } });
+    for (const kind of ['research-delta', 'source'] as const) {
+      const candidateInputs = [
+        ...INPUTS,
+        { path: extra, kind, sha256: sha256Hex('prompt\n') },
+      ];
+      const sources = candidateInputs.filter(
+        (entry) => entry.kind === 'source',
+      );
+      await expect(
+        producePromotionReportEnvelope(
+          options({
+            resolver,
+            candidateInputs,
+            sourceClosure: {
+              paths: sources.map((entry) => entry.path),
+              fingerprint: promotionRelevantInputFingerprint(sources),
+              provenance: 'trusted-read-only-resolver',
+            },
+            reviewEvidence: [
+              { ...pin, path: extra, candidateSha256: sha256Hex('prompt\n') },
+            ],
+          }),
+        ),
+      ).rejects.toBeInstanceOf(PromotionProducerError);
+    }
+  });
+
+  test('rejects evidence exceeding the aggregate byte limit before review', async () => {
+    const large = 'x'.repeat(1024 * 1024 + 1);
+    const inputs = INPUTS.map((entry) =>
+      entry.path === SOURCE_A ? { ...entry, sha256: sha256Hex(large) } : entry,
+    );
+    const sourceInputs = inputs.filter((entry) => entry.kind === 'source');
+    const engine = reviewEngine();
+    let called = false;
+    await expect(
+      producePromotionReportEnvelope(
+        options({
+          resolver: makeResolver({ bytes: { [SOURCE_A]: large } }),
+          candidateInputs: inputs,
+          sourceClosure: {
+            paths: [SOURCE_A, SOURCE_B],
+            fingerprint: promotionRelevantInputFingerprint(sourceInputs),
+            provenance: 'trusted-read-only-resolver',
+          },
+          reviewEvidence: [
+            {
+              path: SOURCE_A,
+              baseRevision: BASE,
+              base: { status: 'present', sha256: sha256Hex(large) },
+              candidateRevision: CANDIDATE,
+              candidateSha256: sha256Hex(large),
+            },
+          ],
+          reviewEngine: {
+            ...engine,
+            review(input) {
+              called = true;
+              return engine.review(input);
+            },
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(PromotionProducerError);
+    expect(called).toBe(false);
+  });
+
   test('derives every identity from pinned bytes and signs a non-approvable controlled envelope', async () => {
     const envelope = await producePromotionReportEnvelope(options());
     const report = envelope.report;
@@ -392,11 +781,114 @@ describe('trusted promotion producer', () => {
     expect(error.code).toBe('REF_MOVED');
   });
 
-  test('refuses a fake provider when the report is intended for real approval', async () => {
+  test('refuses a real-approval report without authenticated build artifacts', async () => {
     const error = await producerError(
       producePromotionReportEnvelope(options({ intendedUse: 'real-approval' })),
     );
-    expect(error.code).toBe('FAKE_PROVIDER_FOR_REAL_APPROVAL');
+    expect(error.code).toBe('BUILD_IDENTITY_UNAVAILABLE');
+  });
+
+  test('requires independently attested exact build bytes for real reports', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const metadataBytes = Buffer.from(CONTENT[METADATA_PATH]!);
+    const bundleBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+    const targetBindingBytes = Buffer.from(
+      canonicalJson({
+        ...TARGET,
+        metadataVersion: '2026.12.1',
+        metadataSha256: sha256Hex(metadataBytes),
+      }),
+    );
+    const bundlePath = 'build/patches.mpp';
+    const statement = {
+      schemaVersion: 1 as const,
+      target: TARGET,
+      candidateRevision: CANDIDATE,
+      bundle: {
+        path: bundlePath,
+        version: '2026.12.1',
+        sha256: sha256Hex(bundleBytes),
+      },
+      metadata: { path: METADATA_PATH, sha256: sha256Hex(metadataBytes) },
+      targetBinding: {
+        path: BINDING_PATH,
+        sha256: sha256Hex(targetBindingBytes),
+      },
+    };
+    const build = {
+      enrollment: {
+        target: TARGET,
+        publicKeyPem: publicKey
+          .export({ type: 'spki', format: 'pem' })
+          .toString(),
+      },
+      statement,
+      signatureBase64: sign(
+        null,
+        Buffer.from(
+          PROMOTION_BUILD_ATTESTATION_DOMAIN + canonicalJson(statement),
+        ),
+        privateKey,
+      ).toString('base64'),
+      bundleBytes,
+      metadataBytes,
+      targetBindingBytes,
+    };
+    const fallback = makeResolver();
+    const resolver: PromotionProducerResolver = {
+      ...fallback,
+      readBuildArtifacts: () => build,
+      readBlob(revision, file) {
+        if (file === bundlePath) return bundleBytes;
+        if (file === METADATA_PATH) return metadataBytes;
+        if (file === BINDING_PATH) return targetBindingBytes;
+        return fallback.readBlob(revision, file);
+      },
+    };
+    const inputs = INPUTS.map((entry) =>
+      entry.path === BUNDLE_PATH
+        ? { ...entry, path: bundlePath, sha256: sha256Hex(bundleBytes) }
+        : entry,
+    );
+    const request = options({
+      intendedUse: 'real-approval',
+      resolver,
+      candidateInputs: inputs,
+      bundle: { path: bundlePath, version: '2026.12.1' },
+      targetBinding: {
+        path: BINDING_PATH,
+        sha256: sha256Hex(targetBindingBytes),
+      },
+      reviewEngine: reviewEngine({
+        provider: {
+          kind: 'omp',
+          production: true,
+          identityDigest: sha256Hex('omp'),
+        },
+      }),
+    });
+    const envelope = await producePromotionReportEnvelope(request);
+    expect(envelope.report.bundle.sha256).toBe(sha256Hex(bundleBytes));
+    const fake = await producerError(
+      producePromotionReportEnvelope({
+        ...request,
+        reviewEngine: reviewEngine(),
+      }),
+    );
+    expect(fake.code).toBe('FAKE_PROVIDER_FOR_REAL_APPROVAL');
+    const forged = await producerError(
+      producePromotionReportEnvelope({
+        ...request,
+        resolver: {
+          ...resolver,
+          readBuildArtifacts: () => ({
+            ...build,
+            signatureBase64: Buffer.alloc(64).toString('base64'),
+          }),
+        },
+      }),
+    );
+    expect(forged.code).toBe('BUILD_IDENTITY_UNAVAILABLE');
   });
 
   test('keeps an adapter-declared OMP identity non-approvable under controlled use', async () => {

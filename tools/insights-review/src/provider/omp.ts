@@ -18,35 +18,24 @@
 // interpretation is a pure function ({@link interpretWorkerTermination}) so
 // the timeout/lost-result paths can be unit-tested without spawning anything.
 //
-// The attended-only exception is {@link createOmpBenchmarkProvider}: it may
-// spawn the SAME worker script, but only wrapped in `/usr/bin/sandbox-exec`
-// with a {@link buildWorkerSandboxProfile} profile, and only after the
-// synthetic sandbox probe has passed on this host. It never weakens the
-// worker's own execution gate — the worker still refuses provider sessions
-// until plan 17 completes — so a benchmark spawn today exercises the sandbox
-// boundary and fails honestly rather than reaching a provider.
+// Attended benchmark execution is also blocked: session startup may discover
+// unselected providers, including network and OAuth activity not authorized by
+// the operator. A sandbox indication does not constrain that discovery.
 //
 // The SDK is imported dynamically only when an option object or worker
 // session is actually constructed, so importing this module (for tests or
 // fake-provider runs) never loads the coding agent.
 
 import {
-  accessSync,
-  constants as fsConstants,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { runSandboxProbe, type SandboxProbeReport } from '../sandbox-probe';
-// Profile construction is authored-time known; a missing profile module must
-// fail the build, not a running benchmark job.
-import { buildWorkerSandboxProfile } from './sandbox-profile';
+import type { SandboxProbeReport } from '../sandbox-probe';
 import type {
   CreateAgentSessionOptions,
   CustomTool,
@@ -76,9 +65,10 @@ export const OMP_EXECUTION_BLOCKED =
 /**
  * Returned by every production dispatch until the execution boundary exists.
  * Deliberately unconditional: no environment variable, config field, or
- * caller-supplied option may turn real provider execution on early. The worker
- * calls this too, so pointing any harness at `omp-worker.ts` still cannot make
- * a provider request.
+ * caller-supplied option may turn real provider execution on early. Every
+ * worker job without the parent's attended `sandbox-exec` indication consults
+ * this too, so pointing a harness at `omp-worker.ts` does not by itself reach
+ * a provider.
  */
 export function ompExecutionBlocker(): string | null {
   return OMP_EXECUTION_BLOCKED;
@@ -203,9 +193,16 @@ function failedResult(
  * capability from the worker process.
  *
  * When `budget` is supplied, the returned options also install the SDK's
- * pre-dispatch hook: every main-loop request (retries included) consumes one
- * unit and the request is refused once the attempt limit is reached. This is a
- * real cap, unlike the post-hoc output-token check.
+ * pre-dispatch hook: every main-loop request (retries included) must target the
+ * exact model identity the configured selector names, consumes one unit, and is
+ * refused once the attempt limit is reached. This is a real cap, unlike the
+ * post-hoc output-token check.
+ *
+ * The returned settings are the operator's effective settings with automatic
+ * compaction, auto-learn and context promotion disabled, prewalk and
+ * auto-parallel classification off, and judge/Spotlight calls restricted to
+ * the session provider. Those settings can issue provider requests outside the
+ * main-loop dispatch hook; the restrictions are an in-memory overlay.
  */
 export async function buildSessionOptions(
   request: ProviderJobRequest,
@@ -217,13 +214,44 @@ export async function buildSessionOptions(
   // A static import is forbidden here: importing this module (for tests or
   // fake-provider runs) must not load the pinned SDK. The module is a literal
   // pinned dependency, so the dynamic import is the deliberate boundary.
-  const { SessionManager } = await import('@oh-my-pi/pi-coding-agent');
+  const { SessionManager, Settings, getAgentDir } =
+    await import('@oh-my-pi/pi-coding-agent');
+  // Automatic compaction can send provider requests on a side transport that
+  // is not covered by `assertDispatchModel`, potentially with a different
+  // model. The worker has no need for compaction (one bounded job dir), so an
+  // operator-settings overlay disables it through the SDK's own switch. The
+  // overlay preserves the rest of the operator's effective settings.
+  const baseSettings = await Settings.init({
+    cwd: process.cwd(),
+    agentDir: getAgentDir(),
+  });
+  const settings = baseSettings.overlay({
+    'compaction.enabled': false,
+    // Auto-learn can nudge the model into extra provider turns after a stop.
+    'autolearn.enabled': false,
+    // Promotion can switch models on overflow; `disableModelFallback` already
+    // guards it, and the explicit switch keeps the option stack consistent.
+    'contextPromotion.enabled': false,
+    // Judge and Spotlight calls use separate SDK transports that bypass the
+    // main-loop dispatch hook. Restrict both to the session's own provider so
+    // an auxiliary request cannot reach an unauthorized provider configuration;
+    // Mistral auxiliary requests still inherit the validated provider controls.
+    'models.noJudge': true,
+    'models.noSpotlight': true,
+    // Prewalk and auto-parallel classifiers also judge in the background; the
+    // worker has no need for delegated planning inside one bounded review.
+    'prewalk.enabled': false,
+    'prewalk.auto': 'off',
+    'task.autoParallel': 'off',
+  });
   // A non-finite or negative limit admits no request rather than an unbounded
   // number. The caller validates the same value before creating a session.
   const maxRequests = Number.isFinite(request.limits.maxRequests)
     ? Math.max(0, Math.floor(request.limits.maxRequests))
     : 0;
   return {
+    // Operator settings with automatic compaction disabled; see above.
+    settings,
     // The worker process starts in its own job directory (both the production
     // spawn and the attended sandboxed spawn use it as the process cwd). Pin
     // the session to that directory: provider.workDir is the *parent* of the
@@ -266,9 +294,26 @@ export async function buildSessionOptions(
     ...(budget === undefined
       ? {}
       : {
-          assertDispatchModel: () => {
+          assertDispatchModel: (model) => {
             if (budget.used + 1 > maxRequests) {
               throw new Error(OMP_REQUEST_LIMIT_EXCEEDED);
+            }
+            // A side or retried request must stay on the exact model the
+            // configured selector resolved to. The SDK calls this only for
+            // main-loop requests; refusing a mismatch prevents any different
+            // provider/model from being dispatched under this session.
+            const colon = selector.selector.indexOf(':');
+            const expected =
+              colon === -1
+                ? selector.selector
+                : selector.selector.slice(0, colon);
+            const actual = model.provider
+              ? `${model.provider}/${model.id}`
+              : model.id;
+            if (actual !== expected) {
+              throw new Error(
+                'dispatch model does not match the configured selector',
+              );
             }
             budget.used += 1;
           },
@@ -376,18 +421,13 @@ const MAX_WORKER_RESULT_BYTES = 256 * 1024;
  */
 const REAL_WORKER_PATH = join(import.meta.dir, 'omp-worker.ts');
 
-/** Pinned macOS sandbox loader. Deliberately not configurable in production. */
-const SANDBOX_EXEC_PATH = '/usr/bin/sandbox-exec';
-
 /** ISO 8601 with a UTC offset; `Date.parse` alone admits too many shapes. */
 const ISO_8601_TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /**
- * Operator authorization carried by the benchmark provider. This is an
- * attestation for the command log and the worker's sandbox log line, not an
- * authentication secret: attendance itself is the control, and the factory
- * still refuses to start unless the sandbox boundary verifies.
+ * Operator attendance attestation. It does not enable the currently blocked
+ * benchmark provider.
  */
 export interface OmpBenchmarkAuthorization {
   readonly kind: 'operator-attended-benchmark';
@@ -395,9 +435,8 @@ export interface OmpBenchmarkAuthorization {
 }
 
 /**
- * Job-field the benchmark provider writes so the spawned worker can log HOW it
- * was started. Logging only: the worker never branches on this field, and
- * {@link ompExecutionBlocker} stays unconditional inside the worker.
+ * Job-field for recording how a worker was started. It does not bypass the
+ * worker's execution blocker.
  */
 export interface WorkerSandboxIndication {
   readonly kind: 'sandbox-exec';
@@ -438,48 +477,16 @@ export type OmpBenchmarkProfileBuilder = (options: {
 }) => { readonly profile: string; readonly limitations: readonly string[] };
 
 /**
- * Attended-only dependency seams. The benchmark command passes nothing; tests
- * inject handles so no process, probe, or profile ever runs. None of these
- * seams can enable provider execution: the worker's own gate stays
- * unconditional regardless of how the worker was started.
+ * Legacy benchmark dependency seams. The disabled factory never invokes them.
  */
 export interface OmpBenchmarkDeps {
-  /** Stands in for `Bun.spawn`; captures the sandboxed spawn plan. */
+  /** Optional process seam; never invoked while blocked. */
   readonly spawnImpl?: OmpBenchmarkSpawn;
-  /** Stands in for the real synthetic probe; defaults to `runSandboxProbe`. */
+  /** Optional probe seam; never invoked while blocked. */
   readonly probeImpl?: () => SandboxProbeReport;
-  /** Stands in for the real profile builder; defaults to dynamic import. */
+  /** Optional profile seam; never invoked while blocked. */
   readonly profileImpl?: OmpBenchmarkProfileBuilder;
-  /** Pinned default; tests point it at a missing path to simulate absence. */
   readonly sandboxExecPath?: string;
-}
-
-/**
- * Fails closed unless the host can provide the sandbox loader: macOS plus an
- * executable file at the pinned path. Returned as a refusal string so both the
- * factory (throw) and dispatch (failed result) can use one check.
- */
-function sandboxExecRefusal(path: string): string | null {
-  if (process.platform !== 'darwin') {
-    return `benchmark provider refuses to start: sandbox-exec requires macOS (platform is ${process.platform})`;
-  }
-  try {
-    accessSync(path, fsConstants.X_OK);
-    if (!statSync(path).isFile()) throw new Error('not a regular file');
-    return null;
-  } catch {
-    return `benchmark provider refuses to start: sandbox-exec is not available or not executable at ${path}`;
-  }
-}
-
-/**
- * The probe is the only verified evidence that this host's sandbox-exec
- * actually denies reads/writes/network and permits the designated output.
- * Anything short of `restricted` means "no sandbox claim", so the provider
- * refuses to exist rather than spawning unsandboxed workers.
- */
-function probeRefusal(report: SandboxProbeReport): string {
-  return `benchmark provider refuses to start: the synthetic sandbox probe did not pass on this host (status: ${report.status}); see sandbox-probe failures for the explicit reasons`;
 }
 
 function assertBenchmarkAuthorization(auth: OmpBenchmarkAuthorization): void {
@@ -502,19 +509,6 @@ function assertBenchmarkAuthorization(auth: OmpBenchmarkAuthorization): void {
       'benchmark authorization authorizedAtIso must be a valid ISO 8601 timestamp',
     );
   }
-}
-
-/** Default spawn: same shape as the production worker spawn, never piped. */
-function defaultBenchmarkSpawn(
-  plan: OmpBenchmarkSpawnPlan,
-): OmpBenchmarkWorkerHandle {
-  return Bun.spawn({
-    cmd: [...plan.cmd],
-    cwd: plan.cwd,
-    env: plan.env,
-    stdout: 'ignore',
-    stderr: 'ignore',
-  });
 }
 
 /**
@@ -641,7 +635,12 @@ export async function createOmpProvider(
     kind: 'omp',
     async run(request: ProviderJobRequest): Promise<ProviderJobResult> {
       if (disposed) return failedResult('provider is disposed');
-      // Fails closed before validating the request or touching the filesystem.
+      if (request.limits.maxOutputTokens === null) {
+        return failedResult(
+          'an output token ceiling is required for production provider runs',
+        );
+      }
+      // Fails closed before touching the filesystem.
       // Unconditional today: no environment variable, config field, or extra
       // argument can enable real execution. If execution is blocked, no
       // process starts, so the zero counters below are exact absence of use
@@ -805,209 +804,16 @@ async function awaitWorkerOutcome(
 }
 
 /**
- * Attended-only benchmark provider (plan 08/17 bridge).
- *
- * This is the ONLY code path allowed to spawn {@link REAL_WORKER_PATH} today.
- * It exists so the benchmark command can exercise the real worker boundary,
- * under constraints the production provider never had:
- *
- * - Construction refuses (throws, operator-visible before any work) unless
- *   operator attendance is attested ({@link OmpBenchmarkAuthorization}),
- *   `sandbox-exec` is present and executable at the pinned path on macOS, and
- *   the synthetic probe (`runSandboxProbe`) reports `restricted` on this host.
- * - Every job runs the worker as
- *   `sandbox-exec -f <profile> bun omp-worker.ts <job> <result>` where the
- *   profile is built per job by `buildWorkerSandboxProfile` from
- *   `./sandbox-profile`: default-deny, write only under the job directory,
- *   read-only access to the workspace SDK sources and the operator's OMP auth
- *   directory (`~/.omp`), Bun pinned as the only executable. `TMPDIR` is
- *   pointed inside the job directory so SDK temporary writes stay inside the
- *   only writable path the profile admits.
- * - Results map through the exact same parent-side pipeline as the production
- *   provider ({@link awaitWorkerOutcome} → {@link interpretWorkerTermination}):
- *   timeout kill, bounded result read, usage normalization, and the
- *   costUnknown/lower-bound honesty rules. A nonzero worker exit — including
- *   `sandbox-exec` rejecting the profile — maps to a failed result, never a
- *   retry.
- *
- * What this does NOT do: weaken the worker's execution gate. The worker still
- * consults {@link ompExecutionBlocker} and refuses provider sessions, so a
- * benchmark spawn today yields failed results carrying
- * {@link OMP_EXECUTION_BLOCKED} — the sandbox boundary and harness are
- * exercised honestly while plan 17's remaining boundary (pre-request output
- * ceiling) is still missing. The sandbox indication written into the job file
- * is logging only inside the worker.
- *
- * The `deps` seams exist for unit tests and attended diagnostics only: they
- * substitute process handles, probe reports, profile builders, and the
- * sandbox-exec path. They cannot enable provider execution, and the benchmark
- * command passes none of them.
+ * Attended benchmarks remain disabled until SDK startup and discovery are
+ * proven not to make unauthorized provider or OAuth requests.
  */
 export async function createOmpBenchmarkProvider(
-  config: ReviewConfig,
+  _config: ReviewConfig,
   auth: OmpBenchmarkAuthorization,
-  deps: OmpBenchmarkDeps = {},
+  _deps: OmpBenchmarkDeps = {},
 ): Promise<ReviewProvider> {
   assertBenchmarkAuthorization(auth);
-  const sandboxExecPath = deps.sandboxExecPath ?? SANDBOX_EXEC_PATH;
-  const initialRefusal = sandboxExecRefusal(sandboxExecPath);
-  if (initialRefusal !== null) throw new Error(initialRefusal);
-  const probe = (deps.probeImpl ?? runSandboxProbe)();
-  if (probe.status !== 'restricted') throw new Error(probeRefusal(probe));
-
-  const workDir = resolve(config.provider.workDir);
-  const spawnImpl = deps.spawnImpl ?? defaultBenchmarkSpawn;
-  const profileBuilder = deps.profileImpl;
-  // Seatbelt matches the resolved vnode, so grant and exec the realpath of
-  // the running Bun binary, never a symlinked path.
-  const bunPath = realpathSync(process.execPath);
-  const active = new Set<OmpBenchmarkWorkerHandle>();
-  let disposed = false;
-
-  return {
-    kind: 'omp',
-    async run(request: ProviderJobRequest): Promise<ProviderJobResult> {
-      if (disposed) return failedResult('provider is disposed');
-      // The precondition can lapse between construction and dispatch (the
-      // binary unmounted, permissions changed); refuse this job rather than
-      // spawn unsandboxed. Re-probing per job is not free, so the probe stays
-      // a construction-time gate and this check stays cheap and deterministic.
-      const lapsedRefusal = sandboxExecRefusal(sandboxExecPath);
-      if (lapsedRefusal !== null) return failedResult(lapsedRefusal);
-      if (
-        !Number.isFinite(request.limits.wallTimeMs) ||
-        request.limits.wallTimeMs <= 0
-      ) {
-        return failedResult(
-          'wall time limit must be a positive number of milliseconds',
-        );
-      }
-      const selector = config.provider.roles[request.role];
-      if (!selector)
-        return failedResult(
-          `no model selector configured for role ${request.role}`,
-        );
-      const maxRequests = Number.isFinite(request.limits.maxRequests)
-        ? Math.max(0, Math.floor(request.limits.maxRequests))
-        : 0;
-
-      mkdirSync(workDir, { recursive: true });
-      // Canonicalize the job directory: seatbelt matches literal profile
-      // paths against real paths (macOS /var -> /private/var), and the worker
-      // must start with a cwd inside a readable profile root.
-      const jobDir = realpathSync(mkdtempSync(join(workDir, 'job-')));
-      const jobPath = join(jobDir, 'job.json');
-      const resultPath = join(jobDir, 'result.json');
-      const profilePath = join(jobDir, 'worker-sandbox.sb');
-      const tmpDir = join(jobDir, 'tmp');
-      let proc: OmpBenchmarkWorkerHandle | undefined;
-      try {
-        writeFileSync(
-          jobPath,
-          JSON.stringify({
-            request,
-            config,
-            selector,
-            sandbox: {
-              kind: 'sandbox-exec',
-              authorizedAtIso: auth.authorizedAtIso,
-            } satisfies WorkerSandboxIndication,
-          }),
-          'utf8',
-        );
-
-        let profile: {
-          readonly profile: string;
-          readonly limitations: readonly string[];
-        };
-        try {
-          profile = (profileBuilder ?? buildWorkerSandboxProfile)({
-            jobDir,
-            // The pinned workspace: node_modules/@oh-my-pi/* lives here.
-            workspaceRoot: resolve(import.meta.dir, '..', '..'),
-            ompHomeDir: join(homedir(), '.omp'),
-            bunPath,
-          });
-        } catch (error) {
-          return failedResult(
-            `sandbox profile could not be built: ${
-              redactDiagnostic(
-                error instanceof Error ? error.message : String(error),
-              ) ?? 'unknown error'
-            }`,
-          );
-        }
-        if (
-          typeof profile.profile !== 'string' ||
-          profile.profile.length === 0
-        ) {
-          return failedResult(
-            'sandbox profile could not be built: builder produced no profile text',
-          );
-        }
-        writeFileSync(profilePath, profile.profile, 'utf8');
-        mkdirSync(tmpDir, { recursive: true });
-
-        // Worker output is never captured (see the production spawn comment):
-        // stdout/stderr are ignored so nothing the SDK prints can reach logs.
-        proc = spawnImpl({
-          cmd: [
-            sandboxExecPath,
-            '-f',
-            profilePath,
-            bunPath,
-            REAL_WORKER_PATH,
-            jobPath,
-            resultPath,
-          ],
-          // The profile permits reading the job directory only; starting
-          // bun anywhere else (for example the parent workDir) fails closed
-          // with a current-directory read denial.
-          cwd: jobDir,
-          env: {
-            ...workerEnvironment(),
-            TMPDIR: tmpDir,
-            TMP: tmpDir,
-            TEMP: tmpDir,
-          },
-        });
-        active.add(proc);
-        return await awaitWorkerOutcome(proc, resultPath, {
-          role: request.role,
-          selector: selector.selector,
-          wallTimeMs: request.limits.wallTimeMs,
-          maxRequests,
-        });
-      } catch {
-        return failedResult(
-          'worker process failed',
-          proc ? 1 : 0,
-          proc !== undefined,
-        );
-      } finally {
-        if (proc) {
-          if (proc.exitCode === null) {
-            try {
-              proc.kill('SIGKILL');
-            } catch {
-              // Already exited.
-            }
-          }
-          active.delete(proc);
-        }
-        rmSync(jobDir, { recursive: true, force: true });
-      }
-    },
-    async dispose(): Promise<void> {
-      disposed = true;
-      for (const proc of active) {
-        try {
-          proc.kill('SIGKILL');
-        } catch {
-          // Already exited.
-        }
-      }
-      active.clear();
-    },
-  };
+  throw new Error(
+    'benchmark provider is disabled: SDK background discovery and OAuth requests are not constrained',
+  );
 }

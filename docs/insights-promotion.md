@@ -1,13 +1,12 @@
 # Insights promotion gate: implementation and configuration
 
-Status: **offline control plane, trusted input derivation and a runnable
-single-instance service entrypoint implemented; not deployed or enforced**. This document
-describes the promotion-gate modules that exist in the repository, the exact
-inputs a deployment must supply, and what remains disabled. It does not describe
-applied repository settings. No live service, run, required check or production
-provider currently exists: no host, credential, workflow or GitHub App
-installation executes this code, and no merge or approval has been performed
-through it.
+Status: **partial implementation; not ready to deploy or enforce**. The
+repository contains report and GitHub App components, authenticated build
+artifact verification, and a single-instance webhook service with local report
+ingestion and periodic reconciliation. Production report generation and
+automated ingestion remain incomplete; the production OMP adapter is blocked.
+No host, credential, workflow or GitHub App installation executes this code,
+and no merge or approval has been performed through it.
 
 Canonical policy is in [`../insights/AGENTS.md`](../insights/AGENTS.md) and
 [`../.github/AGENTS.md`](../.github/AGENTS.md); proposed repository protections
@@ -54,12 +53,11 @@ Trust boundaries:
 `scripts/insights/promotion-inputs.ts` is the offline bridge between a real
 checkout and the pure promotion contract. It exports:
 
-- `derivePromotionCandidateInputs` — resolves the exact candidate/base
-  revisions from local Git, requires the candidate to descend from the base,
-  rejects an identical pair, enumerates the diff, pins the fixed metadata,
-  bundle, target binding, prompt/schema/model/policy and registry inputs plus
-  the affected source closure from immutable Git objects, and fails closed on
-  missing, deleted, moved or mismatched relevant inputs.
+- `derivePromotionCandidateInputs` — resolves candidate/base revisions from
+  local Git, checks ancestry, pins relevant inputs and verifies enrolled
+  build-signed `.mpp`, metadata and target-binding bytes for production. The
+  signature authenticates the builder's assertion, not build isolation or
+  source-closure completeness.
 - `createGitPromotionProducerResolver` — read-only `PromotionProducerResolver`
   over local Git objects (`resolveBranch`, `readBlob`).
 - `createPromotionValidatorAdapter` — synchronous producer validator that
@@ -71,18 +69,82 @@ checkout and the pure promotion contract. It exports:
   report verifier compares against, computing both fingerprints through the
   report contract so the helper cannot drift from verification.
 
-It performs no network, GitHub API, provider or GitHub App call. The service
-entrypoint wires this derivation, the validator adapter and a GitHub check
-prerequisite resolver into `PromotionApp`.
+The service wires this derivation, the validator and a GitHub check resolver
+into `PromotionApp`. The independent builder and its protected artifact
+transport must be provisioned separately.
 
 ```bash
 bun run promotion:serve --config <protected-config.json>
 bun run promotion:revalidate --config <protected-config.json>
+bun scripts/insights/promotion-service.ts ingest --config <protected-config.json> --report <private-envelope.json>
 ```
 
-`serve` requires exactly one running instance and a drained previous instance;
-the in-process publication writer is not cross-process fencing. See
-"Required configuration" for every field and external protection.
+Local ingestion verifies a signed envelope and never approves it. With the
+service running, an optional group-restricted Unix socket also accepts:
+
+```bash
+bun scripts/insights/promotion-service.ts submit --socket <handoff-directory>/report.sock --report <private-envelope.json>
+```
+
+The submitter does not load the service configuration or open its database.
+On `ovh`, a Linux cross-user test exercised the real socket and submit CLI with
+a stubbed gate app: group members could submit, another user could not connect,
+and the submitter could not read a synthetic private service configuration.
+The fixture did not test signatures, GitHub or durable storage across users.
+There is no HTTP report-ingestion route. The service and offline CLI take the
+local database-writer lock; after an unclean exit, remove a stale lock only
+after confirming that every old writer has stopped.
+
+To enable the separate socket, configure both `handoffDirectory` and
+`handoffGroupId`. Provision a dedicated group and add both service and submitter
+identities before starting them; the unprivileged service must be able to set
+that group on the directory and socket. Every ancestor must be traversable by
+the submitter, and the parent must be service-owned and not group/world writable.
+All group members can connect; signer enrollment authenticates reports. Keep the
+service configuration, GitHub App key and database inaccessible to that group.
+
+After an unclean exit, the service refuses to reclaim an existing handoff
+directory automatically. Stop and confirm every prior writer and service using
+it has terminated, then verify the path is a real directory (not a symlink),
+owned by the service user with mode `0700` or `0710`, and remove only a verified
+`report.sock` followed by the empty directory with `rmdir`. Never remove it
+recursively or reuse a directory with an unexpected owner or mode.
+
+### Provider authorization for a future attended test
+
+Mistral requests are authorized only against the operator's **Vibe Code**
+balance. The operator supplied this OMP `models.yml` configuration:
+
+```yaml
+mistral:
+  compat:
+    extraBody:
+      metadata:
+        call_source: vibe_code
+  headers:
+    User-Agent: mistral-client-python/Mistral-Vibe/3.1.5
+```
+
+The isolated adapter pins the official Mistral endpoint, requires the
+`openai-completions` transport that applies `compat.extraBody`, refuses
+transport, discovery, API, endpoint and compaction overrides, and requires a
+concrete credential provenance. It refuses case-variant `mistral` provider ids,
+configured `apiKey`/`authHeader` overrides, credential-bearing headers, and
+model-level header/compat overrides that could change the markers. Role
+selectors may not use `:auto`, and the session overlays restrict judge and
+Spotlight calls to the session provider while disabling prewalk and
+auto-parallel classification; those auxiliary requests are not fully counted by
+the main-loop request cap. An offline transport test exercises the real SDK
+request path with an injected fetch and checks the URL, exact `User-Agent` and
+`metadata.call_source` together; it makes no network request. That proves the
+adapter emits both markers for that request, not that Mistral bills the Vibe
+Code balance. Both production and attended execution are blocked: SDK registry
+discovery can send requests before the provider controls are verified. Live
+billing and production sandbox isolation remain unverified.
+
+The first authorized experiment is one attended review with no preset token
+limit. Record its usage and outcome before choosing settings for subsequent
+runs; do not run bulk reviews as the first experiment.
 
 ## Required configuration
 
@@ -97,6 +159,7 @@ the in-process publication writer is not cross-process fencing. See
 | App private key          | `privateKeyPem`, PKCS#8 or PKCS#1 RSA PEM; never committed                                                                     |
 | Repository               | `repository`, exact canonical `owner/name`                                                                                     |
 | Installation permissions | `checks: write`, `contents: read`, `issues: write`, `metadata: read`, `pull_requests: write`; the client rejects extras/misses |
+| Trusted check App ID     | `trustedCheckAppId`, positive numeric ID of the App that produces prerequisite checks                                          |
 | API origin               | fixed `https://api.github.com`, API version `2022-11-28`; not configurable                                                     |
 
 The installation token must be scoped to exactly the configured repository.
@@ -118,12 +181,11 @@ protected-branch write authority.
 - `leaseHolderId` — stable non-empty identity (≤200 chars) for the durable
   target lease. Missing means no GitHub writes and gate failure
   `LEASE_UNAVAILABLE`.
-- `resolveCurrentState` — trusted resolver rebuilt from repository/tooling, not
-  from the report. Missing fails closed with
-  `CURRENT_STATE_RESOLVER_MISSING`. `derivePromotionCurrentState` and the Git
-  and validator adapters in `promotion-inputs` supply the derivation from
-  trusted inputs; wiring them as this resolver belongs to the service
-  entrypoint being added. Until that wiring runs, the gate still fails closed.
+- `resolveCurrentState` — resolver rebuilt from repository/tooling, not solely
+  from the report. Missing fails closed with `CURRENT_STATE_RESOLVER_MISSING`.
+  The service supplies a resolver, but its artifact input assumptions do not
+  yet match the normal build and evidence and engine identities still come
+  from the signed report.
 - `resolvePrerequisites` — trusted per-candidate prerequisite check state.
   Missing or failed fails closed.
 - `publicationWriter` — deployment-enforced single-writer `serialize` boundary.
@@ -141,10 +203,8 @@ The producer requires `signer: { signerId, privateKeyPem }` where the key is a
 **dedicated Ed25519 producer key**, not a GitHub App or installation token.
 Missing signer fails with `SIGNER_UNAVAILABLE`.
 
-The store and envelope verifier require a protected `PromotionSignerEnrollment`
-loaded from an operator-custodied file outside Git. The modules do not define or
-read that path; choose a private path with deployment-only access. Its exact
-shape is:
+The service loads protected `PromotionSignerEnrollment` from `enrollmentPath`,
+outside Git and accessible only to its operator. Its shape is:
 
 ```json
 {
@@ -171,6 +231,31 @@ shape is:
 target scopes listed; a report for another repository, branch pair or channel
 fails verification. Duplicate signer IDs or public keys, a private key in the
 enrollment, unknown signer IDs and revoked keys/digests fail closed.
+
+The service rechecks both report and build enrollments during ingestion and
+revalidation. A detected change or unreadable file blocks further verification
+until the service is restarted with the updated protected configuration.
+
+### Build authority and artifacts
+
+The separate build authority uses a different Ed25519 key from every report
+signer. Configure `buildEnrollmentPath` as a protected JSON file containing
+only `{"publicKeyPem":"..."}` and `buildArtifactDirectory` as a protected
+directory outside the checkout. For each candidate revision, the service reads:
+
+```text
+<buildArtifactDirectory>/<candidate-sha>/
+  statement.json
+  signature.txt
+  bundle.mpp
+  metadata.json
+  binding.json
+```
+
+The builder signs the exact target, candidate revision and output digests.
+Verification rejects missing or altered bytes and a reused signer key. The
+signature authenticates the builder's assertion; operators must establish the
+build environment and provenance separately.
 
 ### SQLite store
 
@@ -200,8 +285,8 @@ rejected or ignored.
 
 ### Webhook endpoint
 
-The code verifies a request but does not serve HTTP. The deployment must
-provision an HTTPS endpoint URL and forward to `handlePush`/`handleWebhook`:
+The service exposes `POST /webhook`; a deployment must provision HTTPS and
+forward requests to it:
 
 - GitHub webhook secret must equal `webhookSecret`; `X-Hub-Signature-256` is
   checked over the **exact raw request body** before JSON parsing.
@@ -212,7 +297,7 @@ provision an HTTPS endpoint URL and forward to `handlePush`/`handleWebhook`:
   inference or provider work. GitHub is the only intended source; keep the URL
   and secret in the deployment secret store.
 
-No endpoint URL or route is implemented in this repository.
+No public endpoint or deployment is configured.
 
 ### Report validity window
 
@@ -240,9 +325,10 @@ carry-forward comparison are required after expiry.
   live approver authorization. Missing, stale, invalid, errored, non-production
   or unapproved states publish `failure` with explicit reasons. Work in flight
   publishes `in_progress`.
-- Only a signed `real-approval` report from a production `omp` provider is
-  approvable. `controlled-test` or fake-provider reports fail with
-  `NON_PRODUCTION_REPORT`.
+- Real approval requires a signed report declaring a production `omp` provider.
+  This declaration is supplied by the adapter; the signature alone does not
+  prove which provider ran. `controlled-test` or fake-provider reports fail
+  with `NON_PRODUCTION_REPORT`.
 - The only accepted command is exactly
   `/insights-approve report=rpt-<64 hex> fingerprint=<64 hex>` on the dashboard
   PR. The actor must be a human `User` whose freshly read repository permission
@@ -287,8 +373,8 @@ result.
 | Approval comment edited/deleted or author changed    | Live revalidation returns `APPROVAL_COMMENT_*` and the gate fails                                                  | Re-issue the exact command as the recorded approver; do not edit an existing approval comment.                              |
 | Relevant input or target binding changed             | Prior approval invalidated; new fingerprint required                                                               | Produce a fresh report and approve the new report/fingerprint.                                                              |
 | Unrelated `dev`/`main` revision moved                | Fresh report/check bound to exact candidate/base; approval carries forward only on an exact fingerprint comparison | No new command if comparison matches; otherwise re-approve.                                                                 |
-| Signer lost/compromised                              | Producer `SIGNER_UNAVAILABLE`; verification fails                                                                  | Rotate the producer key, enroll the new public key, revoke the old signer/digest, reissue the report.                       |
-| GitHub rate limit or transport failure               | Typed `github_rate_limit`/`github_transport`; fail closed                                                          | Wait for reset/retry after the outage; no cached success is used.                                                           |
+| Signer lost/compromised                              | Verification fails after the key is revoked                                                                        | Revoke the signer/digest, enroll a new public key and reissue the report.                                                   |
+| GitHub rate limit or transport failure               | Typed `github_rate_limit`/`github_transport`; reconciliation cannot establish a fresh result                       | Restore access and reconcile; an earlier published success may remain until updated, so do not rely on this gate yet.       |
 | Two open dashboards or duplicate bot comments        | Configuration error; no ambiguous update                                                                           | Close/merge all but the canonical PR and delete duplicate bot comments, then reconcile.                                     |
 | Publication serialization unresolved                 | Gate cannot claim serialized publication                                                                           | Supply a real deployment-enforced single-writer boundary; an in-process mutex is insufficient.                              |
 
@@ -299,6 +385,25 @@ or a fresh report plus approval, depending on the failure; it is never a direct
 protected-branch write.
 
 ## Disabled today
+
+Do not enable this gate or make its check required yet. Independent review
+identified these additional implementation blockers:
+
+- **Report ingestion:** a separate-user Linux fixture exercised the real socket
+  and CLI with a stubbed app, but a signed, durable producer-to-service run
+  across separate identities has not been verified.
+- **Build and validator provenance:** the service verifies signed actual `.mpp`,
+  metadata and target-binding bytes against an enrolled builder. A signature
+  proves the builder's assertion, not that the build was isolated. Source
+  selectors can omit dependencies, and complete validator identity is not yet
+  established.
+- **Check and recovery correctness:** the service revalidates periodically, but
+  a GitHub outage can prevent it from replacing an earlier success. A
+  single-writer local lock does not coordinate different hosts or databases.
+- **Provider provenance:** production-provider identity is an adapter assertion,
+  not independently verified evidence that the provider ran. The actual OMP
+  adapter, authorized Vibe Code configuration, sandbox and benchmark must be
+  implemented and verified before real reviews.
 
 - **Production OMP execution:** `OMP_EXECUTION_BLOCKED`. No production provider
   credential, sandbox/OS-isolation verification or benchmark authorization

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { cpSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   assertPromotionReportMatchesDerivedInputs,
@@ -8,6 +9,8 @@ import {
   derivePromotionCandidateInputs,
   derivePromotionCurrentState,
   PROMOTION_VALIDATOR_VERSION,
+  PROMOTION_BUILD_ATTESTATION_DOMAIN,
+  verifyPromotionBuildArtifacts,
   PromotionInputsError,
 } from './promotion-inputs';
 import type { PromotionInputDerivationOptions } from './promotion-inputs';
@@ -22,6 +25,7 @@ import {
   promotionRelevantInputFingerprint,
 } from '../../tools/insights-review/src/promotion-report';
 import { sha256Hex } from '../../tools/insights-review/src/paths';
+import { producePromotionReportEnvelope } from '../../tools/insights-review/src/promotion-producer';
 
 const REPOSITORY = 'owner/repo';
 const TARGET = {
@@ -169,7 +173,13 @@ function seed(repo: FixtureRepo, version = '1.2.3'): void {
     }),
   );
   repo.write(PROMPT_PATH, 'prompt policy v1\n');
-  repo.write(SCHEMA_PATH, '{"schema":"insights"}\n');
+  repo.write(
+    SCHEMA_PATH,
+    readFileSync(
+      new URL('../../insights/schema/contract.schema.json', import.meta.url),
+      'utf8',
+    ),
+  );
   repo.write(MODEL_PATH, '{"model":"omp-default"}\n');
   repo.write(SOURCE_PATH, 'class App\n');
   repo.write(SHARED_SOURCE_PATH, 'object Common\n');
@@ -181,6 +191,7 @@ function options(
 ): PromotionInputDerivationOptions {
   return {
     repositoryRoot: repo.path,
+    controlledTestOnlyGitBuild: true,
     target: { ...TARGET },
     metadataPath: METADATA_PATH,
     bundlePath: BUNDLE_PATH,
@@ -225,6 +236,286 @@ function inputError(run: () => unknown): PromotionInputsError {
   }
   throw new Error('expected promotion input derivation to fail closed');
 }
+
+describe('authenticated promotion build artifacts', () => {
+  test('binds the candidate, enrolled target and exact generated output bytes', () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const metadataBytes = Buffer.from(
+      canonicalJson({ version: '1.2.3', patches: [] }),
+    );
+    const bundleBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+    const targetBindingBytes = Buffer.from(
+      canonicalJson({
+        ...TARGET,
+        metadataVersion: '1.2.3',
+        metadataSha256: sha256Hex(metadataBytes),
+      }),
+    );
+    const statement = {
+      schemaVersion: 1 as const,
+      target: TARGET,
+      candidateRevision: 'a'.repeat(40),
+      bundle: {
+        path: 'build/patches.mpp',
+        version: '1.2.3',
+        sha256: sha256Hex(bundleBytes),
+      },
+      metadata: { path: METADATA_PATH, sha256: sha256Hex(metadataBytes) },
+      targetBinding: {
+        path: BINDING_PATH,
+        sha256: sha256Hex(targetBindingBytes),
+      },
+    };
+    const signatureBase64 = sign(
+      null,
+      Buffer.from(
+        PROMOTION_BUILD_ATTESTATION_DOMAIN + canonicalJson(statement),
+      ),
+      privateKey,
+    ).toString('base64');
+    const input = {
+      enrollment: {
+        target: TARGET,
+        publicKeyPem: publicKey
+          .export({ type: 'spki', format: 'pem' })
+          .toString(),
+      },
+      expectedTarget: TARGET,
+      expectedCandidateRevision: statement.candidateRevision,
+      statement,
+      signatureBase64,
+      bundleBytes,
+      metadataBytes,
+      targetBindingBytes,
+    };
+    expect(verifyPromotionBuildArtifacts(input)).toEqual(statement);
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        bundleBytes: Buffer.from('tampered'),
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        metadataBytes: Buffer.from('{}'),
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        targetBindingBytes: Buffer.from('{}'),
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        expectedCandidateRevision: 'b'.repeat(40),
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        enrollment: {
+          ...input.enrollment,
+          target: { ...TARGET, channel: 'dev' },
+        },
+      }),
+    ).toThrow();
+    const otherKey = generateKeyPairSync('ed25519')
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        enrollment: { ...input.enrollment, publicKeyPem: otherKey },
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        statement: {
+          ...statement,
+          bundle: { ...statement.bundle, path: '../escape.mpp' },
+        },
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        statement: {
+          ...statement,
+          bundle: { ...statement.bundle, version: '2.0.0' },
+        },
+      }),
+    ).toThrow();
+    const descriptor = Buffer.from(canonicalJson({ version: '1.2.3' }));
+    const descriptorStatement = {
+      ...statement,
+      bundle: { ...statement.bundle, sha256: sha256Hex(descriptor) },
+    };
+    const descriptorSignature = sign(
+      null,
+      Buffer.from(
+        PROMOTION_BUILD_ATTESTATION_DOMAIN + canonicalJson(descriptorStatement),
+      ),
+      privateKey,
+    ).toString('base64');
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        statement: descriptorStatement,
+        signatureBase64: descriptorSignature,
+        bundleBytes: descriptor,
+      }),
+    ).toThrow(/ZIP local-file header/);
+    const wrongBinding = Buffer.from(
+      canonicalJson({
+        ...TARGET,
+        channel: 'dev',
+        metadataVersion: '1.2.3',
+        metadataSha256: sha256Hex(metadataBytes),
+      }),
+    );
+    const wrongBindingStatement = {
+      ...statement,
+      targetBinding: {
+        ...statement.targetBinding,
+        sha256: sha256Hex(wrongBinding),
+      },
+    };
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        statement: wrongBindingStatement,
+        signatureBase64: sign(
+          null,
+          Buffer.from(
+            PROMOTION_BUILD_ATTESTATION_DOMAIN +
+              canonicalJson(wrongBindingStatement),
+          ),
+          privateKey,
+        ).toString('base64'),
+        targetBindingBytes: wrongBinding,
+      }),
+    ).toThrow(/target binding/);
+  });
+
+  test('uses signed generated bytes rather than Git descriptor bytes throughout validation', () => {
+    const repo = fixture('promotion-attested-build');
+    seed(repo);
+    const { candidate } = devCandidate(repo);
+    const metadataBytes = Buffer.from(
+      repo.git(['show', `${candidate}:${METADATA_PATH}`]),
+    );
+    const {
+      repository: _repository,
+      candidateBranch: _candidateBranch,
+      baseBranch: _baseBranch,
+      ...rawBinding
+    } = JSON.parse(
+      repo.git(['show', `${candidate}:${BINDING_PATH}`]).toString('utf8'),
+    );
+    const targetBindingBytes = Buffer.from(canonicalJson(rawBinding));
+    const bundleBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const statement = {
+      schemaVersion: 1 as const,
+      target: TARGET,
+      candidateRevision: candidate,
+      bundle: {
+        path: 'build/patches.mpp',
+        version: '1.2.3',
+        sha256: sha256Hex(bundleBytes),
+      },
+      metadata: { path: METADATA_PATH, sha256: sha256Hex(metadataBytes) },
+      targetBinding: {
+        path: BINDING_PATH,
+        sha256: sha256Hex(targetBindingBytes),
+      },
+    };
+    const buildArtifacts = {
+      enrollment: {
+        target: TARGET,
+        publicKeyPem: publicKey
+          .export({ type: 'spki', format: 'pem' })
+          .toString(),
+      },
+      statement,
+      signatureBase64: sign(
+        null,
+        Buffer.from(
+          PROMOTION_BUILD_ATTESTATION_DOMAIN + canonicalJson(statement),
+        ),
+        privateKey,
+      ).toString('base64'),
+      bundleBytes,
+      metadataBytes,
+      targetBindingBytes,
+    };
+    const derivation = options(repo, {
+      controlledTestOnlyGitBuild: false,
+      bundlePath: statement.bundle.path,
+      buildArtifacts,
+    });
+    const derived = derivePromotionCandidateInputs(derivation);
+    expect(derived.buildOrigin).toBe('attested');
+    expect(derived.bundle.sha256).toBe(sha256Hex(bundleBytes));
+    expect(derived.bundle.sha256).not.toBe(
+      sha256Hex(repo.git(['show', `${candidate}:${BUNDLE_PATH}`])),
+    );
+    const resolver = createGitPromotionProducerResolver(
+      repo.path,
+      REPOSITORY,
+      buildArtifacts,
+    );
+    const adapter = createPromotionValidatorAdapter({
+      repositoryRoot: repo.path,
+      validatorSourcePaths: [join(import.meta.dir, 'promotion-inputs.ts')],
+      buildArtifacts,
+    });
+    bundleBytes[4] = 99;
+    expect(resolver.readBlob(candidate, statement.bundle.path)).toEqual(
+      derived.bundleFile.bytes,
+    );
+    expect(resolver.readBlob(derived.baseRevision, SOURCE_PATH)).toEqual(
+      Buffer.from('class App\n'),
+    );
+    expect(() =>
+      resolver.readBlob(derived.baseRevision, METADATA_PATH),
+    ).toThrow();
+    expect(
+      adapter.validate({
+        target: derived.target,
+        candidateRevision: derived.candidateRevision,
+        baseRevision: derived.baseRevision,
+        relevantInputs: derived.inputs,
+        metadata: derived.metadataFile,
+        bundle: derived.bundleFile,
+        targetBinding: derived.targetBindingFile,
+      }).status,
+    ).toBe('passed');
+    expect(() => derivePromotionCandidateInputs(derivation)).toThrow(
+      /attestation/,
+    );
+    expect(() =>
+      resolver.readBlob('f'.repeat(40), statement.bundle.path),
+    ).toThrow();
+  });
+
+  test('requires a verified build outside explicitly controlled Git fixtures', () => {
+    const repo = fixture('promotion-missing-attestation');
+    seed(repo);
+    devCandidate(repo);
+    expect(() =>
+      derivePromotionCandidateInputs(
+        options(repo, {
+          controlledTestOnlyGitBuild: false,
+        }),
+      ),
+    ).toThrow(/authenticated build artifacts/);
+  });
+});
 
 describe('trusted promotion candidate inputs', () => {
   test('pins every fixed, source, research and policy lookup at exact refs', () => {
@@ -407,6 +698,28 @@ describe('trusted promotion candidate inputs', () => {
     expect(error.code).toBe('SOURCE_COVERAGE_INCOMPLETE');
   });
 
+  test.each([
+    'package.json',
+    'bun.lock',
+    'bunfig.toml',
+    '.npmrc',
+    'tsconfig.json',
+  ])(
+    'rejects changed runtime dependency input %s outside the closure',
+    (file) => {
+      const repo = fixture('promotion-inputs-runtime-gap');
+      seed(repo);
+      devCandidate(repo);
+      repo.write(file, 'changed dependency input\n');
+      repo.commit('runtime dependency change');
+
+      const error = inputError(() =>
+        derivePromotionCandidateInputs(options(repo)),
+      );
+      expect(error.code).toBe('SOURCE_COVERAGE_INCOMPLETE');
+    },
+  );
+
   test('rejects changed promotion machinery outside the closure', () => {
     const repo = fixture('promotion-inputs-verifier-gap');
     seed(repo);
@@ -437,6 +750,363 @@ describe('trusted promotion candidate inputs', () => {
     expect(error.code).toBe('NOT_ANCESTOR');
   });
 
+  test('Git resolver bounds immutable reads and preserves missing and addition proofs', () => {
+    const repo = fixture('promotion-bounded-resolver');
+    seed(repo);
+    const { base, candidate } = devCandidate(repo);
+    const resolver = createGitPromotionProducerResolver(repo.path, REPOSITORY);
+    const candidateBytes = Buffer.from('class App { /* candidate */ }\n');
+    expect(
+      resolver.readBlobBounded!(candidate, SOURCE_PATH, candidateBytes.length),
+    ).toEqual(candidateBytes);
+    expect(() =>
+      resolver.readBlobBounded!(
+        candidate,
+        SOURCE_PATH,
+        candidateBytes.length - 1,
+      ),
+    ).toThrow(/exceeds byte limit/);
+    expect(() =>
+      resolver.readBlobBounded!(candidate, 'patches/missing.kt', 100),
+    ).toThrow(/missing object/);
+    expect(resolver.isAdded!(base, candidate, SOURCE_PATH)).toBe(false);
+    expect(resolver.readBlob(candidate, SOURCE_PATH)).toEqual(candidateBytes);
+  });
+
+  test('derivation accepts exact paired byte limit and rejects larger base evidence', () => {
+    const candidateText = 'class App { /* candidate */ }\n';
+    for (const extra of [0, 1]) {
+      const repo = fixture(`promotion-evidence-limit-${extra}`);
+      seed(repo);
+      repo.write(
+        SOURCE_PATH,
+        'a'.repeat(2 * 1024 * 1024 - Buffer.byteLength(candidateText) + extra),
+      );
+      devCandidate(repo);
+      const derive = () =>
+        derivePromotionCandidateInputs(
+          options(repo, { reviewEvidencePaths: [SOURCE_PATH] }),
+        );
+      if (extra === 0)
+        expect(derive().reviewEvidence[0]!.base.status).toBe('present');
+      else expect(derive).toThrow(/exceeds byte limit/);
+    }
+  });
+
+  test('rejects oversized selected source before attempting source closure', () => {
+    const repo = fixture('promotion-source-preflight');
+    seed(repo);
+    devCandidate(repo);
+    const added = 'patches/src/main/kotlin/shared/Oversized.kt';
+    repo.write(added, 'x'.repeat(2 * 1024 * 1024 + 1));
+    repo.commit('add oversized source');
+    const error = inputError(() =>
+      derivePromotionCandidateInputs(
+        options(repo, {
+          source: {
+            requiredPaths: ['patches/missing.kt'],
+            sharedDirectories: ['patches/src/main/kotlin/shared'],
+          },
+          reviewEvidencePaths: [added],
+        }),
+      ),
+    );
+    expect(error.code).toBe('MISSING_REQUIRED_INPUT');
+    expect(error.message).toMatch(/review evidence.*exceeds byte limit/);
+  });
+
+  test('rejects oversized selected dataset evidence before dataset loading', () => {
+    const repo = fixture('promotion-dataset-preflight');
+    seed(repo);
+    devCandidate(repo);
+    const added = 'insights/apps/oversized.json';
+    repo.write(added, 'x'.repeat(2 * 1024 * 1024 + 1));
+    repo.write('insights/registry/implementations.json', 'invalid JSON');
+    repo.commit('add oversized dataset evidence');
+    const error = inputError(() =>
+      derivePromotionCandidateInputs(
+        options(repo, { reviewEvidencePaths: [added] }),
+      ),
+    );
+    expect(error.code).toBe('MISSING_REQUIRED_INPUT');
+    expect(error.message).toMatch(/review evidence.*exceeds byte limit/);
+  });
+
+  test('derives explicit source and dataset pairs from immutable revisions', () => {
+    const repo = fixture('promotion-review-evidence');
+    seed(repo);
+    const { base, candidate } = devCandidate(repo);
+    const registry = 'insights/registry/providers.json';
+    repo.write(SOURCE_PATH, 'uncommitted replacement');
+    const derived = derivePromotionCandidateInputs(
+      options(repo, { reviewEvidencePaths: [SOURCE_PATH, registry] }),
+    );
+    expect(derived.reviewEvidence).toEqual([
+      {
+        path: SOURCE_PATH,
+        baseRevision: base,
+        base: { status: 'present', sha256: sha256Hex('class App\n') },
+        candidateRevision: candidate,
+        candidateSha256: sha256Hex('class App { /* candidate */ }\n'),
+      },
+      {
+        path: registry,
+        baseRevision: base,
+        base: {
+          status: 'present',
+          sha256: sha256Hex(repo.git(['show', `${base}:${registry}`])),
+        },
+        candidateRevision: candidate,
+        candidateSha256: sha256Hex(
+          repo.git(['show', `${candidate}:${registry}`]),
+        ),
+      },
+    ]);
+  });
+  test.each(['insights', 'research-data', 'prompts/research-data'])(
+    'delivers paired evidence and independently verifies the %s dataset root',
+    async (datasetPath) => {
+      const repo = fixture('promotion-review-evidence-producer');
+      seed(repo);
+      if (datasetPath !== 'insights')
+        cpSync(join(repo.path, 'insights'), join(repo.path, datasetPath), {
+          recursive: true,
+        });
+      const { base } = devCandidate(repo);
+      const addedSource = 'patches/src/main/kotlin/shared/New.kt';
+      repo.write(addedSource, 'class New\n');
+      const candidate = repo.commit('add source');
+      const registry = `${datasetPath}/registry/providers.json`;
+      const derived = derivePromotionCandidateInputs(
+        options(repo, {
+          datasetPath,
+          policyPath: `${datasetPath}/policy/enforcement.json`,
+          reviewEvidencePaths: [SOURCE_PATH, registry, addedSource],
+        }),
+      );
+      const keys = generateKeyPairSync('ed25519');
+      const validatorDigest = sha256Hex('fixture-validator');
+      let reviewed = false;
+      const envelope = await producePromotionReportEnvelope({
+        target: derived.target,
+        resolver: createGitPromotionProducerResolver(repo.path, REPOSITORY),
+        candidateInputs: derived.inputs,
+        datasetPath,
+        reviewEvidence: derived.reviewEvidence,
+        metadataPath: derived.metadata.path,
+        bundle: derived.bundle,
+        targetBinding: derived.targetBinding,
+        sourceClosure: derived.sourceClosure,
+        validator: {
+          version: 'fixture',
+          digest: validatorDigest,
+          validate: () => ({
+            status: 'passed',
+            validatorVersion: 'fixture',
+            validatorDigest,
+            resultDigest: sha256Hex('fixture-result'),
+          }),
+        },
+        reviewEngine: {
+          version: 'fixture',
+          digest: sha256Hex('fixture-engine'),
+          review(input) {
+            reviewed = true;
+            expect(
+              input.evidence.map((entry) => [
+                entry.path,
+                entry.base.revision,
+                entry.candidate.revision,
+              ]),
+            ).toEqual([
+              [SOURCE_PATH, base, candidate],
+              [registry, base, candidate],
+              [addedSource, base, candidate],
+            ]);
+            const firstBase = input.evidence[0]!.base;
+            if (firstBase.status !== 'present')
+              throw new Error('expected base source');
+            expect(Buffer.from(firstBase.bytes).toString()).toBe('class App\n');
+            expect(input.evidence[2]!.base).toEqual({
+              status: 'absent',
+              revision: base,
+            });
+            expect(
+              Buffer.from(input.evidence[0]!.candidate.bytes).toString(),
+            ).toBe('class App { /* candidate */ }\n');
+            return {
+              provider: {
+                kind: 'fake',
+                production: false,
+                identityDigest: sha256Hex('fixture-provider'),
+              },
+              evidenceDigest: sha256Hex('fixture-evidence'),
+              research: {
+                status: 'completed',
+                agent: 'fake:fixture',
+                result: 'Fixture review',
+                verdictRefs: [],
+              },
+            };
+          },
+        },
+        signer: {
+          signerId: 'fixture',
+          privateKeyPem: keys.privateKey
+            .export({ type: 'pkcs8', format: 'pem' })
+            .toString(),
+        },
+        clock: { nowMs: () => Date.parse('2026-12-03T12:00:00.000Z') },
+        createdAtIso: '2026-12-03T00:00:00.000Z',
+        expiresAtIso: '2026-12-04T00:00:00.000Z',
+        intendedUse: 'controlled-test',
+      });
+      expect(reviewed).toBe(true);
+      // The verifier derives inputs without the producer's evidence selection.
+      const independent = derivePromotionCandidateInputs(
+        options(repo, {
+          datasetPath,
+          policyPath: `${datasetPath}/policy/enforcement.json`,
+        }),
+      );
+      expect(independent.inputs).toEqual(derived.inputs);
+      expect(() =>
+        assertPromotionReportMatchesDerivedInputs(envelope.report, independent),
+      ).not.toThrow();
+      if (datasetPath !== 'insights') {
+        const wrongRoot = derivePromotionCandidateInputs(options(repo));
+        expect(() =>
+          assertPromotionReportMatchesDerivedInputs(envelope.report, wrongRoot),
+        ).toThrow(/does not match/);
+      }
+      const report = envelope.report;
+      const state = derivePromotionCurrentState({
+        target: independent.target,
+        candidateRevision: independent.candidateRevision,
+        baseRevision: independent.baseRevision,
+        intendedUse: 'controlled-test',
+        reviewProvider: report.reviewProvider,
+        inputs: independent.inputs,
+        metadata: {
+          path: independent.metadata.path,
+          sha256: independent.metadata.sha256,
+        },
+        bundle: {
+          version: independent.bundle.version,
+          sha256: independent.bundle.sha256,
+        },
+        targetFingerprint: independent.targetBinding.sha256,
+        sourceClosureFingerprint: independent.sourceClosure.fingerprint,
+        validation: report.validation,
+        evidenceDigest: report.evidenceDigest,
+        engine: report.engine,
+        promptPolicyDigest: report.promptPolicyDigest,
+        schemaPolicyDigest: report.schemaPolicyDigest,
+        modelConfigDigest: report.modelConfigDigest,
+        enforcementPolicyDigest: report.enforcementPolicyDigest,
+      });
+      expect(state.relevantInputFingerprint).toBe(
+        report.relevantInputFingerprint,
+      );
+      expect(state.reviewedRelevantInputFingerprint).toBe(
+        report.reviewedRelevantInputFingerprint,
+      );
+      expect(() =>
+        assertPromotionReportMatchesDerivedInputs(
+          { ...report, relevantInputFingerprint: sha256Hex('tampered') },
+          independent,
+        ),
+      ).toThrow(/does not match/);
+      const tamperedInputs = independent.inputs.map((input) =>
+        input.path === registry
+          ? { ...input, sha256: sha256Hex('tampered registry') }
+          : input,
+      );
+      expect(() =>
+        assertPromotionReportMatchesDerivedInputs(report, {
+          ...independent,
+          inputs: tamperedInputs,
+        }),
+      ).toThrow(/does not match/);
+    },
+  );
+  test('rejects noncanonical dataset roots during evidence derivation', () => {
+    const repo = fixture('promotion-review-evidence-invalid-root');
+    seed(repo);
+    devCandidate(repo);
+    for (const datasetPath of [
+      '../insights',
+      '/insights',
+      'insights/../other',
+      'insights//other',
+    ]) {
+      expect(() =>
+        derivePromotionCandidateInputs(
+          options(repo, {
+            datasetPath,
+            reviewEvidencePaths: [SOURCE_PATH],
+          }),
+        ),
+      ).toThrow();
+    }
+  });
+
+  test('rejects unchanged dataset selections missing from the independent manifest', () => {
+    const repo = fixture('promotion-review-evidence-untracked-selection');
+    seed(repo);
+    const extra = 'insights/registry/extra.json';
+    repo.write(
+      extra,
+      readFileSync(join(repo.path, 'insights/registry/providers.json'), 'utf8'),
+    );
+    devCandidate(repo);
+    expect(() =>
+      derivePromotionCandidateInputs(
+        options(repo, { reviewEvidencePaths: [extra] }),
+      ),
+    ).toThrow(/not a pinned source or dataset input/);
+  });
+
+  test('rejects prompt and non-dataset research evidence', () => {
+    const repo = fixture('promotion-review-evidence-scope');
+    seed(repo);
+    devCandidate(repo);
+    repo.write('prompts/extra.md', 'candidate prompt\n');
+    repo.commit('change prompt');
+    for (const file of ['prompts/extra.md', RESEARCH_PATH]) {
+      expect(() =>
+        derivePromotionCandidateInputs(
+          options(repo, { reviewEvidencePaths: [file] }),
+        ),
+      ).toThrow(/not a pinned source or dataset input/);
+    }
+  });
+
+  test('proves additions only with complete history and a present candidate', () => {
+    const repo = fixture('promotion-review-evidence-addition');
+    seed(repo);
+    const { base } = devCandidate(repo);
+    const added = 'patches/src/main/kotlin/shared/New.kt';
+    repo.write(added, 'class New\n');
+    const candidate = repo.commit('add source');
+    const resolver = createGitPromotionProducerResolver(repo.path, REPOSITORY);
+    expect(resolver.isAdded!(base, candidate, added)).toBe(true);
+    expect(resolver.isAdded!(base, candidate, SOURCE_PATH)).toBe(false);
+    expect(() =>
+      resolver.isAdded!(base, candidate, 'patches/missing.kt'),
+    ).toThrow();
+    repo.remove(SOURCE_PATH);
+    const deleted = repo.commit('delete source');
+    expect(() => resolver.isAdded!(base, deleted, SOURCE_PATH)).toThrow();
+    expect(() =>
+      derivePromotionCandidateInputs(
+        options(repo, { reviewEvidencePaths: [SOURCE_PATH] }),
+      ),
+    ).toThrow();
+    repo.write('.git/shallow', `${candidate}\n`);
+    expect(() => resolver.isAdded!(base, candidate, added)).toThrow(/shallow/);
+  });
+
   test('resolves only exact local branch refs and verifies ancestry', () => {
     const repo = fixture('promotion-inputs-git');
     seed(repo);
@@ -460,6 +1130,7 @@ describe('promotion validator adapter', () => {
     const result = derivePromotionCandidateInputs(options(repo));
     const adapter = createPromotionValidatorAdapter({
       repositoryRoot: repo.path,
+      controlledTestOnlyGitBuild: true,
       validatorSourcePaths: [join(import.meta.dir, 'promotion-inputs.ts')],
       expectedValidatorVersion: PROMOTION_VALIDATOR_VERSION,
     });
@@ -495,6 +1166,42 @@ describe('promotion validator adapter', () => {
     expect(failed.resultDigest).not.toBe(validation.resultDigest);
   });
 
+  test('rejects a candidate dataset schema different from the loaded validator', () => {
+    const repo = fixture('promotion-validator-schema-mismatch');
+    seed(repo);
+    const { base } = devCandidate(repo);
+    const derived = derivePromotionCandidateInputs(options(repo));
+    const adapter = createPromotionValidatorAdapter({
+      repositoryRoot: repo.path,
+      controlledTestOnlyGitBuild: true,
+      validatorSourcePaths: [join(import.meta.dir, 'promotion-inputs.ts')],
+    });
+    const candidateSchema = `${readFileSync(join(repo.path, SCHEMA_PATH), 'utf8')}\n`;
+    repo.write(SCHEMA_PATH, candidateSchema);
+    const candidate = repo.commit('change dataset schema');
+
+    const error = inputError(() =>
+      derivePromotionCandidateInputs(options(repo)),
+    );
+    expect(error.code).toBe('DATASET_INVALID');
+    expect(error.message).toContain('candidate dataset schema does not match');
+
+    const validation = adapter.validate({
+      target: derived.target,
+      candidateRevision: candidate,
+      baseRevision: base,
+      relevantInputs: derived.inputs.map((entry) =>
+        entry.path === SCHEMA_PATH
+          ? { ...entry, sha256: sha256Hex(candidateSchema) }
+          : entry,
+      ),
+      metadata: derived.metadataFile,
+      bundle: derived.bundleFile,
+      targetBinding: derived.targetBindingFile,
+    });
+    expect(validation.status).toBe('error');
+  });
+
   test('rejects empty or incomplete relevant-input coverage', () => {
     const repo = fixture('promotion-validator-coverage');
     seed(repo);
@@ -502,6 +1209,7 @@ describe('promotion validator adapter', () => {
     const result = derivePromotionCandidateInputs(options(repo));
     const adapter = createPromotionValidatorAdapter({
       repositoryRoot: repo.path,
+      controlledTestOnlyGitBuild: true,
       validatorSourcePaths: [join(import.meta.dir, 'promotion-inputs.ts')],
     });
     const common = {
@@ -528,6 +1236,7 @@ describe('promotion validator adapter', () => {
     expect(() =>
       createPromotionValidatorAdapter({
         repositoryRoot: repo.path,
+        controlledTestOnlyGitBuild: true,
         validatorSourcePaths: [join(import.meta.dir, 'promotion-inputs.ts')],
         expectedValidatorDigest: 'f'.repeat(64),
       }),
@@ -543,6 +1252,7 @@ describe('promotion current state', () => {
     const result = derivePromotionCandidateInputs(options(repo));
     const adapter = createPromotionValidatorAdapter({
       repositoryRoot: repo.path,
+      controlledTestOnlyGitBuild: true,
       validatorSourcePaths: [join(import.meta.dir, 'promotion-inputs.ts')],
     });
     const validation = adapter.validate({

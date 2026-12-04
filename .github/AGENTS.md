@@ -4,7 +4,7 @@ Scope: CI workflows, release/deploy automation, issue templates, and Bun/native 
 
 ## Workflow Map
 
-- `workflows/apk-lab-tests.yml`: selects audit scopes from changed paths, runs the checks each group needs (Web, Docs & Config, Android, Rust, Native), and builds the patch bundle as part of the Android audit.
+- `workflows/apk-lab-tests.yml`: selects audit scopes from changed paths, runs the checks each group needs (Web, Docs & Config, Android, Rust, Native), and builds the patch bundle as part of the Android audit. Pushes to `dev` and `main` produce checks on the exact branch head; pull requests also run against their merge candidate.
 - `workflows/apk-compatibility.yml`: builds `.mpp`/metadata, computes affected packages, reconciles private fixtures, runs real compatibility checks, and reports terminal status.
 - `workflows/release.yml`: Java/Node release pipeline and semantic-release driven only by pushes to the protected `release/main` (stable) and `release/dev` (prerelease) branches, gated by paths to patch build inputs; site and Worker deploy handoffs trigger only for a published stable release from `release/main`.
 - `workflows/deploy-worker.yml`: Worker typecheck/test and conditional Wrangler deployment; invoked by the `release/main` handoff with the post-release branch tip, or manually from `release/main`, and never from `main`/`dev` pushes.
@@ -52,7 +52,7 @@ All release-branch writes must come from `release.yml` or `promote-release.yml` 
 
 [`../docs/insights-ci-governance.md`](../docs/insights-ci-governance.md) records the proposed merge-queue, strict-up-to-date, required-status separation, bypass-actor, CODEOWNERS and research-only promotion rules for the Insights work. It is a proposal that requires maintainer action in repository settings; it is not applied and it does not change any ruleset, environment or secret. Keep the exact job name `Test & Build Gate` when touching the aggregate gate, and treat any enforcement-level change as a reviewed change rather than an exception.
 
-The `dev`→`main` promotion gate control plane (`scripts/insights/promotion-*.ts`, `tools/insights-review/src/promotion-*.ts`) is offline library code: no workflow constructs it, no webhook endpoint is served, and the `Insights Promotion Gate` check and `/insights-approve` command are not active. Its required inputs, trust boundaries and disabled capabilities are in [`../docs/insights-promotion.md`](../docs/insights-promotion.md). Do not add an `Insights Promotion Gate` required check or claim enforcement before a production adapter exists and a maintainer applies the external protection.
+The `dev`→`main` promotion gate control plane (`scripts/insights/promotion-*.ts`, `tools/insights-review/src/promotion-*.ts`) includes a runnable webhook service, but no deployment or workflow runs it, and the `Insights Promotion Gate` check and `/insights-approve` command are not active. Its required inputs, trust boundaries and disabled capabilities are in [`../docs/insights-promotion.md`](../docs/insights-promotion.md). Do not add an `Insights Promotion Gate` required check or claim enforcement before a production adapter exists and a maintainer applies the external protection.
 
 ## Release and Generated Assets
 

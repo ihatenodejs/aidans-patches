@@ -7,6 +7,8 @@
 //   - Relative paths in the file are preserved as written; commands resolve
 //     them against the process cwd. The config file itself is never rewritten.
 //   - Model selectors are explicit `provider/model` strings, optionally with
+//     an explicit effort. `:auto` is refused: it schedules an auxiliary judge
+//     request outside the bounded main-loop dispatch hook.
 //     nested model paths and an SDK effort suffix. Ordered `fallbacks` are
 //     optional; no magic model keywords or credential fields exist.
 //     Provider authentication comes from the environment or OMP's auth storage.
@@ -55,7 +57,7 @@ const CREDENTIAL_ANYWHERE =
   /apikey|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|credential|authorization|bearer/i;
 const CREDENTIAL_EXACT = /(?:^|[._-])(?:token|secret|auth|headers)(?:$|[._-])/i;
 const SELECTOR =
-  /^[A-Za-z0-9][A-Za-z0-9._@-]*\/[A-Za-z0-9][A-Za-z0-9._@-]*(?:\/[A-Za-z0-9][A-Za-z0-9._@-]*)*(?::(?:off|minimal|min|low|medium|med|high|xhigh|xhi|max|ma|auto))?$/;
+  /^[A-Za-z0-9][A-Za-z0-9._@-]*\/[A-Za-z0-9][A-Za-z0-9._@-]*(?:\/[A-Za-z0-9][A-Za-z0-9._@-]*)*(?::(?:off|minimal|min|low|medium|med|high|xhigh|xhi|max|ma))?$/;
 const ISO_TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 

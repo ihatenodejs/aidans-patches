@@ -264,7 +264,12 @@ export interface ValidatedOutput {
 export interface ProviderLimits {
   maxRequests: number;
   maxToolCalls: number;
-  maxOutputTokens: number;
+  /**
+   * Positive post-turn ceiling for ordinary runs. Null means no post-turn
+   * output-token ceiling and is reserved for an explicitly attended,
+   * non-gateable one-case smoke; production providers must reject it.
+   */
+  maxOutputTokens: number | null;
   wallTimeMs: number;
 }
 

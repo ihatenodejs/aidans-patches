@@ -1,6 +1,16 @@
 import { describe, expect, test } from 'bun:test';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
   PROMOTION_BASE_BRANCH,
   PROMOTION_CANDIDATE_BRANCH,
   PROMOTION_CHECK_NAME,
@@ -20,6 +30,13 @@ import {
   type PromotionPrerequisiteResolver,
   type PromotionPublicationWriter,
 } from './promotion-app';
+import {
+  createPromotionCurrentStateResolver,
+  runPromotionServiceCli,
+  type PromotionServiceConfig,
+  type PromotionServiceRuntime,
+} from './promotion-service';
+import type { DerivedPromotionCandidateInputs } from './promotion-inputs';
 import {
   buildPromotionReport,
   signPromotionReport,
@@ -229,12 +246,14 @@ class FakeGitHub {
   checkPublishGate: (() => Promise<void>) | null = null;
   checkPublishStarted: (() => void) | null = null;
   headCallHook: ((branch: string, call: number) => void) | null = null;
+  headCalls = 0;
   private devHeadCalls = 0;
   private baseHeadCalls = 0;
   private nextCheckId = 100;
   private nextCommentId = 200;
 
   async getBranchHead(branch: string) {
+    this.headCalls += 1;
     const call =
       branch === PROMOTION_CANDIDATE_BRANCH
         ? (this.devHeadCalls += 1)
@@ -434,6 +453,7 @@ function harness(
     permissions?: Map<string, GitHubRepositoryPermission | Error>;
     leaseHolderId?: string | null;
     publicationWriter?: PromotionPublicationWriter | null;
+    enrollment?: PromotionSignerEnrollment;
   } = {},
 ): Harness {
   const clock = { nowMs: NOW };
@@ -445,7 +465,7 @@ function harness(
       ['admin', maintainerPermission(1002, 'admin')],
     ]);
   const store = createPromotionStore(':memory:', {
-    enrollment: enrollmentFor(),
+    enrollment: options.enrollment ?? enrollmentFor(),
     migrationNowMs: NOW,
   });
   let current = options.current ?? null;
@@ -856,6 +876,275 @@ describe('promotion approval authorization', () => {
 });
 
 describe('promotion decision current state', () => {
+  test('private file ingestion verifies signatures and never grants approval', async () => {
+    const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const h = harness({ current: fixture.report });
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'pa-')));
+    const path = join(directory, 'report.json');
+    const sqlitePath = join(directory, 'db');
+    mkdirSync(`${sqlitePath}.promotion-writer-lock`, { mode: 0o700 });
+    const config = {
+      sqlitePath,
+      port: 8080,
+      repository: REPOSITORY,
+    } as PromotionServiceConfig;
+    const runtime = {
+      config,
+      app: {
+        verifyIncomingEnvelope: (envelope: unknown) =>
+          h.app.verifyIncomingEnvelope(envelope),
+        ingestReport: (envelope: PromotionReportEnvelope) =>
+          h.app.ingestReport(envelope),
+        revalidate: async () => ({ ok: true }),
+      },
+      service: { drain: async () => {} },
+      close: () => {},
+    } as unknown as PromotionServiceRuntime;
+    const ready = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    const service = runPromotionServiceCli(
+      ['serve', '--config', 'private.json'],
+      {
+        stdout: (message) => {
+          if (message.includes('listening')) ready.resolve();
+        },
+        stderr: () => {},
+        loadConfig: () => config,
+        createRuntime: () => runtime,
+        serve: () => ({ port: 8080, stop: () => {} }),
+        waitForShutdown: () => shutdown.promise,
+        scheduleRecovery: () => () => {},
+      },
+    );
+    const submit = () =>
+      runPromotionServiceCli(
+        ['ingest', '--config', 'private.json', '--report', path],
+        {
+          stdout: () => {},
+          stderr: () => {},
+          loadConfig: () => config,
+          createRuntime: () => {
+            throw new Error('must not open a second writer');
+          },
+        },
+      );
+    const invalid = {
+      ...fixture.envelope,
+      signature: {
+        ...fixture.envelope.signature,
+        signatureBase64: Buffer.alloc(64).toString('base64'),
+      },
+    };
+    try {
+      await ready.promise;
+      writeFileSync(path, JSON.stringify(invalid), { mode: 0o600 });
+      expect(await submit()).toBe(2);
+      expect(h.store.listReports()).toHaveLength(0);
+      chmodSync(path, 0o644);
+      expect(await submit()).toBe(2);
+      chmodSync(path, 0o600);
+      writeFileSync(path, JSON.stringify(fixture.envelope));
+      expect(await submit()).toBe(0);
+      expect(await submit()).toBe(0);
+      expect(h.store.listReports()).toHaveLength(1);
+      expect(h.store.getReport(fixture.report.reportId)?.report).toEqual(
+        fixture.report,
+      );
+      expect(h.store.listApprovals()).toHaveLength(0);
+      expect(h.github.checkInputs).toHaveLength(0);
+    } finally {
+      shutdown.resolve();
+      await service;
+      h.store.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  for (const mode of ['ingest', 'reconcile'] as const) {
+    test(`${mode} verifies a first report using the service resolver before storing it`, async () => {
+      const relevantInputs = [
+        {
+          path: 'prompt.md',
+          kind: 'prompt' as const,
+          sha256: digest('prompt-policy'),
+        },
+        {
+          path: 'schema.json',
+          kind: 'schema' as const,
+          sha256: digest('schema-policy'),
+        },
+        {
+          path: 'model.json',
+          kind: 'model-config' as const,
+          sha256: digest('model-config'),
+        },
+        {
+          path: 'policy.json',
+          kind: 'policy' as const,
+          sha256: digest('enforcement-policy'),
+        },
+      ];
+      const input = reportInput(CANDIDATE_A, BASE_A, { relevantInputs });
+      const fixture = signedReport(input);
+      const report = fixture.report;
+      const derived = {
+        target: report.target,
+        candidateRevision: CANDIDATE_A,
+        buildOrigin: 'attested',
+        baseRevision: BASE_A,
+        inputs: relevantInputs,
+        metadata: report.metadata,
+        bundle: report.bundle,
+        targetBinding: { sha256: report.targetFingerprint },
+        sourceClosure: { fingerprint: report.sourceClosure.fingerprint },
+      } as unknown as DerivedPromotionCandidateInputs;
+      const config = {
+        repository: REPOSITORY,
+        candidateBranch: PROMOTION_CANDIDATE_BRANCH,
+        baseBranch: PROMOTION_BASE_BRANCH,
+        channel: 'stable',
+        derivation: {},
+        intendedUse: report.intendedUse,
+        reviewProvider: report.reviewProvider,
+      } as PromotionServiceConfig;
+      let resolver: PromotionCurrentStateResolver;
+      const h = harness({ resolveCurrentState: (input) => resolver(input) });
+      resolver = createPromotionCurrentStateResolver(config, {
+        validator: {
+          version: report.validation.validatorVersion,
+          digest: report.validation.validatorDigest,
+          validate: () => report.validation,
+        },
+        getReport: (id) => h.store.getReport(id),
+        listReports: () => h.store.listReports(),
+        deriveInputs: () => derived,
+      });
+      const badSignature: PromotionReportEnvelope = {
+        ...fixture.envelope,
+        signature: {
+          ...fixture.envelope.signature,
+          signatureBase64: Buffer.alloc(64).toString('base64'),
+        },
+      };
+      const stale = signedReport({
+        ...input,
+        metadata: { ...input.metadata, sha256: digest('stale-metadata') },
+      });
+      if (mode === 'ingest') {
+        await expect(h.app.ingestReport(badSignature)).rejects.toThrow();
+        expect(h.store.listReports()).toHaveLength(0);
+        await expect(h.app.ingestReport(stale.envelope)).rejects.toThrow();
+        expect(h.store.listReports()).toHaveLength(0);
+        expect((await h.app.ingestReport(fixture.envelope)).reportId).toBe(
+          report.reportId,
+        );
+      } else {
+        const invalid = await h.app.reconcile({ reportEnvelope: badSignature });
+        expect(invalid.reason).toBe('REPORT_VERIFICATION_FAILED');
+        expect(h.store.listReports()).toHaveLength(0);
+        const mismatched = await h.app.reconcile({
+          reportEnvelope: stale.envelope,
+        });
+        expect(mismatched.reason).toBe('CURRENT_STATE_RESOLVER_FAILED');
+        expect(h.store.listReports()).toHaveLength(0);
+        await h.app.reconcile({ reportEnvelope: fixture.envelope });
+      }
+      expect(h.store.getReport(report.reportId)?.report).toEqual(report);
+      expect(h.store.listReports()).toHaveLength(1);
+    });
+  }
+
+  test('rejects forged and revoked signatures before any GitHub call', async () => {
+    const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const forged: PromotionReportEnvelope = {
+      ...fixture.envelope,
+      signature: {
+        ...fixture.envelope.signature,
+        signatureBase64: Buffer.alloc(64).toString('base64'),
+      },
+    };
+    let resolverCalls = 0;
+    const h = harness({
+      current: fixture.report,
+      resolveCurrentState: () => {
+        resolverCalls += 1;
+        return stateFrom(fixture.report);
+      },
+    });
+    expect(() => h.app.verifyIncomingEnvelope(forged)).toThrow(
+      'PROMOTION_SIGNATURE_INVALID',
+    );
+    expect(() => h.app.verifyIncomingEnvelope(fixture.envelope)).not.toThrow();
+    await expect(h.app.ingestReport(forged)).rejects.toThrow(
+      'promotion report verification failed',
+    );
+    expect(h.github.headCalls).toBe(0);
+    const forgedResult = await h.app.reconcile({ reportEnvelope: forged });
+    expect(forgedResult.ok).toBe(false);
+    expect(forgedResult.reason).toBe('REPORT_VERIFICATION_FAILED');
+    expect(forgedResult.check).toBeNull();
+    expect(forgedResult.dashboard).toBeNull();
+    expect(h.github.headCalls).toBe(0);
+    expect(h.github.checkInputs).toHaveLength(0);
+    expect(h.github.dashboardWrites).toBe(0);
+    expect(h.github.getPermissionCalls).toBe(0);
+    expect(resolverCalls).toBe(0);
+    expect(h.store.listReports()).toHaveLength(0);
+
+    const revoked = harness({
+      current: fixture.report,
+      enrollment: {
+        ...enrollmentFor(),
+        revokedSignerIds: [signerId],
+      },
+    });
+    await expect(revoked.app.ingestReport(fixture.envelope)).rejects.toThrow(
+      'PROMOTION_SIGNER_REVOKED',
+    );
+    const revokedResult = await revoked.app.reconcile({
+      reportEnvelope: fixture.envelope,
+    });
+    expect(revokedResult.reason).toBe('REPORT_VERIFICATION_FAILED');
+    expect(revokedResult.reasons.join(' ')).toContain(
+      'PROMOTION_SIGNER_REVOKED',
+    );
+    expect(revoked.github.headCalls).toBe(0);
+    expect(revoked.github.checkInputs).toHaveLength(0);
+    expect(revoked.github.dashboardWrites).toBe(0);
+    expect(revoked.store.listReports()).toHaveLength(0);
+  });
+
+  test('rejects expired and wrong-target envelopes before any GitHub call', async () => {
+    const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const expired = harness({ current: fixture.report });
+    expired.clock.nowMs = Date.parse(EXPIRES) + 1;
+    const expiredResult = await expired.app.reconcile({
+      reportEnvelope: fixture.envelope,
+    });
+    expect(expiredResult.reason).toBe('REPORT_VERIFICATION_FAILED');
+    expect(expiredResult.reasons.join(' ')).toContain(
+      'PROMOTION_REPORT_EXPIRED',
+    );
+    expect(expired.github.headCalls).toBe(0);
+    expect(expired.store.listReports()).toHaveLength(0);
+
+    const wrongTarget = signedReport(
+      reportInput(CANDIDATE_A, BASE_A, {
+        target: { ...TARGET, channel: 'next' },
+      }),
+    );
+    const h = harness({ current: wrongTarget.report });
+    const targetResult = await h.app.reconcile({
+      reportEnvelope: wrongTarget.envelope,
+    });
+    expect(targetResult.reason).toBe('REPORT_VERIFICATION_FAILED');
+    expect(targetResult.reasons.join(' ')).toContain(
+      'PROMOTION_TARGET_MISMATCH',
+    );
+    expect(h.github.headCalls).toBe(0);
+    expect(h.store.listReports()).toHaveLength(0);
+  });
+
   test('fails closed when the trusted current-state resolver is missing', async () => {
     const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
     const h = harness({ resolveCurrentState: null });
@@ -899,6 +1188,64 @@ describe('promotion decision current state', () => {
     expect(result.reason).toBe('REPORT_MISSING');
     expect(result.check?.conclusion).toBe('failure');
     expect(h.github.dashboardWrites).toBe(1);
+  });
+
+  test('selects the newest report for the exact revisions after rollback', async () => {
+    const first = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const latestMatch = signedReport(
+      reportInput(CANDIDATE_A, BASE_A, {
+        createdAtIso: '2026-12-03T00:30:00.000Z',
+      }),
+    );
+    const otherCandidate = signedReport(
+      reportInput(CANDIDATE_B, BASE_A, {
+        createdAtIso: '2026-12-03T01:00:00.000Z',
+      }),
+    );
+    const otherBase = signedReport(
+      reportInput(CANDIDATE_A, BASE_B, {
+        createdAtIso: '2026-12-03T02:00:00.000Z',
+      }),
+    );
+    let current = first.report;
+    const resolvedIds: (string | null)[] = [];
+    const h = harness({
+      resolveCurrentState: (input) => {
+        resolvedIds.push(input.reportId);
+        return stateFrom(current);
+      },
+    });
+    await h.app.reconcile({ reportEnvelope: first.envelope });
+    current = latestMatch.report;
+    await h.app.reconcile({ reportEnvelope: latestMatch.envelope });
+    expect((await approve(h, latestMatch.report)).gate?.ok).toBe(true);
+
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    current = otherCandidate.report;
+    await h.app.ingestReport(otherCandidate.envelope);
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_A;
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
+    current = otherBase.report;
+    await h.app.ingestReport(otherBase.envelope);
+
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_A;
+    current = latestMatch.report;
+    resolvedIds.length = 0;
+    const rolledBack = await h.app.reconcile();
+    expect(rolledBack.ok).toBe(true);
+    expect(rolledBack.report?.reportId).toBe(latestMatch.report.reportId);
+    expect(resolvedIds).toContain(latestMatch.report.reportId);
+    expect(resolvedIds).not.toContain(otherBase.report.reportId);
+
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
+    resolvedIds.length = 0;
+    const missing = await h.app.reconcile();
+    expect(missing.ok).toBe(false);
+    expect(missing.reason).toBe('REPORT_MISSING');
+    expect(missing.report).toBeNull();
+    expect(missing.check?.conclusion).toBe('failure');
+    expect(resolvedIds).toEqual([]);
   });
 
   test('fails when dev and main are identical', async () => {
@@ -1273,6 +1620,38 @@ describe('promotion approval withdrawal and base movement', () => {
     expect(result.status).toBe('rejected');
     expect(result.reason).toBe('ALTERNATE_COMMENT_EDITOR');
     expect(h.store.listApprovals(report.reportId)).toHaveLength(1);
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.check?.conclusion).toBe('failure');
+    expect(h.github.checks[0]?.conclusion).toBe('failure');
+  });
+
+  test('revalidates a deleted approval even when the sender is a bot', async () => {
+    const { h, report } = await approved();
+    const result = await approve(h, report, {
+      action: 'deleted',
+      senderId: 9002,
+      senderLogin: 'moderation-bot',
+      senderType: 'Bot',
+    });
+    expect(result.status).toBe('rejected');
+    expect(result.reason).toBe('WEBHOOK_SENDER_NOT_HUMAN');
+    expect(result.gate?.ok).toBe(false);
+    expect(h.github.checks[0]?.conclusion).toBe('failure');
+  });
+
+  test('a failed check write leaves the remote success until recovery', async () => {
+    const { h, report } = await approved();
+    h.github.checkFailuresRemaining = 1;
+    const result = await approve(h, report, {
+      action: 'edited',
+      body: 'withdrawn',
+    });
+    expect(result.gate?.reason).toBe('CHECK_PUBLICATION_FAILED');
+    expect(result.gate?.ok).toBe(false);
+    expect(h.github.checks[0]?.conclusion).toBe('success');
+    const recovered = await h.app.revalidate();
+    expect(recovered.check?.conclusion).toBe('failure');
+    expect(h.github.checks[0]?.conclusion).toBe('failure');
   });
 
   test('revoking through an edited-away command invalidates the check immediately', async () => {

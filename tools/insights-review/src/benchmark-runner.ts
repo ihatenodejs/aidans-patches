@@ -982,7 +982,11 @@ function checkProvenance(
   }
 }
 
-function checkApproval(value: unknown, reasons: string[]): void {
+function checkApproval(
+  value: unknown,
+  reasons: string[],
+  caseIds: readonly BenchmarkCaseId[] = BENCHMARK_CASE_IDS,
+): void {
   if (!isPlainObject(value)) {
     reasons.push('BENCHMARK_INPUT_APPROVAL_MISSING');
     return;
@@ -1008,7 +1012,7 @@ function checkApproval(value: unknown, reasons: string[]): void {
       }
       seen.add(caseId);
     }
-    for (const caseId of BENCHMARK_CASE_IDS) {
+    for (const caseId of caseIds) {
       if (!seen.has(caseId)) {
         reasons.push(`BENCHMARK_INPUT_APPROVAL_INCOMPLETE:${caseId}`);
       }
@@ -1101,7 +1105,10 @@ function checkBaseline(value: unknown, reasons: string[]): void {
   }
 }
 
-function validateRunInput(input: BenchmarkRunInput): string[] {
+function validateRunInput(
+  input: BenchmarkRunInput,
+  approvedCaseIds: readonly BenchmarkCaseId[] = BENCHMARK_CASE_IDS,
+): string[] {
   const reasons: string[] = [];
   const provider = input.provider as unknown;
   if (
@@ -1129,7 +1136,7 @@ function validateRunInput(input: BenchmarkRunInput): string[] {
   }
   checkLimits(input.limits, reasons);
   checkProvenance(input.provenance, providerKind, reasons);
-  checkApproval(input.approval, reasons);
+  checkApproval(input.approval, reasons, approvedCaseIds);
   checkThresholds(input.thresholds, reasons);
   checkBaseline(input.baseline, reasons);
 
@@ -1261,7 +1268,9 @@ function validateRunInput(input: BenchmarkRunInput): string[] {
     byId.set(entry.caseId, entry as unknown as BenchmarkCaseRunInput);
   }
   const evidenceIdsSeen = new Set<string>();
-  for (const spec of BENCHMARK_CASES) {
+  for (const spec of BENCHMARK_CASES.filter((entry) =>
+    approvedCaseIds.includes(entry.id),
+  )) {
     const entry = byId.get(spec.id);
     if (!entry) {
       reasons.push(`BENCHMARK_INPUT_CASE_MISSING:${spec.id}`);
@@ -1493,6 +1502,110 @@ function buildRequest(
       maxOutputTokens: input.limits.maxOutputTokens,
       wallTimeMs: input.limits.wallTimeMs,
     },
+  };
+}
+
+/**
+ * Execute exactly one explicitly selected case without producing a benchmark
+ * collection or report. The ordinary benchmark preflight remains unchanged.
+ * The null limit is constructed only after that preflight succeeds.
+ */
+export async function runAttendedBenchmarkCase(
+  input: BenchmarkRunInput,
+  caseId: BenchmarkCaseId,
+  selector: string,
+): Promise<{
+  result: ProviderJobResult | null;
+  reasons: string[];
+  elapsedMs: number | null;
+}> {
+  if (!isPlainObject(input) || input.matrix !== undefined) {
+    return {
+      result: null,
+      reasons: ['BENCHMARK_INPUT_INVALID'],
+      elapsedMs: null,
+    };
+  }
+  const reasons = validateRunInput(input, [caseId]);
+  if (!CASE_ID_SET.has(caseId) || !SELECTOR.test(selector)) {
+    reasons.push('BENCHMARK_SMOKE_SELECTION_INVALID');
+  }
+  if (
+    input.approval?.approvedSelectors?.length !== 1 ||
+    input.approval.approvedSelectors[0] !== selector
+  ) {
+    reasons.push('BENCHMARK_SMOKE_SELECTOR_NOT_APPROVED');
+  }
+  if (
+    input.approval?.approvedCaseIds?.length !== 1 ||
+    input.approval.approvedCaseIds[0] !== caseId
+  ) {
+    reasons.push('BENCHMARK_SMOKE_CASE_NOT_APPROVED');
+  }
+  if (reasons.length)
+    return { result: null, reasons: finishReasons(reasons), elapsedMs: null };
+  const entry = input.cases.find((candidate) => candidate.caseId === caseId)!;
+  const request = buildRequest(caseId, entry.packet, input);
+  request.limits.maxOutputTokens = null;
+  const start = readClock(input.clock);
+  if (start === null)
+    return {
+      result: null,
+      reasons: ['BENCHMARK_CLOCK_INVALID'],
+      elapsedMs: null,
+    };
+  let result: ProviderJobResult | null = null;
+  try {
+    result = snapshotProviderResult(await input.provider.run(request));
+  } catch {
+    reasons.push(PROVIDER_THROWN);
+  }
+  const end = readClock(input.clock);
+  if (end === null || end < start) {
+    reasons.push('BENCHMARK_CLOCK_INVALID');
+  }
+  if (end !== null && end >= start && end - start > request.limits.wallTimeMs) {
+    reasons.push('BENCHMARK_SMOKE_WALL_TIME_EXCEEDED');
+  }
+  if (result !== null) {
+    if (
+      result.status !== 'completed' ||
+      result.terminal !== true ||
+      result.error !== null
+    ) {
+      reasons.push('BENCHMARK_PROVIDER_ERROR');
+      if (result.usage) result.usage.costUnknown = true;
+    }
+    const resolved = result.resolvedModel;
+    if (input.provider.kind === 'fake' && resolved?.selector === 'fake-model') {
+      if (
+        resolved.role !== input.role ||
+        resolved.modelId !== 'fake-model' ||
+        resolved.usedFallback !== false
+      ) {
+        reasons.push('BENCHMARK_SMOKE_FAKE_IDENTITY_INVALID');
+      }
+    } else {
+      const identity = readResolvedIdentity(resolved, input.role, reasons);
+      if (identity.selector !== selector || identity.usedFallback) {
+        reasons.push('BENCHMARK_SMOKE_SELECTOR_MISMATCH');
+      }
+    }
+    const usage = readUsage(result.usage);
+    if (
+      !usage ||
+      usage.requests > request.limits.maxRequests ||
+      usage.toolCalls > request.limits.maxToolCalls
+    ) {
+      reasons.push('BENCHMARK_SMOKE_USAGE_INVALID');
+    }
+  } else if (!reasons.length) {
+    reasons.push('BENCHMARK_PROVIDER_ERROR');
+  }
+  return {
+    result,
+    reasons: finishReasons(reasons),
+    elapsedMs: end === null || end < start ? null : end - start,
   };
 }
 
@@ -1829,7 +1942,10 @@ function executeCase(
       if (usageMeasured.toolCalls > limits.maxToolCalls) {
         failureReasons.push('provider exceeded tool-call limit');
       }
-      if (usageMeasured.outputTokens > limits.maxOutputTokens) {
+      if (
+        limits.maxOutputTokens !== null &&
+        usageMeasured.outputTokens > limits.maxOutputTokens
+      ) {
         failureReasons.push('provider exceeded output-token limit');
       }
     }

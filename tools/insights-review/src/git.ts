@@ -60,15 +60,16 @@ const SAFE_PREFIX = [
 function runGit(
   root: string,
   args: string[],
+  maxBuffer = 64 * 1024 * 1024,
 ): { ok: boolean; status: number | null; stdout: Buffer; stderr: string } {
   const result = spawnSync('git', [...SAFE_PREFIX, ...args], {
     cwd: root,
     shell: false,
     env: gitEnvironment(),
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer,
   });
   return {
-    ok: result.status === 0,
+    ok: result.status === 0 && !result.error,
     status: result.status,
     stdout: result.stdout ?? Buffer.alloc(0),
     stderr: (result.stderr ?? Buffer.alloc(0)).toString('utf8').trim(),
@@ -106,7 +107,10 @@ function treeEntryAt(
     // misreport an existing blob as missing.
     `:(top,literal)${path}`,
   ]);
-  if (!result.ok) return null;
+  if (!result.ok)
+    throw new Error(
+      `tree lookup failed for ${revision}:${path}: ${result.stderr}`,
+    );
   for (const record of result.stdout.toString('utf8').split('\0')) {
     if (record.length === 0) continue;
     const tab = record.indexOf('\t');
@@ -242,6 +246,27 @@ export function readBlobAt(
   revision: string,
   path: string,
 ): Buffer {
+  return readBlob(root, revision, path);
+}
+
+/** Read a pinned regular blob without buffering more than the supplied limit. */
+export function readBlobAtBounded(
+  root: string,
+  revision: string,
+  path: string,
+  maxBytes: number,
+): Buffer {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
+    throw new Error('invalid blob byte limit');
+  return readBlob(root, revision, path, maxBytes);
+}
+
+function readBlob(
+  root: string,
+  revision: string,
+  path: string,
+  maxBytes?: number,
+): Buffer {
   assertFullCommit(revision);
   if (path.includes('..') || path.startsWith('/')) {
     throw new Error(`unsafe path rejected: ${path}`);
@@ -256,9 +281,34 @@ export function readBlobAt(
       `entry is not a regular file: ${revision}:${path} (${entry.mode} ${entry.type})`,
     );
   }
-  const result = runGit(root, ['cat-file', 'blob', `${revision}:${path}`]);
+  let expectedLength: number | undefined;
+  if (maxBytes !== undefined) {
+    const size = runGit(root, ['cat-file', '-s', `${revision}:${path}`]);
+    const text = size.stdout.toString('utf8').trim();
+    if (!size.ok || !/^(0|[1-9]\d*)$/.test(text))
+      throw new Error(`blob size lookup failed for ${revision}:${path}`);
+    const length = Number(text);
+    if (!Number.isSafeInteger(length) || length > maxBytes)
+      throw new Error(`blob exceeds byte limit: ${revision}:${path}`);
+    expectedLength = length;
+  }
+  const result = runGit(
+    root,
+    ['cat-file', 'blob', `${revision}:${path}`],
+    maxBytes === undefined ? undefined : Math.max(1, maxBytes),
+  );
   if (!result.ok) {
-    throw new Error(`missing object ${revision}:${path}: ${result.stderr}`);
+    throw new Error(
+      maxBytes === undefined
+        ? `missing object ${revision}:${path}: ${result.stderr}`
+        : `blob read failed for ${revision}:${path}: ${result.stderr}`,
+    );
+  }
+  if (
+    expectedLength !== undefined &&
+    result.stdout.byteLength !== expectedLength
+  ) {
+    throw new Error(`incomplete blob read for ${revision}:${path}`);
   }
   return result.stdout;
 }

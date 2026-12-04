@@ -107,6 +107,34 @@ describe('reviewer attestation', () => {
     expect(() => check(f)).toThrow();
   });
 
+  test('rejects a forged key and signature, stale scope, and revocation on a fixed vector', () => {
+    const f = fixture();
+    f.policy.principals[0].publicKeyPem =
+      '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAWB3LtIIp9ACNq2A4VfSOrwFOWurM5+QKAHGgG2RmU1s=\n-----END PUBLIC KEY-----\n';
+    const signature =
+      'iWDsTbuaiZJNtschZWrldm8NjahSi2AkC0Sc2HG_3UiX77uj_mkjWovvkswyYUA96Xz1qKgt_q7K_uEEL642Aw';
+    f.envelope.signature = signature;
+    expect(check(f).verdict).toBe('accept');
+
+    const enrolledKey = f.policy.principals[0].publicKeyPem;
+    const forgedKey = Buffer.from(
+      `302a300506032b6570032100${'00'.repeat(32)}`,
+      'hex',
+    ).toString('base64');
+    f.policy.principals[0].publicKeyPem = `-----BEGIN PUBLIC KEY-----\n${forgedKey}\n-----END PUBLIC KEY-----\n`;
+    expect(() => check(f)).toThrow('Invalid attestation signature');
+    f.policy.principals[0].publicKeyPem = enrolledKey;
+
+    f.envelope.signature = `A${signature.slice(1)}`;
+    expect(() => check(f)).toThrow('Invalid attestation signature');
+    f.envelope.signature = signature;
+    f.expected.scopeFingerprint = hex('1');
+    expect(() => check(f)).toThrow('Attestation binding mismatch');
+    f.expected.scopeFingerprint = hex('a');
+    f.policy.principals[0].revokedAt = '2027-01-01T00:00:00Z';
+    expect(() => check(f)).toThrow('Untrusted reviewer key or configuration');
+  });
+
   test('returns non-accept verdicts without changing their meaning', () => {
     for (const verdict of ['reject', 'defer']) {
       const f = fixture();

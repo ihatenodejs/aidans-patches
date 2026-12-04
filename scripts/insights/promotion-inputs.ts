@@ -7,8 +7,8 @@
 // changed paths, pins every relevant candidate input by its exact bytes, and
 // derives the compiled target bindings, source closure and validation result
 // that a report must bind. It never calls GitHub, a provider, the network or a
-// GitHub App. Every read is from immutable Git objects or trusted local tool
-// source bytes; missing, stale or mismatched state fails closed.
+// GitHub App. Source and policy reads use immutable Git objects or trusted
+// local tool bytes; build outputs are separately authenticated snapshots.
 //
 // The input set is intentionally redundant: fixed lookups (metadata, bundle,
 // target binding, prompt/schema/model/policy, registries) are always pinned,
@@ -41,16 +41,18 @@ import {
   verifyPolicy,
 } from './policy';
 import type { EnforcementPolicy } from './policy';
-import { validateDocument } from './validate';
+import { validateDocument, VALIDATE_DOCUMENT_SCHEMA_SHA256 } from './validate';
 import type { SourceClosure } from './fingerprints';
 import { calculateSourceClosure } from './fingerprints';
 import {
   assertFullCommit,
+  blobExistsAt,
   commitExists,
   diffPaths,
   gitEnvironment,
   isAncestor,
   readBlobAt,
+  readBlobAtBounded,
   resolveBranch,
 } from '../../tools/insights-review/src/git';
 import type { DiffPathChange } from '../../tools/insights-review/src/git';
@@ -59,6 +61,19 @@ import {
   isSha256Hex,
   sha256Hex,
 } from '../../tools/insights-review/src/paths';
+import { verifyPromotionBuildArtifacts } from '../../tools/insights-review/src/promotion-build';
+import type {
+  PromotionBuildArtifactInput,
+  PromotionBuildArtifactStatement,
+} from '../../tools/insights-review/src/promotion-build';
+export {
+  PROMOTION_BUILD_ATTESTATION_DOMAIN,
+  verifyPromotionBuildArtifacts,
+} from '../../tools/insights-review/src/promotion-build';
+export type {
+  PromotionBuildArtifactInput,
+  PromotionBuildArtifactStatement,
+} from '../../tools/insights-review/src/promotion-build';
 import {
   buildPromotionReport,
   promotionRelevantInputFingerprint,
@@ -76,13 +91,16 @@ import type {
   PromotionTarget,
   PromotionValidationResult,
 } from '../../tools/insights-review/src/promotion-report';
+import { isPromotionReviewEvidencePath } from '../../tools/insights-review/src/promotion-producer';
 import type {
   PromotionCandidateFile,
   PromotionCandidateInput,
   PromotionProducerResolver,
+  PromotionReviewEvidencePin,
   PromotionValidatorAdapter,
   PromotionValidatorInput,
 } from '../../tools/insights-review/src/promotion-producer';
+import { MAX_REVIEW_EVIDENCE_BYTES } from '../../tools/insights-review/src/promotion-producer';
 
 export type {
   PromotionCandidateFile,
@@ -229,6 +247,42 @@ function parseBundleVersion(bytes: Uint8Array, label: string): string {
   return version;
 }
 
+function snapshotBuildArtifacts(
+  input: PromotionBuildArtifactInput,
+  target: PromotionTarget,
+  candidateRevision: string,
+): {
+  statement: PromotionBuildArtifactStatement;
+  files: ReadonlyMap<string, Uint8Array>;
+} {
+  if (
+    !input ||
+    !(input.bundleBytes instanceof Uint8Array) ||
+    !(input.metadataBytes instanceof Uint8Array) ||
+    !(input.targetBindingBytes instanceof Uint8Array)
+  )
+    fail('BUNDLE_INVALID', 'attested build output bytes are required');
+  const bundleBytes = Uint8Array.from(input.bundleBytes);
+  const metadataBytes = Uint8Array.from(input.metadataBytes);
+  const targetBindingBytes = Uint8Array.from(input.targetBindingBytes);
+  const statement = verifyPromotionBuildArtifacts({
+    ...input,
+    bundleBytes,
+    metadataBytes,
+    targetBindingBytes,
+    expectedTarget: target,
+    expectedCandidateRevision: candidateRevision,
+  });
+  return {
+    statement,
+    files: new Map([
+      [statement.bundle.path, bundleBytes],
+      [statement.metadata.path, metadataBytes],
+      [statement.targetBinding.path, targetBindingBytes],
+    ]),
+  };
+}
+
 /** Fixed source selectors; `calculateSourceClosure` requires both lists. */
 export interface PromotionSourceSelection {
   readonly requiredPaths: readonly string[];
@@ -238,9 +292,12 @@ export interface PromotionSourceSelection {
 export interface PromotionInputDerivationOptions {
   readonly repositoryRoot: string;
   readonly target: PromotionTarget;
-  /** Repository-relative path of the fresh compiled patch metadata. */
+  readonly buildArtifacts?: PromotionBuildArtifactInput;
+  /** Offline fixtures only. Cannot be used to match a real-approval report. */
+  readonly controlledTestOnlyGitBuild?: boolean;
+  /** Logical report path of the compiled patch metadata. */
   readonly metadataPath: string;
-  /** Repository-relative path of the fresh compiled bundle metadata. */
+  /** Logical report path of the compiled .mpp, not the release descriptor. */
   readonly bundlePath: string;
   readonly targetBindingPath: string;
   readonly bundleVersion: string;
@@ -253,6 +310,8 @@ export interface PromotionInputDerivationOptions {
   readonly source: PromotionSourceSelection;
   /** Repository-relative dataset root; defaults to `insights`. */
   readonly datasetPath?: string;
+  /** Optional explicitly selected paired source/dataset inputs for the reviewer. */
+  readonly reviewEvidencePaths?: readonly string[];
   /**
    * Required trusted pins, normally the independently resolved current
    * `dev`/`main` heads supplied by the detector. Derivation fails if either is
@@ -274,10 +333,12 @@ export interface DerivedPromotionCandidateInputs {
   readonly target: PromotionTarget;
   readonly candidateRevision: string;
   readonly baseRevision: string;
+  readonly buildOrigin: 'attested' | 'controlled-test-git';
   readonly changedPaths: readonly DiffPathChange[];
   /** Every changed path whose location makes it a relevant input. */
   readonly relevantChangedPaths: readonly string[];
   readonly inputs: readonly PromotionInput[];
+  readonly reviewEvidence: readonly PromotionReviewEvidencePin[];
   readonly metadata: DerivedPromotionMetadata;
   readonly bundle: DerivedPromotionBundle;
   readonly targetBinding: { readonly path: string; readonly sha256: string };
@@ -429,6 +490,19 @@ function materializeCandidateDataset(
   }
 }
 
+function assertCandidateDatasetSchema(
+  root: string,
+  revision: string,
+  datasetPath: string,
+): void {
+  const schemaPath = `${datasetPath}/schema/contract.schema.json`;
+  const actual = sha256Hex(readBlobAt(root, revision, schemaPath));
+  if (actual !== VALIDATE_DOCUMENT_SCHEMA_SHA256)
+    throw new Error(
+      `candidate dataset schema does not match the loaded validator schema: ${schemaPath}`,
+    );
+}
+
 const TARGET_BINDING_REPORT_KEYS = [
   'kind',
   'schemaVersion',
@@ -446,6 +520,7 @@ function assertTargetBindingContents(
   bytes: Uint8Array,
   target: PromotionTarget,
   binding: TargetBindingReport,
+  attested: boolean,
 ): void {
   const record = parseJsonObject(bytes, 'target binding');
   const requireEqual = (key: string, expected: string): void => {
@@ -456,9 +531,14 @@ function assertTargetBindingContents(
         [String(record[key]), expected],
       );
   };
-  requireEqual('repository', target.repository);
-  requireEqual('candidateBranch', target.candidateBranch);
-  requireEqual('baseBranch', target.baseBranch);
+  const hasTargetWrapper = ['repository', 'candidateBranch', 'baseBranch'].some(
+    (key) => Object.hasOwn(record, key),
+  );
+  if (hasTargetWrapper || !attested) {
+    requireEqual('repository', target.repository);
+    requireEqual('candidateBranch', target.candidateBranch);
+    requireEqual('baseBranch', target.baseBranch);
+  }
   requireEqual('channel', target.channel);
   const candidate =
     record.binding !== undefined && typeof record.binding === 'object'
@@ -488,6 +568,11 @@ const SOURCE_FILES: Record<string, true> = {
   gradlew: true,
   'gradlew.bat': true,
   '.gitmodules': true,
+  'package.json': true,
+  'bun.lock': true,
+  'bunfig.toml': true,
+  '.npmrc': true,
+  'tsconfig.json': true,
 };
 
 const SOURCE_DIRECTORIES = [
@@ -510,6 +595,7 @@ function classify(
     schemaPath: string;
     modelConfigPath: string;
     policyPath: string;
+    datasetPath: string;
     registryPaths: readonly string[];
   },
 ): PromotionInputKind | null {
@@ -525,6 +611,7 @@ function classify(
   if (SOURCE_DIRECTORIES.some((directory) => file.startsWith(directory)))
     return 'source';
   if (file.startsWith('insights/')) return 'research-delta';
+  if (file.startsWith(`${options.datasetPath}/`)) return 'research-delta';
   if (file.startsWith('prompts/')) return 'research-delta';
   if (
     file.startsWith('.github/workflows/') ||
@@ -658,6 +745,76 @@ export function derivePromotionCandidateInputs(
   if (changedPaths.length === 0)
     fail('NO_CANDIDATE_DELTA', 'candidate has no changed paths');
 
+  // Check selected immutable blobs before source closure or dataset loading can
+  // read them using the ordinary, larger input limits. An added path's base
+  // absence is established by the exact revision diff, not by a failed read.
+  const selected = options.reviewEvidencePaths ?? [];
+  if (!Array.isArray(selected) || selected.length > 128)
+    fail('INVALID_OPTIONS', 'review evidence exceeds the file limit');
+  const selectedPaths = new Set<string>();
+  const preflightEvidence: Array<{
+    path: string;
+    candidateSha256: string;
+    baseSha256?: string;
+  }> = [];
+  let reviewEvidenceBytes = 0;
+  for (const [index, value] of selected.entries()) {
+    const file = path(value, `reviewEvidencePaths[${index}]`);
+    if (selectedPaths.has(file))
+      fail('INVALID_OPTIONS', `duplicate review evidence path: ${file}`);
+    selectedPaths.add(file);
+    const added = changedPaths.some(
+      (change) => change.path === file && change.change === 'added',
+    );
+    let candidateBytes: Uint8Array;
+    let baseBytes: Uint8Array | undefined;
+    try {
+      candidateBytes = readBlobAtBounded(
+        root,
+        candidateRevision,
+        file,
+        MAX_REVIEW_EVIDENCE_BYTES - reviewEvidenceBytes,
+      );
+      if (!added)
+        baseBytes = readBlobAtBounded(
+          root,
+          baseRevision,
+          file,
+          MAX_REVIEW_EVIDENCE_BYTES -
+            reviewEvidenceBytes -
+            candidateBytes.byteLength,
+        );
+    } catch (error) {
+      return fail(
+        'MISSING_REQUIRED_INPUT',
+        `review evidence is unavailable: ${file}: ${errorMessage(error)}`,
+      );
+    }
+    reviewEvidenceBytes +=
+      candidateBytes.byteLength + (baseBytes?.byteLength ?? 0);
+    preflightEvidence.push({
+      path: file,
+      candidateSha256: sha256Hex(candidateBytes),
+      ...(baseBytes === undefined ? {} : { baseSha256: sha256Hex(baseBytes) }),
+    });
+  }
+
+  if (!options.buildArtifacts && options.controlledTestOnlyGitBuild !== true)
+    fail('BUNDLE_INVALID', 'authenticated build artifacts are required');
+  const build = options.buildArtifacts
+    ? snapshotBuildArtifacts(options.buildArtifacts, target, candidateRevision)
+    : null;
+  if (
+    build &&
+    (build.statement.bundle.path !== bundlePath ||
+      build.statement.metadata.path !== metadataPath ||
+      build.statement.targetBinding.path !== targetBindingPath)
+  )
+    fail(
+      'BUNDLE_INVALID',
+      'attested build output paths do not match the configured inputs',
+    );
+
   const classification = {
     metadataPath,
     bundlePath,
@@ -666,9 +823,12 @@ export function derivePromotionCandidateInputs(
     schemaPath,
     modelConfigPath,
     policyPath,
+    datasetPath,
     registryPaths,
   };
   const readRequired = (file: string, label: string): Uint8Array => {
+    const output = build?.files.get(file);
+    if (output) return output;
     try {
       return readBlobAt(root, candidateRevision, file);
     } catch (error) {
@@ -691,7 +851,9 @@ export function derivePromotionCandidateInputs(
       `compiled metadata is invalid: ${errorMessage(error)}`,
     );
   }
-  const parsedBundleVersion = parseBundleVersion(bundleBytes, 'bundle');
+  const parsedBundleVersion =
+    build?.statement.bundle.version ??
+    parseBundleVersion(bundleBytes, 'bundle');
   if (parsedBundleVersion !== bundleVersion)
     fail(
       'BUNDLE_VERSION_MISMATCH',
@@ -809,6 +971,16 @@ export function derivePromotionCandidateInputs(
         'SOURCE_COVERAGE_INCOMPLETE',
         `changed source is not covered by the source closure: ${change.path}`,
       );
+    if (build?.files.has(change.path)) {
+      const gitDigest = sha256Hex(
+        readBlobAt(root, candidateRevision, change.path),
+      );
+      if (gitDigest !== inputs.get(change.path)?.sha256)
+        fail(
+          'SOURCE_COVERAGE_INCOMPLETE',
+          `changed Git input conflicts with an attested build output: ${change.path}`,
+        );
+    }
     if (!inputs.has(change.path)) {
       const bytes = readRequired(change.path, `relevant changed input`);
       addInput(change.path, kind, sha256Hex(bytes));
@@ -828,6 +1000,7 @@ export function derivePromotionCandidateInputs(
   );
   let targetBindings: TargetBindingReport;
   try {
+    assertCandidateDatasetSchema(root, candidateRevision, datasetPath);
     for (const file of materialized.files) {
       if (
         file.endsWith('.json') &&
@@ -869,13 +1042,44 @@ export function derivePromotionCandidateInputs(
       'derived target bindings do not describe this exact target and metadata',
     );
 
-  assertTargetBindingContents(targetBindingBytes, target, targetBindings);
+  assertTargetBindingContents(
+    targetBindingBytes,
+    target,
+    targetBindings,
+    build !== null,
+  );
 
   const sortedInputs = [...inputs.values()].sort((a, b) =>
     comparePaths(a.path, b.path),
   );
   if (!sortedInputs.some((entry) => entry.kind === 'source'))
     fail('SOURCE_COVERAGE_INCOMPLETE', 'candidate source closure is empty');
+
+  const reviewEvidence: PromotionReviewEvidencePin[] = [];
+  for (const evidence of preflightEvidence) {
+    const file = evidence.path;
+    const input = inputs.get(file);
+    if (!input || !isPromotionReviewEvidencePath(file, input.kind, datasetPath))
+      fail(
+        'INVALID_OPTIONS',
+        `review evidence is not a pinned source or dataset input: ${file}`,
+      );
+    if (evidence.candidateSha256 !== input.sha256)
+      fail(
+        'SOURCE_COVERAGE_INCOMPLETE',
+        `review evidence candidate digest mismatch: ${file}`,
+      );
+    reviewEvidence.push({
+      path: file,
+      baseRevision,
+      base:
+        evidence.baseSha256 === undefined
+          ? { status: 'absent' }
+          : { status: 'present', sha256: evidence.baseSha256 },
+      candidateRevision,
+      candidateSha256: input.sha256,
+    });
+  }
 
   // Re-resolve and re-check ancestry after all reads so a ref that moved while
   // inputs were being pinned can never be reported as the original candidate.
@@ -903,11 +1107,17 @@ export function derivePromotionCandidateInputs(
     target,
     candidateRevision,
     baseRevision,
+    buildOrigin: build
+      ? ('attested' as const)
+      : ('controlled-test-git' as const),
     changedPaths: Object.freeze(changedPaths.map((entry) => ({ ...entry }))),
     relevantChangedPaths: Object.freeze(
       relevantChangedPaths.sort(comparePaths),
     ),
     inputs: Object.freeze(sortedInputs.map((entry) => ({ ...entry }))),
+    reviewEvidence: Object.freeze(
+      reviewEvidence.map((entry) => Object.freeze(entry)),
+    ),
     metadata: Object.freeze({
       path: metadataPath,
       sha256: metadataSha256,
@@ -957,16 +1167,60 @@ export function derivePromotionCandidateInputs(
 export function createGitPromotionProducerResolver(
   repositoryRoot: string,
   repository: string,
+  buildArtifacts?: PromotionBuildArtifactInput,
 ): PromotionProducerResolver {
   const root = assertRepositoryRoot(nonEmpty(repositoryRoot, 'repositoryRoot'));
   const name = nonEmpty(repository, 'repository');
+  const storedBuild = buildArtifacts
+    ? structuredClone(buildArtifacts)
+    : undefined;
+  if (storedBuild && storedBuild.enrollment.target.repository !== name)
+    fail(
+      'BUNDLE_INVALID',
+      'build authority repository does not match resolver',
+    );
+  const storedSnapshot = storedBuild
+    ? snapshotBuildArtifacts(
+        storedBuild,
+        storedBuild.enrollment.target,
+        storedBuild.statement.candidateRevision,
+      )
+    : undefined;
   return {
     repository: name,
+    ...(storedBuild
+      ? { readBuildArtifacts: () => structuredClone(storedBuild) }
+      : {}),
     resolveBranch(branch) {
       return resolveBranch(root, branch);
     },
+    isAdded(base, candidate, file) {
+      if (!isAncestor(root, base, candidate))
+        throw new Error('candidate does not descend from base');
+      if (!blobExistsAt(root, candidate, file))
+        throw new Error('candidate evidence is not a regular file');
+      return diffPaths(root, base, candidate).some(
+        (change) => change.path === file && change.change === 'added',
+      );
+    },
     readBlob(revision, file) {
+      if (storedSnapshot && storedSnapshot.files.has(file)) {
+        if (revision !== storedSnapshot.statement.candidateRevision)
+          fail('REF_MOVED', 'build artifacts belong to a different candidate');
+        return Uint8Array.from(storedSnapshot.files.get(file)!);
+      }
       return readBlobAt(root, revision, file);
+    },
+    readBlobBounded(revision, file, maxBytes) {
+      if (storedSnapshot && storedSnapshot.files.has(file)) {
+        if (revision !== storedSnapshot.statement.candidateRevision)
+          fail('REF_MOVED', 'build artifacts belong to a different candidate');
+        const bytes = storedSnapshot.files.get(file)!;
+        if (bytes.byteLength > maxBytes)
+          throw new Error('blob exceeds byte limit');
+        return Uint8Array.from(bytes);
+      }
+      return readBlobAtBounded(root, revision, file, maxBytes);
     },
   };
 }
@@ -974,6 +1228,9 @@ export function createGitPromotionProducerResolver(
 export interface PromotionValidatorAdapterOptions {
   readonly repositoryRoot: string;
   readonly datasetPath?: string;
+  readonly buildArtifacts?: PromotionBuildArtifactInput;
+  /** Offline fixtures only; never use for production report validation. */
+  readonly controlledTestOnlyGitBuild?: boolean;
   /**
    * Repository-relative or absolute files whose exact bytes define this
    * validator's implementation identity. They must be trusted local tool
@@ -1086,6 +1343,11 @@ export function createPromotionValidatorAdapter(
   );
   const datasetPath = path(options.datasetPath ?? 'insights', 'datasetPath');
   const requirePolicy = options.requirePolicy ?? true;
+  const buildArtifacts = options.buildArtifacts
+    ? structuredClone(options.buildArtifacts)
+    : undefined;
+  const controlledTestOnlyGitBuild =
+    options.controlledTestOnlyGitBuild === true;
   const identity = validatorIdentity(root, options.validatorSourcePaths);
   if (
     options.expectedValidatorVersion !== undefined &&
@@ -1143,6 +1405,26 @@ export function createPromotionValidatorAdapter(
           throw new Error('validator input is malformed');
         const candidateRevision = assertFullCommit(input.candidateRevision);
         assertFullCommit(input.baseRevision);
+        if (!buildArtifacts && !controlledTestOnlyGitBuild)
+          throw new Error('authenticated build artifacts are required');
+        const build = buildArtifacts
+          ? snapshotBuildArtifacts(
+              buildArtifacts,
+              input.target,
+              candidateRevision,
+            )
+          : null;
+        if (
+          build &&
+          (input.metadata.path !== build.statement.metadata.path ||
+            input.bundle.path !== build.statement.bundle.path ||
+            input.targetBinding.path !== build.statement.targetBinding.path)
+        )
+          throw new Error(
+            'validator build output paths do not match the attestation',
+          );
+        const readCandidate = (file: string): Uint8Array =>
+          build?.files.get(file) ?? readBlobAt(root, candidateRevision, file);
         if (!Array.isArray(input.relevantInputs))
           throw new Error('validator relevant inputs are missing');
         if (input.relevantInputs.length === 0)
@@ -1151,9 +1433,7 @@ export function createPromotionValidatorAdapter(
           input.relevantInputs.map((entry) => [entry.path, entry]),
         );
         for (const entry of input.relevantInputs) {
-          const actual = sha256Hex(
-            readBlobAt(root, candidateRevision, entry.path),
-          );
+          const actual = sha256Hex(readCandidate(entry.path));
           if (actual !== entry.sha256)
             observe(
               `CANDIDATE_INPUT_MISMATCH:${entry.path}:${entry.sha256}:${actual}`,
@@ -1179,21 +1459,9 @@ export function createPromotionValidatorAdapter(
           throw new Error('bundle bytes are missing');
         if (!(input.targetBinding.bytes instanceof Uint8Array))
           throw new Error('target binding bytes are missing');
-        const candidateMetadata = readBlobAt(
-          root,
-          candidateRevision,
-          input.metadata.path,
-        );
-        const candidateBundle = readBlobAt(
-          root,
-          candidateRevision,
-          input.bundle.path,
-        );
-        const candidateTargetBinding = readBlobAt(
-          root,
-          candidateRevision,
-          input.targetBinding.path,
-        );
+        const candidateMetadata = readCandidate(input.metadata.path);
+        const candidateBundle = readCandidate(input.bundle.path);
+        const candidateTargetBinding = readCandidate(input.targetBinding.path);
         metadataSha256 = sha256Hex(input.metadata.bytes);
         bundleSha256 = sha256Hex(input.bundle.bytes);
         targetBindingSha256 = sha256Hex(input.targetBinding.bytes);
@@ -1226,7 +1494,9 @@ export function createPromotionValidatorAdapter(
 
         const inventory = parseMetadata(input.metadata.bytes);
         metadataVersion = inventory.version;
-        bundleVersion = parseBundleVersion(input.bundle.bytes, 'bundle');
+        bundleVersion =
+          build?.statement.bundle.version ??
+          parseBundleVersion(input.bundle.bytes, 'bundle');
         if (input.bundle.version !== bundleVersion)
           observe(
             `BUNDLE_VERSION_MISMATCH:${input.bundle.version}:${bundleVersion}`,
@@ -1235,6 +1505,8 @@ export function createPromotionValidatorAdapter(
           observe(
             `METADATA_BUNDLE_VERSION_MISMATCH:${inventory.version}:${bundleVersion}`,
           );
+
+        assertCandidateDatasetSchema(root, candidateRevision, datasetPath);
 
         artifact = materializeCandidateDataset(
           root,
@@ -1318,6 +1590,7 @@ export function createPromotionValidatorAdapter(
             input.targetBinding.bytes,
             input.target,
             targetBindings,
+            build !== null,
           );
         } catch (error) {
           observe(`TARGET_BINDING_MISMATCH:${errorMessage(error)}`);
@@ -1390,6 +1663,11 @@ export function assertPromotionReportMatchesDerivedInputs(
   derived: DerivedPromotionCandidateInputs,
 ): void {
   const mismatches: string[] = [];
+  if (
+    report.intendedUse === 'real-approval' &&
+    derived.buildOrigin !== 'attested'
+  )
+    mismatches.push('buildOrigin');
   const compare = (label: string, actual: unknown, expected: unknown): void => {
     let equal = false;
     try {

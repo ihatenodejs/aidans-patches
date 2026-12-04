@@ -17,6 +17,9 @@
 // that adapter reports `OMP_EXECUTION_BLOCKED`, the producer propagates the
 // block and returns no report rather than fabricating success.
 
+import { createPublicKey } from 'node:crypto';
+import { verifyPromotionBuildArtifacts } from './promotion-build';
+import type { PromotionBuildArtifactInput } from './promotion-build';
 import { assertFullCommit } from './git';
 import { isSha256Hex, assertDatasetRelativePath, sha256Hex } from './paths';
 import { OMP_EXECUTION_BLOCKED } from './provider/omp';
@@ -156,6 +159,21 @@ export interface PromotionProducerResolver {
   readonly repository: string;
   resolveBranch(branch: string): Promise<string> | string;
   readBlob(revision: string, path: string): Promise<Uint8Array> | Uint8Array;
+  /** Optional bounded read; the producer also checks returned bytes itself. */
+  readBlobBounded?(
+    revision: string,
+    path: string,
+    maxBytes: number,
+  ): Promise<Uint8Array> | Uint8Array;
+  /** Prove that a regular candidate path was added since the exact base. */
+  isAdded?(
+    base: string,
+    candidate: string,
+    path: string,
+  ): Promise<boolean> | boolean;
+  /** Trusted resolver supplies operator-enrolled authority and artifact bytes. */
+  readBuildArtifacts?():
+    Promise<PromotionBuildArtifactInput> | PromotionBuildArtifactInput;
 }
 
 /** One candidate input plus its exact bytes, for eager deterministic validation. */
@@ -184,11 +202,59 @@ export interface PromotionValidatorAdapter {
     input: PromotionValidatorInput,
   ): Promise<PromotionValidationResult> | PromotionValidationResult;
 }
+/** Explicitly selected evidence; not a claim of complete coverage. */
+export interface PromotionReviewEvidencePin {
+  readonly path: string;
+  readonly baseRevision: string;
+  readonly base:
+    | { readonly status: 'present'; readonly sha256: string }
+    | { readonly status: 'absent' };
+  readonly candidateRevision: string;
+  readonly candidateSha256: string;
+}
+
+export interface PromotionReviewEvidence {
+  readonly path: string;
+  readonly base:
+    | {
+        readonly status: 'present';
+        readonly revision: string;
+        readonly sha256: string;
+        readonly bytes: Uint8Array;
+      }
+    | { readonly status: 'absent'; readonly revision: string };
+  readonly candidate: {
+    readonly revision: string;
+    readonly sha256: string;
+    readonly bytes: Uint8Array;
+  };
+}
+
+/** These are evidence content paths, not arbitrary promotion-policy inputs. */
+export function isPromotionReviewEvidencePath(
+  path: string,
+  kind: PromotionInputKind,
+  datasetPath: string,
+): boolean {
+  if (kind === 'source')
+    return path.startsWith('patches/') || path.startsWith('extensions/');
+  return (
+    (kind === 'registry' || kind === 'research-delta') &&
+    (path.startsWith(`${datasetPath}/apps/`) ||
+      path.startsWith(`${datasetPath}/registry/`)) &&
+    path.endsWith('.json')
+  );
+}
+
+const MAX_REVIEW_EVIDENCE_FILES = 128;
+export const MAX_REVIEW_EVIDENCE_BYTES = 2 * 1024 * 1024;
 
 export interface PromotionReviewEngineInput {
   readonly target: PromotionTarget;
   readonly candidateRevision: string;
   readonly baseRevision: string;
+  /** Selected, digest-checked pairs only; this list is not complete coverage. */
+  readonly evidence: readonly PromotionReviewEvidence[];
   readonly relevantInputs: readonly PromotionInput[];
   readonly metadata: PromotionMetadataIdentity;
   readonly bundle: PromotionBundleIdentity;
@@ -259,6 +325,10 @@ export interface PromotionProducerOptions {
   readonly target: PromotionTarget;
   readonly resolver: PromotionProducerResolver;
   readonly candidateInputs: readonly PromotionCandidateInput[];
+  /** Trusted dataset root, matching the independent current-state configuration. */
+  readonly datasetPath?: string;
+  /** Optional selected paired evidence pins from the trusted Git derivation. */
+  readonly reviewEvidence?: readonly PromotionReviewEvidencePin[];
   readonly metadataPath: string;
   readonly bundle: PromotionBundleRequest;
   readonly targetBinding: PromotionTargetBindingRequest;
@@ -595,9 +665,22 @@ async function readPinned(
   path: string,
   code: PromotionProducerErrorCode,
   label: string,
+  maxBytes?: number,
 ): Promise<Uint8Array> {
   try {
-    return bytes(await resolver.readBlob(revision, path), label);
+    const value = await (maxBytes !== undefined && resolver.readBlobBounded
+      ? resolver.readBlobBounded(revision, path, maxBytes)
+      : resolver.readBlob(revision, path));
+    if (
+      maxBytes !== undefined &&
+      typeof value === 'string' &&
+      Buffer.byteLength(value, 'utf8') > maxBytes
+    )
+      fail('INVALID_OPTIONS', 'review evidence exceeds the byte limit');
+    const result = bytes(value, label);
+    if (maxBytes !== undefined && result.byteLength > maxBytes)
+      fail('INVALID_OPTIONS', 'review evidence exceeds the byte limit');
+    return Uint8Array.from(result);
   } catch (error) {
     if (error instanceof PromotionProducerError) throw error;
     return fail(code, `${label} is unavailable at ${revision}:${path}`);
@@ -678,10 +761,21 @@ export async function producePromotionReportEnvelope(
     options.candidateInputs.length === 0
   )
     fail('MISSING_INPUT', 'candidate inputs are empty');
+  const pins = options.reviewEvidence ?? [];
+  if (!Array.isArray(pins) || pins.length > MAX_REVIEW_EVIDENCE_FILES)
+    fail('INVALID_OPTIONS', 'review evidence exceeds the file limit');
+  const evidenceCandidatePaths = new Set(
+    pins.flatMap((pin) =>
+      pin && typeof pin === 'object' && typeof pin.path === 'string'
+        ? [pin.path]
+        : [],
+    ),
+  );
 
   const seenPaths = new Set<string>();
   const computed: PromotionInput[] = [];
   const computedFiles = new Map<string, PromotionCandidateFile>();
+  let selectedCandidateBytes = 0;
   for (let index = 0; index < options.candidateInputs.length; index++) {
     const input = options.candidateInputs[index];
     if (input === null || typeof input !== 'object')
@@ -698,7 +792,12 @@ export async function producePromotionReportEnvelope(
       path,
       inputKind === 'bundle' ? 'BUILD_IDENTITY_UNAVAILABLE' : 'MISSING_INPUT',
       'candidate input',
+      evidenceCandidatePaths.has(path)
+        ? MAX_REVIEW_EVIDENCE_BYTES - selectedCandidateBytes
+        : undefined,
     );
+    if (evidenceCandidatePaths.has(path))
+      selectedCandidateBytes += inputBytes.byteLength;
     const actual = sha256Hex(inputBytes);
     if (actual !== expected)
       fail(
@@ -740,11 +839,62 @@ export async function producePromotionReportEnvelope(
     !options.bundle.version.isWellFormed()
   )
     fail('BUILD_IDENTITY_UNAVAILABLE', 'bundle version is unavailable');
+  if (intendedUse === 'real-approval') {
+    if (!options.resolver.readBuildArtifacts)
+      fail(
+        'BUILD_IDENTITY_UNAVAILABLE',
+        'authenticated build artifacts are required',
+      );
+    let build: PromotionBuildArtifactInput;
+    try {
+      build = structuredClone(await options.resolver.readBuildArtifacts());
+      verifyPromotionBuildArtifacts({
+        ...build,
+        expectedTarget: target,
+        expectedCandidateRevision: candidateRevision,
+      });
+      const authorityKey = createPublicKey(
+        build.enrollment.publicKeyPem,
+      ).export({ type: 'spki', format: 'der' });
+      const reportKey = createPublicKey(signer.privateKeyPem).export({
+        type: 'spki',
+        format: 'der',
+      });
+      if (authorityKey.equals(reportKey))
+        fail(
+          'BUILD_IDENTITY_UNAVAILABLE',
+          'build authority must differ from report signer',
+        );
+    } catch (error) {
+      if (error instanceof PromotionProducerError) throw error;
+      return fail(
+        'BUILD_IDENTITY_UNAVAILABLE',
+        'build artifact authentication failed',
+      );
+    }
+    if (
+      build.statement.metadata.path !== metadataPath ||
+      build.statement.metadata.sha256 !== metadataFile.sha256 ||
+      build.statement.bundle.path !== bundlePath ||
+      build.statement.bundle.sha256 !== bundleFile.sha256 ||
+      build.statement.bundle.version !== options.bundle.version ||
+      build.statement.targetBinding.path !== options.targetBinding?.path ||
+      build.statement.targetBinding.sha256 !== options.targetBinding?.sha256
+    )
+      fail(
+        'BUILD_IDENTITY_UNAVAILABLE',
+        'producer inputs do not match the authenticated build',
+      );
+  }
 
   const promptPolicy = oneKind(computed, 'prompt', 'prompt policy');
   const schemaPolicy = oneKind(computed, 'schema', 'schema policy');
   const modelConfig = oneKind(computed, 'model-config', 'model config');
   const enforcementPolicy = oneKind(computed, 'policy', 'enforcement policy');
+  const datasetPath = repositoryPath(
+    options.datasetPath ?? 'insights',
+    'datasetPath',
+  );
 
   const closurePaths = normalizeClosurePaths(options.sourceClosure);
   const sourceInputs = computed.filter((input) => input.kind === 'source');
@@ -854,6 +1004,119 @@ export async function producePromotionReportEnvelope(
     completeness: 'unverified',
   };
 
+  const evidence: PromotionReviewEvidence[] = [];
+  const evidencePaths = new Set<string>();
+  // Current-state rederivation binds the root through this canonical policy path.
+  if (
+    pins.length > 0 &&
+    enforcementPolicy.path !== `${datasetPath}/policy/enforcement.json`
+  )
+    fail(
+      'INVALID_OPTIONS',
+      'review evidence dataset root does not match the pinned policy path',
+    );
+  let evidenceBytes = 0;
+  for (const pin of pins) {
+    if (!pin || typeof pin !== 'object')
+      fail('INVALID_OPTIONS', 'review evidence pin is malformed');
+    const evidencePath = repositoryPath(pin.path, 'review evidence path');
+    if (evidencePaths.has(evidencePath))
+      fail(
+        'DUPLICATE_INPUT',
+        `duplicate review evidence path: ${evidencePath}`,
+      );
+    evidencePaths.add(evidencePath);
+    if (
+      pin.baseRevision !== baseRevision ||
+      pin.candidateRevision !== candidateRevision
+    )
+      fail(
+        'REF_MOVED',
+        'review evidence revisions do not match protected refs',
+      );
+    const candidate = computedFiles.get(evidencePath);
+    if (
+      !candidate ||
+      !isPromotionReviewEvidencePath(evidencePath, candidate.kind, datasetPath)
+    )
+      fail(
+        'MISSING_INPUT',
+        `review evidence is not a pinned source or dataset input: ${evidencePath}`,
+      );
+    const candidateDigest = sha256(
+      pin.candidateSha256,
+      'review evidence candidate digest',
+    );
+    if (
+      candidate.sha256 !== candidateDigest ||
+      sha256Hex(candidate.bytes) !== candidateDigest
+    )
+      fail(
+        'CANDIDATE_INPUT_MISMATCH',
+        `review evidence candidate digest mismatch: ${evidencePath}`,
+      );
+    evidenceBytes += candidate.bytes.byteLength;
+    if (evidenceBytes > MAX_REVIEW_EVIDENCE_BYTES)
+      fail('INVALID_OPTIONS', 'review evidence exceeds the byte limit');
+    let base: PromotionReviewEvidence['base'];
+    if (pin.base?.status === 'present') {
+      const baseDigest = sha256(pin.base.sha256, 'review evidence base digest');
+      const baseBytes = await readPinned(
+        options.resolver,
+        baseRevision,
+        evidencePath,
+        'MISSING_INPUT',
+        'base review evidence',
+        MAX_REVIEW_EVIDENCE_BYTES - evidenceBytes,
+      );
+      if (sha256Hex(baseBytes) !== baseDigest)
+        fail(
+          'CANDIDATE_INPUT_MISMATCH',
+          `review evidence base digest mismatch: ${evidencePath}`,
+        );
+      evidenceBytes += baseBytes.byteLength;
+      base = {
+        status: 'present',
+        revision: baseRevision,
+        sha256: baseDigest,
+        bytes: baseBytes,
+      };
+    } else if (pin.base?.status === 'absent') {
+      if (typeof options.resolver.isAdded !== 'function')
+        fail('MISSING_INPUT', 'resolver cannot verify absent base evidence');
+      let added: boolean;
+      try {
+        added = await options.resolver.isAdded(
+          baseRevision,
+          candidateRevision,
+          evidencePath,
+        );
+      } catch {
+        return fail(
+          'MISSING_INPUT',
+          `base evidence absence could not be verified: ${evidencePath}`,
+        );
+      }
+      if (added !== true)
+        fail(
+          'CANDIDATE_INPUT_MISMATCH',
+          `base evidence is not an added path: ${evidencePath}`,
+        );
+      base = { status: 'absent', revision: baseRevision };
+    } else {
+      fail('INVALID_OPTIONS', 'review evidence base state is malformed');
+    }
+    evidence.push({
+      path: evidencePath,
+      base,
+      candidate: {
+        revision: candidateRevision,
+        sha256: candidateDigest,
+        bytes: Uint8Array.from(candidate.bytes),
+      },
+    });
+  }
+
   let review: PromotionReviewEngineResult;
   try {
     review = validateReviewResult(
@@ -861,6 +1124,7 @@ export async function producePromotionReportEnvelope(
         target,
         candidateRevision,
         baseRevision,
+        evidence,
         relevantInputs: computed,
         metadata,
         bundle,

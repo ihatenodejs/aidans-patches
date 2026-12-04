@@ -8,16 +8,17 @@
 // This is capability reduction inside the SDK, not an OS sandbox: the worker
 // cwd is a starting directory, not a filesystem jail, and the SDK still reads
 // operator state (HOME, auth storage, caches) and can reach the network for
-// model transport. `src/provider/omp.ts` therefore refuses to spawn this worker
-// for real runs until an OS-level least-privilege boundary exists. The worker
-// repeats that check in `runJob` before importing the SDK session machinery, so
-// no caller-supplied path or future harness can make it reach a provider.
+// model transport. `src/provider/omp.ts` therefore refuses production runs.
+// The worker also refuses every job, including attended benchmarks, before
+// importing SDK session machinery: background discovery is not constrained.
 //
 // Broken platform boundaries (do not fake these):
 // - No OS sandbox: filesystem and network access are the operator's.
 // - No pre-request output-token ceiling in the SDK; the token cap can only be
 //   checked after a turn, so it cannot prevent one oversized request.
-//   Request counts are enforceable through `assertDispatchModel`.
+//   Request counts are enforceable for main-loop dispatches through
+//   `assertDispatchModel`; restricted auxiliary judge/Spotlight requests use
+//   separate SDK transports and are bounded operationally, not by that cap.
 //
 // Evidence is untrusted data. The packet is passed as a delimited data block;
 // tool results are data; only the controller's `instructions` string is treated
@@ -37,6 +38,12 @@ import {
   type RequestBudget,
   type WorkerSandboxIndication,
 } from './omp';
+import {
+  mistralDestinationConfigFileRefusal,
+  mistralEffectiveConfigRefusal,
+  mistralModelsConfigFileRefusal,
+  selectorsTargetMistral,
+} from './omp-mistral';
 import type {
   EvidencePacket,
   ModelRole,
@@ -82,11 +89,13 @@ interface WorkerJob {
   config: ReviewConfig;
   selector: ModelSelector;
   /**
-   * How the parent says it started this worker. LOGGING ONLY: written by the
-   * attended benchmark provider when it spawned this worker under
-   * `sandbox-exec`, rendered to stderr by {@link formatSandboxIndicationLog},
-   * and never read by {@link runJob} — no job field can change the execution
-   * gate, which stays {@link ompExecutionBlocker}-unconditional.
+   * How the parent says it started this worker. The attended benchmark
+   * provider writes this only after the synthetic probe passed and it spawned
+   * under `sandbox-exec`; the production provider never writes it.
+   * {@link runJob} reads it solely to choose between the production refusal
+   * and the attended sandboxed path. A caller that forges the field gains
+   * exactly the operator-launched sandboxed child the parent already can
+   * create; it does not enable production dispatch.
    */
   sandbox?: WorkerSandboxIndication;
 }
@@ -1124,17 +1133,9 @@ function requestedEvidenceSummary(requested: readonly string[]): string | null {
 }
 
 async function runJob(job: WorkerJob): Promise<ProviderJobResult> {
-  // The worker gate. Two refusal shapes:
-  //  - unattended/production jobs: unconditional refusal, unchanged;
-  //  - benchmark jobs: admitted only when the parent recorded that it
-  //    verified the sandbox probe and spawned this worker under
-  //    `sandbox-exec` with the production profile. The parent is the
-  //    operator-invoked CLI; it writes the indication only on that path, and
-  //    `createOmpBenchmarkProvider` refuses to spawn outside it. A caller
-  //    that bypasses the parent and forges the field gains exactly what the
-  //    parent itself already has: a sandboxed child the operator launched.
-  const blocked =
-    job.sandbox?.kind === 'sandbox-exec' ? null : ompExecutionBlocker();
+  // Refuse even a sandbox-indicated benchmark. The sandbox does not constrain
+  // the SDK's background provider discovery or its OAuth refreshes.
+  const blocked = ompExecutionBlocker();
   if (blocked !== null) {
     return {
       status: 'failed',
@@ -1149,6 +1150,19 @@ async function runJob(job: WorkerJob): Promise<ProviderJobResult> {
   }
 
   const { request, config } = job;
+  // There is no authorized attended worker dispatch today. Keep this
+  // independent of the execution blocker so removing that blocker alone
+  // cannot silently allow an uncapped production job.
+  if (request.limits.maxOutputTokens === null) {
+    return {
+      status: 'failed',
+      terminal: false,
+      rawOutput: null,
+      usage: usageFromStatistics(undefined, 0, 0),
+      resolvedModel: null,
+      error: 'an output token ceiling is required for worker jobs',
+    };
+  }
   let packet: EvidencePacket;
   try {
     packet = JSON.parse(request.envelope.packetJson) as EvidencePacket;
@@ -1187,6 +1201,41 @@ async function runJob(job: WorkerJob): Promise<ProviderJobResult> {
   const tools = createEvidenceTools(packet, request, state);
   const sdk = await import('@oh-my-pi/pi-coding-agent');
 
+  // Mistral is authorized only for the operator's Vibe Code balance. Validate
+  // the operator's OMP models configuration BEFORE a session (and therefore
+  // any SDK discovery or inference request) exists. A missing or inexact
+  // control refuses the job; it never falls back to a default.
+  const selectors = [job.selector.selector, ...(job.selector.fallbacks ?? [])];
+  // The SDK refreshes every configured discovery provider, including aliases
+  // that are not selected. Reject these before creating any session.
+  const destinationRefusal = mistralDestinationConfigFileRefusal(
+    sdk.getAgentDir(),
+    selectors,
+  );
+  if (destinationRefusal !== null) {
+    return {
+      status: 'failed',
+      terminal: false,
+      rawOutput: null,
+      usage: usageFromStatistics(undefined, 0, 0),
+      resolvedModel: null,
+      error: destinationRefusal,
+    };
+  }
+  if (selectorsTargetMistral(selectors)) {
+    const configRefusal = mistralModelsConfigFileRefusal(sdk.getAgentDir());
+    if (configRefusal !== null) {
+      return {
+        status: 'failed',
+        terminal: false,
+        rawOutput: null,
+        usage: usageFromStatistics(undefined, 0, 0),
+        resolvedModel: null,
+        error: configRefusal,
+      };
+    }
+  }
+
   // One budget across all sessions: a retry or a second session must not
   // reset the attempt's request allowance.
   const budget: RequestBudget = { used: 0 };
@@ -1224,6 +1273,69 @@ async function runJob(job: WorkerJob): Promise<ProviderJobResult> {
       usage: usageFromStatistics(undefined, 0, state.toolCalls),
       resolvedModel: null,
       error: `could not start provider session: ${lastError ?? 'unknown error'}`,
+    };
+  }
+
+  // The resolved model is the one this session will dispatch through; its
+  // registry is the registry the SDK built from the operator configuration.
+  // Re-check the effective headers and compat before the first prompt so an
+  // inexact or missing control cannot reach a Mistral request. Non-Mistral
+  // providers are out of scope and leave dispatch unchanged.
+  const model = session.model;
+  const effectiveExtraBody =
+    model?.compat && 'extraBody' in model.compat
+      ? model.compat.extraBody
+      : undefined;
+  const effectiveWhenThinking =
+    model?.compat && 'whenThinking' in model.compat
+      ? model.compat.whenThinking
+      : undefined;
+  let authSource:
+    { readonly kind: string; readonly concrete: boolean } | undefined;
+  const resolvedProvider =
+    typeof model?.provider === 'string' ? model.provider : undefined;
+  try {
+    // Provenance only: never materialize or log the credential itself.
+    authSource =
+      resolvedProvider === undefined
+        ? undefined
+        : session.modelRegistry.authStorage.keys.source(resolvedProvider);
+  } catch {
+    // Unknown provenance is refused below.
+    authSource = undefined;
+  }
+  const mistralRefusal = await mistralEffectiveConfigRefusal({
+    provider: model?.provider,
+    baseUrl: model?.baseUrl,
+    api: model?.api,
+    transport: model?.transport,
+    remoteCompaction: model?.remoteCompaction,
+    extraBody: effectiveExtraBody,
+    whenThinking: effectiveWhenThinking,
+    authSource,
+    providerHeaders: () => {
+      if (resolvedProvider === undefined)
+        throw new Error('resolved provider is missing');
+      return session.modelRegistry.getProviderHeaders(resolvedProvider);
+    },
+    modelHeaders: async () => {
+      if (!model) throw new Error('resolved model is missing');
+      return session.modelRegistry.resolveModelHeaders(model);
+    },
+  });
+  if (mistralRefusal !== null) {
+    try {
+      await session.dispose();
+    } catch {
+      // Disposal failure must not turn a refusal into a dispatch.
+    }
+    return {
+      status: 'failed',
+      terminal: false,
+      rawOutput: null,
+      usage: usageFromStatistics(undefined, 0, 0),
+      resolvedModel: null,
+      error: mistralRefusal,
     };
   }
 

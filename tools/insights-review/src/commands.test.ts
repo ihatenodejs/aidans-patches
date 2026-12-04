@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BENCHMARK_CASES } from './benchmark';
+import { BENCHMARK_CASES, BENCHMARK_CASE_IDS } from './benchmark';
 import type { BenchmarkReport } from './benchmark';
 import {
   MAX_BENCHMARK_COLLECTION_BYTES,
@@ -31,6 +31,7 @@ import {
 } from './commands/shared';
 import type { CommandDeps } from './commands/shared';
 import { sha256Hex } from './paths';
+import { createFakeProvider } from './provider/fake';
 import { canonicalJson } from './publisher';
 import type { SandboxProbeReport } from './sandbox-probe';
 import type {
@@ -1670,7 +1671,11 @@ interface BenchmarkProviderSpy {
   }>;
   created: number;
   disposed: number;
-  calls: Array<{ role: string; taskKey: string }>;
+  calls: Array<{
+    role: string;
+    taskKey: string;
+    maxOutputTokens: number | null;
+  }>;
 }
 
 function benchmarkProviderSpy(
@@ -1688,7 +1693,11 @@ function benchmarkProviderSpy(
   const makeProvider = (): ReviewProvider => ({
     kind,
     async run(request: ProviderJobRequest) {
-      spy.calls.push({ role: request.role, taskKey: request.taskKey });
+      spy.calls.push({
+        role: request.role,
+        taskKey: request.taskKey,
+        maxOutputTokens: request.limits.maxOutputTokens,
+      });
       const packet = JSON.parse(request.envelope.packetJson) as {
         evidenceIndex: Array<{ id: string }>;
       };
@@ -2148,6 +2157,197 @@ async function privateBundleFixture(): Promise<BundleFixture> {
 let sharedBundle: Promise<BundleFixture> | null = null;
 
 describe('benchmark command', () => {
+  test('attended smoke selects one case and configured primary without a gateable collection', async () => {
+    const fixture = benchmarkFixture(true);
+    const spy = benchmarkProviderSpy(
+      'fake',
+      null,
+      null,
+      configuredSelectors(fixture),
+    );
+    const caseId = BENCHMARK_CASE_IDS[1]!;
+    const selector = fixture.config.provider.roles.analyst.selector;
+    const result = await runBenchmarkCommand(
+      fixture,
+      [
+        '--mode',
+        'attended-smoke',
+        '--authorize-real-execution',
+        '--case',
+        caseId,
+        '--role',
+        'analyst',
+        '--selector',
+        selector,
+      ],
+      spy.deps,
+    );
+    expect(result.code).toBe(0);
+    expect(spy.calls).toHaveLength(1);
+    expect(spy.calls[0]!.role).toBe('analyst');
+    expect(spy.calls[0]!.maxOutputTokens).toBeNull();
+    expect(spy.disposed).toBe(1);
+    const summary = parseSingleJson(result.out).result as unknown as {
+      artifact: { file: string };
+      budget: { costUnknown: boolean };
+    };
+    const artifact = JSON.parse(readFileSync(summary.artifact.file, 'utf8'));
+    expect(artifact.caseId).toBe(caseId);
+    expect(artifact.kind).toBe('insights-review-attended-one-case-smoke');
+    expect(artifact.version).toBeUndefined();
+    expect(summary.budget.costUnknown).toBe(true);
+    expect(
+      readdirSync(fixture.outDir).some((name) =>
+        name.startsWith('private-unredacted-collect-'),
+      ),
+    ).toBe(false);
+  });
+
+  test('built-in fake smoke needs only the selected reviewer case and labels synthetic usage', async () => {
+    const fixture = benchmarkFixture();
+    const caseId = BENCHMARK_CASE_IDS[0]!;
+    const groundTruth = JSON.parse(
+      readFileSync(fixture.groundTruthPath, 'utf8'),
+    );
+    for (const entry of groundTruth.cases) {
+      if (entry.caseId !== caseId) {
+        for (const finding of entry.findings) finding.citations = [];
+      }
+    }
+    writeFileSync(fixture.groundTruthPath, JSON.stringify(groundTruth));
+    const fixtures = JSON.parse(
+      readFileSync(fixture.reviewerFixturesPath, 'utf8'),
+    );
+    fixtures.cases = fixtures.cases.filter(
+      (entry: { caseId: string }) => entry.caseId === caseId,
+    );
+    writeFileSync(fixture.reviewerFixturesPath, JSON.stringify(fixtures));
+    const result = await runBenchmarkCommand(
+      fixture,
+      [
+        '--mode',
+        'attended-smoke',
+        '--authorize-real-execution',
+        '--case',
+        caseId,
+        '--role',
+        'reviewer',
+        '--selector',
+        fixture.config.provider.roles.reviewer.selector,
+      ],
+      { createFakeProvider },
+    );
+    expect(result.code).toBe(0);
+    const summary = parseSingleJson(result.out).result as unknown as {
+      providerKind: string;
+      usageKind: string;
+      selectorResolution: string;
+      usage: unknown;
+      syntheticUsage: { outputTokens: number };
+      artifact: { file: string };
+    };
+    expect(summary.providerKind).toBe('fake');
+    expect(summary.usageKind).toBe('synthetic-not-model-tokens');
+    expect(summary.selectorResolution).toBe('not-resolved-offline');
+    expect(summary.usage).toBeNull();
+    expect(summary.syntheticUsage.outputTokens).toBeGreaterThan(0);
+    const artifact = JSON.parse(readFileSync(summary.artifact.file, 'utf8'));
+    expect(artifact.usageKind).toBe('synthetic-not-model-tokens');
+    expect(artifact.result.resolvedModel.selector).toBe('fake-model');
+    expect(artifact.selector).toBe(
+      fixture.config.provider.roles.reviewer.selector,
+    );
+    const full = await runBenchmarkCommand(
+      fixture,
+      ['--mode', 'collect', '--authorize-real-execution'],
+      { createFakeProvider },
+    );
+    expect(full.code).toBe(1);
+  });
+
+  test('attended smoke accepts multiple requests and preserves failed cost as unknown', async () => {
+    const fixture = benchmarkFixture();
+    const spy = benchmarkProviderSpy(
+      'fake',
+      1,
+      null,
+      configuredSelectors(fixture),
+    );
+    const create = spy.deps.createFakeProvider!;
+    const result = await runBenchmarkCommand(
+      fixture,
+      [
+        '--mode',
+        'attended-smoke',
+        '--authorize-real-execution',
+        '--case',
+        BENCHMARK_CASE_IDS[0]!,
+        '--role',
+        'extractor',
+        '--selector',
+        fixture.config.provider.roles.extractor.selector,
+      ],
+      {
+        createFakeProvider: async () => {
+          const provider = await create();
+          return {
+            ...provider,
+            async run(request) {
+              const output = await provider.run(request);
+              return {
+                ...output,
+                status: 'failed',
+                usage: { ...output.usage, requests: 2 },
+              };
+            },
+          };
+        },
+      },
+    );
+    expect(result.code).toBe(3);
+    const summary = parseSingleJson(result.out).result as unknown as {
+      usage: null;
+      syntheticUsage: { requests: number };
+      usageIsLowerBound: boolean;
+      budget: { costUsd: number | null; costUnknown: boolean };
+    };
+    expect(summary.usage).toBeNull();
+    expect(summary.syntheticUsage.requests).toBe(2);
+    expect(summary.usageIsLowerBound).toBe(true);
+    expect(summary.budget.costUsd).toBeNull();
+    expect(summary.budget.costUnknown).toBe(true);
+    expect(spy.calls).toHaveLength(1);
+  });
+
+  test('attended smoke rejects missing selection and fallback before provider creation', async () => {
+    const fixture = benchmarkFixture(true);
+    const spy = benchmarkProviderSpy('fake');
+    const missing = await runBenchmarkCommand(
+      fixture,
+      ['--mode', 'attended-smoke', '--authorize-real-execution'],
+      spy.deps,
+    );
+    expect(missing.code).toBe(2);
+    const fallback = fixture.config.provider.roles.analyst.fallbacks![0]!;
+    const rejected = await runBenchmarkCommand(
+      fixture,
+      [
+        '--mode',
+        'attended-smoke',
+        '--authorize-real-execution',
+        '--case',
+        BENCHMARK_CASE_IDS[0]!,
+        '--role',
+        'analyst',
+        '--selector',
+        fallback,
+      ],
+      spy.deps,
+    );
+    expect(rejected.code).toBe(2);
+    expect(spy.created).toBe(0);
+  });
+
   test('bounds per-case and aggregate budgets by the attempt caps', async () => {
     const fixture = benchmarkFixture();
     const spy = benchmarkProviderSpy('fake');
@@ -2231,7 +2431,7 @@ describe('benchmark command', () => {
     );
     expect(badMode.code).toBe(2);
     expect(badMode.err[0]!).toContain(
-      "--mode must be 'collect', 'smoke', or 'finalize'",
+      "--mode must be 'collect', 'smoke', 'attended-smoke', or 'finalize'",
     );
     const guarded = await run(
       fixture.root,

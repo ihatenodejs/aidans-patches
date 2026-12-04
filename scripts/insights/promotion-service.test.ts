@@ -1,6 +1,20 @@
 import { describe, expect, test } from 'bun:test';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createConnection, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -29,9 +43,10 @@ import type {
   PromotionWebhookResult,
 } from './promotion-app';
 import type { PromotionDetectionOutcome } from './promotion-detection';
-import type {
-  PromotionReportRecord,
-  PromotionStore,
+import {
+  createPromotionStore,
+  type PromotionReportRecord,
+  type PromotionStore,
 } from '../../tools/insights-review/src/promotion-store';
 import type { GitHubFetch, GitHubPromotionClient } from './promotion-github';
 import type { GitHubCheckRun } from './promotion-github';
@@ -39,13 +54,16 @@ import type { SynchronousPromotionValidatorAdapter } from './promotion-inputs';
 import type { DerivedPromotionCandidateInputs } from './promotion-inputs';
 import {
   buildPromotionReport,
+  promotionReportDigest,
   type PromotionInput,
   type PromotionValidationResult,
 } from '../../tools/insights-review/src/promotion-report';
 import { sha256Hex } from '../../tools/insights-review/src/paths';
+import { canonicalJson } from '../../tools/insights-review/src/publisher';
 
 const REPOSITORY = 'owner/repo';
 const WEBHOOK_SECRET = 'promotion-webhook-secret';
+const TRUSTED_CHECK_APP_ID = 1;
 const DELIVERY_ID = '11111111-1111-4111-8111-111111111111';
 const SIGNATURE = `sha256=${'a'.repeat(64)}`;
 const ENROLLMENT = {
@@ -73,7 +91,6 @@ interface Fixture {
   readonly config: Record<string, unknown>;
   readonly keyPath: string;
   readonly secretPath: string;
-  readonly signerPath: string;
   readonly enrollmentPath: string;
   cleanup(): void;
 }
@@ -100,7 +117,6 @@ function writeFixture(overrides: Record<string, unknown> = {}): Fixture {
   const keyPath = join(directory, 'app-private-key.pem');
   const secretPath = join(directory, 'webhook-secret');
   const enrollmentPath = join(directory, 'enrollment.json');
-  const signerPath = join(directory, 'producer-signer.pem');
   const configPath = join(directory, 'service.json');
   writeFileSync(
     keyPath,
@@ -111,11 +127,6 @@ function writeFixture(overrides: Record<string, unknown> = {}): Fixture {
   chmodSync(secretPath, 0o600);
   writeFileSync(enrollmentPath, JSON.stringify(ENROLLMENT));
   chmodSync(enrollmentPath, 0o600);
-  writeFileSync(
-    signerPath,
-    '-----BEGIN PRIVATE KEY-----\nproducer\n-----END PRIVATE KEY-----\n',
-  );
-  chmodSync(signerPath, 0o600);
   const config: Record<string, unknown> = {
     repository: REPOSITORY,
     appId: 12345,
@@ -123,13 +134,13 @@ function writeFixture(overrides: Record<string, unknown> = {}): Fixture {
     privateKeyPath: keyPath,
     webhookSecretPath: secretPath,
     trustedBotUserId: 9001,
+    trustedCheckAppId: TRUSTED_CHECK_APP_ID,
     sqlitePath: join(directory, 'promotion.sqlite'),
     holderId: 'detector-1',
     leaseHolderId: 'gate-1',
     reportTtlMs: 24 * 60 * 60 * 1000,
     port: 8080,
     enrollmentPath,
-    producerSignerPath: signerPath,
     derivation: derivationFixture(directory),
     reviewProviderIdentityDigest: 'e'.repeat(64),
     deploymentMode: 'single-instance',
@@ -142,7 +153,6 @@ function writeFixture(overrides: Record<string, unknown> = {}): Fixture {
     config,
     keyPath,
     secretPath,
-    signerPath,
     enrollmentPath,
     cleanup: () => rmSync(directory, { recursive: true, force: true }),
   };
@@ -174,12 +184,12 @@ describe('loadPromotionServiceConfig', () => {
         env: {},
       });
       expect(config.repository).toBe(REPOSITORY);
+      expect(config.trustedCheckAppId).toBe(TRUSTED_CHECK_APP_ID);
       expect(config.webhookSecret).toBe(WEBHOOK_SECRET);
       expect(config.privateKeyPem).toContain('BEGIN PRIVATE KEY');
       expect(config.candidateBranch).toBe('dev');
       expect(config.baseBranch).toBe('main');
       expect(config.channel).toBe('stable');
-      expect(config.producerSignerPath).toContain('producer-signer.pem');
       expect(config.enrollment.signers).toHaveLength(1);
       expect(config.port).toBe(8080);
       expect(config.intendedUse).toBe('real-approval');
@@ -242,6 +252,38 @@ describe('loadPromotionServiceConfig', () => {
       fixture.cleanup();
     }
   });
+
+  test.each([
+    { handoffDirectory: '/tmp/handoff' },
+    { handoffGroupId: 1 },
+    { handoffDirectory: 'relative', handoffGroupId: 1 },
+    { handoffDirectory: '/tmp/handoff', handoffGroupId: 0 },
+  ])('requires a complete group handoff configuration', (settings) => {
+    const fixture = writeFixture(settings);
+    try {
+      expectConfigError(
+        () => loadPromotionServiceConfig(fixture.configPath, { env: {} }),
+        'config-invalid',
+      );
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  test.each([undefined, null, 0, -1, 1.5, '1'])(
+    'rejects a missing or invalid trusted check app ID %p',
+    (trustedCheckAppId) => {
+      const fixture = writeFixture({ trustedCheckAppId });
+      try {
+        expectConfigError(
+          () => loadPromotionServiceConfig(fixture.configPath, { env: {} }),
+          'config-invalid',
+        );
+      } finally {
+        fixture.cleanup();
+      }
+    },
+  );
 
   test.each([0, -1, 65536, 1.5])('rejects an invalid port %p', (port) => {
     const fixture = writeFixture({ port });
@@ -360,6 +402,47 @@ describe('loadPromotionServiceConfig', () => {
     }
   });
 
+  test.each(['configPath', 'enrollmentPath', 'keyPath', 'secretPath'] as const)(
+    'rejects a symlink or hard link for %s',
+    (field) => {
+      for (const hardLink of [false, true]) {
+        const fixture = writeFixture();
+        try {
+          const path = fixture[field];
+          const original = `${path}.original`;
+          renameSync(path, original);
+          if (hardLink) linkSync(original, path);
+          else symlinkSync(original, path);
+          expectConfigError(
+            () => loadPromotionServiceConfig(fixture.configPath, { env: {} }),
+            hardLink ? 'config-insecure-mode' : 'config-unreadable',
+          );
+        } finally {
+          fixture.cleanup();
+        }
+      }
+    },
+  );
+
+  test('rejects writable configuration and insecure parent directories', () => {
+    const fixture = writeFixture();
+    try {
+      chmodSync(fixture.configPath, 0o666);
+      expectConfigError(
+        () => loadPromotionServiceConfig(fixture.configPath, { env: {} }),
+        'config-insecure-mode',
+      );
+      chmodSync(fixture.configPath, 0o600);
+      chmodSync(fixture.directory, 0o777);
+      expectConfigError(
+        () => loadPromotionServiceConfig(fixture.configPath, { env: {} }),
+        'config-unreadable',
+      );
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   test('rejects a missing webhook secret', () => {
     const fixture = writeFixture({ webhookSecretPath: undefined });
     try {
@@ -431,17 +514,80 @@ describe('loadPromotionServiceConfig', () => {
     }
   });
 
-  test('rejects a missing producer signer path', () => {
+  test('rejects a producer private key path in service configuration', () => {
     const fixture = writeFixture({
-      producerSignerPath: join(tmpdir(), 'does-not-exist-signer.pem'),
+      producerSignerPath: '/not-read/private-key',
     });
     try {
       expectConfigError(
         () => loadPromotionServiceConfig(fixture.configPath, { env: {} }),
-        'config-unreadable',
+        'config-invalid',
       );
     } finally {
       fixture.cleanup();
+    }
+  });
+
+  test('loads a distinct external build enrollment and rejects report-key reuse', async () => {
+    const external = mkdtempSync(join(tmpdir(), 'promotion-build-authority-'));
+    const buildPath = join(external, 'enrollment.json');
+    const reportKey = generateKeyPairSync('ed25519')
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+    const buildKey = generateKeyPairSync('ed25519')
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+    writeFileSync(buildPath, JSON.stringify({ publicKeyPem: buildKey }), {
+      mode: 0o600,
+    });
+    const fixture = writeFixture({
+      buildEnrollmentPath: buildPath,
+      buildArtifactDirectory: external,
+    });
+    try {
+      writeFileSync(
+        fixture.enrollmentPath,
+        JSON.stringify({
+          ...ENROLLMENT,
+          signers: [{ ...ENROLLMENT.signers[0], publicKeyPem: reportKey }],
+        }),
+      );
+      const config = loadPromotionServiceConfig(fixture.configPath, {
+        env: {},
+      });
+      expect(config.buildEnrollment?.publicKeyPem).toBe(buildKey);
+      const { privateKey } = generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+      });
+      const privateKeyPem = privateKey
+        .export({ type: 'pkcs8', format: 'pem' })
+        .toString();
+      const { app } = fakes();
+      const runtime = createPromotionRuntime(
+        { ...config, privateKeyPem, sqlitePath: ':memory:' },
+        { app },
+      );
+      try {
+        writeFileSync(
+          buildPath,
+          `${JSON.stringify({ publicKeyPem: buildKey })}\n`,
+        );
+        await expect(
+          runtime.app.ingestReport(
+            {} as Parameters<PromotionServiceApp['ingestReport']>[0],
+          ),
+        ).rejects.toThrow('PROMOTION_ENROLLMENT_CHANGED');
+      } finally {
+        runtime.close();
+      }
+      writeFileSync(buildPath, JSON.stringify({ publicKeyPem: reportKey }));
+      expectConfigError(
+        () => loadPromotionServiceConfig(fixture.configPath, { env: {} }),
+        'config-invalid',
+      );
+    } finally {
+      fixture.cleanup();
+      rmSync(external, { recursive: true, force: true });
     }
   });
 
@@ -590,6 +736,10 @@ function fakes(
 } {
   const calls: FakeCalls = { webhook: [], push: [], reconciles: 0 };
   const app: PromotionServiceApp = {
+    verifyIncomingEnvelope() {},
+    async ingestReport() {
+      throw new Error('invalid report');
+    },
     async handleWebhook(request) {
       calls.webhook.push(request);
       return webhookResult();
@@ -623,6 +773,7 @@ function makeService(
   const service = createPromotionService(
     {
       port: 8080,
+      webhookSecret: WEBHOOK_SECRET,
       ...(options.maxBodyBytes ? { maxBodyBytes: options.maxBodyBytes } : {}),
     },
     { app, detection },
@@ -638,7 +789,7 @@ function webhookRequest(
   return new Request('http://127.0.0.1/webhook', {
     method: 'POST',
     headers: {
-      'x-hub-signature-256': SIGNATURE,
+      'x-hub-signature-256': `sha256=${createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex')}`,
       'x-github-delivery': DELIVERY_ID,
       'x-github-event': event,
       'content-type': 'application/json',
@@ -657,6 +808,18 @@ describe('PromotionService HTTP surface', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: 'ok' });
     expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  test('report submission has no HTTP route, even with a bearer token', async () => {
+    const { service } = makeService();
+    const response = await service.fetch(
+      new Request('http://127.0.0.1/reports', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${WEBHOOK_SECRET}` },
+        body: '{}',
+      }),
+    );
+    expect(response.status).toBe(404);
   });
 
   test('unknown routes return 404', async () => {
@@ -718,7 +881,7 @@ describe('PromotionService HTTP surface', () => {
       body,
     );
     expect((forwarded.headers as Headers).get('x-hub-signature-256')).toBe(
-      SIGNATURE,
+      `sha256=${createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex')}`,
     );
     expect((forwarded.headers as Headers).get('x-github-event')).toBe('push');
   });
@@ -731,6 +894,189 @@ describe('PromotionService HTTP surface', () => {
     expect(response.status).toBe(202);
     expect(calls.webhook).toHaveLength(1);
     expect(calls.push).toHaveLength(0);
+  });
+
+  test.each([
+    'CHECK_PUBLICATION_FAILED',
+    'LEASE_UNAVAILABLE',
+    'LEASE_LOST',
+    'PUBLICATION_SERIALIZATION_FAILED',
+    'PUBLICATION_RACE_UNRESOLVED',
+  ])('reports missing check publication for %s', async (reason) => {
+    const { service } = makeService({
+      overrides: {
+        app: {
+          async handleWebhook() {
+            return webhookResult({
+              status: 'processed',
+              gate: gateResult({ reason, reasons: [reason], check: null }),
+            });
+          },
+        },
+      },
+    });
+    const response = await service.fetch(
+      webhookRequest('{}', {}, 'issue_comment'),
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      status: 'error',
+      reason: 'CHECK_PUBLICATION_UNAVAILABLE',
+    });
+  });
+
+  test('acknowledges a published failure and a deliberate no-delta result', async () => {
+    for (const gate of [
+      gateResult({
+        reason: 'APPROVAL_REVOKED',
+        check: {
+          checkRunId: 1,
+          headSha: 'a'.repeat(40),
+          status: 'completed',
+          conclusion: 'failure',
+          created: false,
+        },
+      }),
+      gateResult({ reason: 'NO_PROMOTION_DELTA' }),
+    ]) {
+      const { service } = makeService({
+        overrides: {
+          app: {
+            async handleWebhook() {
+              return webhookResult({ gate });
+            },
+          },
+        },
+      });
+      const response = await service.fetch(
+        webhookRequest('{}', {}, 'issue_comment'),
+      );
+      expect(response.status).toBe(202);
+    }
+  });
+
+  test('rejects invalid signatures before either serialized handler', async () => {
+    const { service, calls } = makeService();
+    for (const event of ['push', 'issue_comment']) {
+      const response = await service.fetch(
+        webhookRequest(
+          '{}',
+          {
+            'x-hub-signature-256': SIGNATURE,
+          },
+          event,
+        ),
+      );
+      expect(response.status).toBe(401);
+    }
+    expect(calls.push).toHaveLength(0);
+    expect(calls.webhook).toHaveLength(0);
+  });
+
+  test('authenticates fragmented raw bytes and rejects fragmented overflow', async () => {
+    const { service, calls } = makeService({ maxBodyBytes: 2048 });
+    const bytes = Uint8Array.from({ length: 2048 }, (_, index) => index % 256);
+    const request = (body: Uint8Array, signature: string): Request => {
+      let position = 0;
+      return {
+        url: 'http://127.0.0.1/webhook',
+        method: 'POST',
+        headers: new Headers({
+          'x-hub-signature-256': signature,
+          'x-github-delivery': DELIVERY_ID,
+          'x-github-event': 'push',
+        }),
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (position === body.length) controller.close();
+            else controller.enqueue(body.subarray(position, ++position));
+          },
+        }),
+      } as unknown as Request;
+    };
+    const signature = `sha256=${createHmac('sha256', WEBHOOK_SECRET)
+      .update(bytes)
+      .digest('hex')}`;
+    expect((await service.fetch(request(bytes, signature))).status).toBe(202);
+    expect(calls.push).toHaveLength(1);
+    expect(calls.push[0]!.rawBody).toEqual(bytes);
+    expect((await service.fetch(request(bytes, SIGNATURE))).status).toBe(401);
+    const oversized = new Uint8Array(bytes.length + 1);
+    oversized.set(bytes);
+    expect((await service.fetch(request(oversized, signature))).status).toBe(
+      413,
+    );
+    expect(calls.push).toHaveLength(1);
+  });
+
+  test('bounds active webhook work and releases capacity after completion', async () => {
+    const blocked = Promise.withResolvers<PromotionDetectionOutcome>();
+    const { service } = makeService({
+      overrides: { detection: { handlePush: () => blocked.promise } },
+    });
+    const requests = Array.from({ length: 32 }, () =>
+      service.fetch(webhookRequest()),
+    );
+    expect((await service.fetch(webhookRequest())).status).toBe(503);
+    blocked.resolve(detectionOutcome());
+    expect(
+      (await Promise.all(requests)).every(
+        (response) => response.status === 202,
+      ),
+    ).toBe(true);
+    expect((await service.fetch(webhookRequest())).status).toBe(202);
+  });
+
+  test('absolute body deadlines release all admission slots despite ongoing data', async () => {
+    const { app, detection, calls } = fakes();
+    const deadlines: Array<() => void> = [];
+    const service = createPromotionService(
+      { port: 8080, webhookSecret: WEBHOOK_SECRET },
+      {
+        app,
+        detection,
+        scheduleBodyDeadline: (callback) => {
+          deadlines.push(callback);
+          return () => {};
+        },
+      },
+    );
+    const controllers: Array<{ enqueue(chunk: Uint8Array): void }> = [];
+    const stalled = Promise.withResolvers<void>();
+    const requests = Array.from({ length: 32 }, () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controllers.push(controller);
+        },
+        cancel() {
+          return stalled.promise;
+        },
+      });
+      return service.fetch({
+        url: 'http://127.0.0.1/webhook',
+        method: 'POST',
+        headers: new Headers({
+          'x-hub-signature-256': SIGNATURE,
+          'x-github-delivery': DELIVERY_ID,
+          'x-github-event': 'push',
+        }),
+        body,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      } as unknown as Request);
+    });
+    expect((await service.fetch(webhookRequest())).status).toBe(503);
+    for (const controller of controllers)
+      controller.enqueue(new Uint8Array([123]));
+    await Promise.resolve();
+    for (const deadline of deadlines) deadline();
+    expect(
+      (await Promise.all(requests)).every(
+        (response) => response.status === 408,
+      ),
+    ).toBe(true);
+    expect(calls.push).toHaveLength(0);
+    expect(calls.webhook).toHaveLength(0);
+    expect((await service.fetch(webhookRequest())).status).toBe(202);
   });
 
   test('invalid signatures map to 401 from either verifier', async () => {
@@ -891,7 +1237,7 @@ describe('PromotionService HTTP surface', () => {
     let closed = 0;
     const { app, detection } = fakes();
     const service = createPromotionService(
-      { port: 8080 },
+      { port: 8080, webhookSecret: WEBHOOK_SECRET },
       { app, detection, close: () => (closed += 1) },
     );
     service.close();
@@ -914,6 +1260,7 @@ function runtimeConfig(
     privateKeyPem: 'not-a-key',
     webhookSecret: WEBHOOK_SECRET,
     trustedBotUserId: 9001,
+    trustedCheckAppId: TRUSTED_CHECK_APP_ID,
     sqlitePath: ':memory:',
     holderId: 'detector-1',
     leaseHolderId: 'gate-1',
@@ -922,9 +1269,9 @@ function runtimeConfig(
     candidateBranch: 'dev',
     baseBranch: 'main',
     channel: 'stable',
-    producerSignerPath: null,
     enrollmentPath: '/tmp/enrollment.json',
     enrollment: ENROLLMENT,
+    enrollmentDigest: sha256Hex(JSON.stringify(ENROLLMENT)),
     derivation: {
       repositoryRoot: process.cwd(),
       metadataPath: 'patches-list.json',
@@ -951,6 +1298,205 @@ function runtimeConfig(
 }
 
 describe('createPromotionRuntime', () => {
+  test.each(['revoked', 'changed', 'unreadable', 'symlink'] as const)(
+    'latches a %s enrollment until restart',
+    async (change) => {
+      const fixture = writeFixture();
+      const { privateKey } = generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+      });
+      const privateKeyPem = privateKey
+        .export({ type: 'pkcs8', format: 'pem' })
+        .toString();
+      let calls = 0;
+      const { app } = fakes({
+        app: {
+          async ingestReport() {
+            calls++;
+            throw new Error('reached app');
+          },
+        },
+      });
+      const config = loadPromotionServiceConfig(fixture.configPath, {
+        env: {},
+      });
+      const runtime = createPromotionRuntime(
+        { ...config, privateKeyPem, sqlitePath: ':memory:' },
+        { app },
+      );
+      const envelope = {
+        report: { reportId: `rpt-${'a'.repeat(64)}` },
+      } as unknown as Parameters<PromotionServiceApp['ingestReport']>[0];
+      try {
+        await expect(runtime.app.ingestReport(envelope)).rejects.toThrow(
+          'reached app',
+        );
+        if (change === 'revoked')
+          writeFileSync(
+            fixture.enrollmentPath,
+            JSON.stringify({ ...ENROLLMENT, revokedSignerIds: ['signer-1'] }),
+          );
+        else if (change === 'changed')
+          writeFileSync(
+            fixture.enrollmentPath,
+            `${JSON.stringify(ENROLLMENT)}\n`,
+          );
+        else if (change === 'unreadable') rmSync(fixture.enrollmentPath);
+        else {
+          rmSync(fixture.enrollmentPath);
+          symlinkSync(fixture.keyPath, fixture.enrollmentPath);
+        }
+        await expect(runtime.app.ingestReport(envelope)).rejects.toThrow(
+          'PROMOTION_ENROLLMENT_CHANGED',
+        );
+        rmSync(fixture.enrollmentPath, { force: true });
+        writeFileSync(fixture.enrollmentPath, JSON.stringify(ENROLLMENT), {
+          mode: 0o600,
+        });
+        await expect(runtime.app.ingestReport(envelope)).rejects.toThrow(
+          'PROMOTION_ENROLLMENT_CHANGED',
+        );
+        expect(calls).toBe(1);
+      } finally {
+        runtime.close();
+        fixture.cleanup();
+      }
+    },
+  );
+
+  test('returns stored reports idempotently and rechecks after waiting', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const reportId = `rpt-${'a'.repeat(64)}`;
+    const envelope = {
+      report: { reportId },
+    } as unknown as Parameters<PromotionServiceApp['ingestReport']>[0];
+    const record = {
+      reportId,
+      reportDigest: promotionReportDigest(envelope.report),
+      envelopeDigest: sha256Hex(canonicalJson(envelope)),
+    } as PromotionReportRecord;
+    let stored = false;
+    let revoked = false;
+    let ingestCalls = 0;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const reconcileStarted = Promise.withResolvers<void>();
+    const releaseReconcile = Promise.withResolvers<void>();
+    const store = createPromotionStore(':memory:', { enrollment: ENROLLMENT });
+    store.getReport = () => (stored ? record : null);
+    const { app } = fakes({
+      app: {
+        verifyIncomingEnvelope() {
+          if (revoked) throw new Error('SIGNER_REVOKED');
+        },
+        async ingestReport() {
+          ingestCalls += 1;
+          started.resolve();
+          await release.promise;
+          stored = true;
+          return record;
+        },
+        async reconcile() {
+          reconcileStarted.resolve();
+          await releaseReconcile.promise;
+          return gateResult();
+        },
+      },
+    });
+    const runtime = createPromotionRuntime(
+      runtimeConfig({ privateKeyPem: pem }),
+      {
+        app,
+        store,
+        assertEnrollmentCurrent: () => {},
+      },
+    );
+    try {
+      const first = runtime.app.ingestReport(envelope);
+      await started.promise;
+      await expect(runtime.app.ingestReport(envelope)).rejects.toThrow(
+        'REPORT_INGESTION_IN_PROGRESS',
+      );
+      release.resolve();
+      expect(await first).toBe(record);
+      expect(() => runtime.app.verifyIncomingEnvelope(envelope)).not.toThrow();
+      expect(await runtime.app.ingestReport(envelope)).toBe(record);
+      await expect(
+        runtime.app.ingestReport({
+          ...envelope,
+          signature: { changed: true },
+        } as unknown as typeof envelope),
+      ).rejects.toThrow('CONFLICTING_REPORT_ENVELOPE');
+      revoked = true;
+      await expect(runtime.app.ingestReport(envelope)).rejects.toThrow(
+        'SIGNER_REVOKED',
+      );
+      revoked = false;
+      expect(ingestCalls).toBe(1);
+
+      stored = false;
+      const reconciliation = runtime.app.reconcile();
+      await reconcileStarted.promise;
+      const queued = runtime.app.ingestReport(envelope);
+      stored = true;
+      releaseReconcile.resolve();
+      await reconciliation;
+      expect(await queued).toBe(record);
+      expect(ingestCalls).toBe(1);
+    } finally {
+      release.resolve();
+      releaseReconcile.resolve();
+      runtime.close();
+    }
+  });
+
+  test('temporarily throttles failed identical reports and allows recovery', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const envelope = {
+      report: { reportId: `rpt-${'b'.repeat(64)}` },
+    } as unknown as Parameters<PromotionServiceApp['ingestReport']>[0];
+    const record = {
+      reportId: envelope.report.reportId,
+    } as PromotionReportRecord;
+    let time = 10_000;
+    let attempts = 0;
+    const store = createPromotionStore(':memory:', { enrollment: ENROLLMENT });
+    const { app } = fakes({
+      app: {
+        async ingestReport() {
+          attempts += 1;
+          if (attempts === 1) throw new Error('transient failure');
+          return record;
+        },
+      },
+    });
+    const runtime = createPromotionRuntime(
+      runtimeConfig({ privateKeyPem: pem }),
+      {
+        app,
+        store,
+        now: () => time,
+        assertEnrollmentCurrent: () => {},
+      },
+    );
+    try {
+      await expect(runtime.app.ingestReport(envelope)).rejects.toThrow(
+        'transient failure',
+      );
+      await expect(runtime.app.ingestReport(envelope)).rejects.toThrow(
+        'REPORT_RETRY_COOLDOWN',
+      );
+      expect(attempts).toBe(1);
+      time += 2_000;
+      expect(await runtime.app.ingestReport(envelope)).toBe(record);
+      expect(attempts).toBe(2);
+    } finally {
+      runtime.close();
+    }
+  });
+
   test('fails startup on an invalid App private key', () => {
     expect(() => createPromotionRuntime(runtimeConfig())).toThrow(
       /private key/i,
@@ -1016,7 +1562,7 @@ describe('createPromotionRuntime', () => {
     });
     const runtime = createPromotionRuntime(
       runtimeConfig({ privateKeyPem: pem }),
-      { githubFetch, now: () => nowMs, app },
+      { githubFetch, now: () => nowMs, app, assertEnrollmentCurrent: () => {} },
     );
     try {
       const body = JSON.stringify({
@@ -1048,6 +1594,31 @@ describe('createPromotionRuntime', () => {
     }
   });
 
+  test('exclusive writer lock rejects another runtime until close', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'promotion-lock-'));
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKeyPem = privateKey
+      .export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+    const config = runtimeConfig({
+      privateKeyPem,
+      sqlitePath: join(directory, 'store.sqlite'),
+    });
+    try {
+      const first = createPromotionRuntime(config);
+      try {
+        expect(() => createPromotionRuntime(config)).toThrow(
+          /writer lock unavailable/,
+        );
+      } finally {
+        first.close();
+      }
+      const second = createPromotionRuntime(config);
+      second.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   test('constructs the real client, store, app and detection scheduler', () => {
     const { privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
@@ -1081,7 +1652,7 @@ function checkRun(overrides: Partial<GitHubCheckRun> = {}): GitHubCheckRun {
     status: 'completed',
     conclusion: 'success',
     htmlUrl: 'https://example.test/check',
-    appId: 1,
+    appId: TRUSTED_CHECK_APP_ID,
     output: null,
     ...overrides,
   };
@@ -1100,11 +1671,14 @@ function prerequisiteInput() {
 
 describe('createPromotionPrerequisiteResolver', () => {
   test('requires a completed successful Test & Build Gate', async () => {
-    const resolver = createPromotionPrerequisiteResolver({
-      async listCheckRuns() {
-        return [checkRun()];
+    const resolver = createPromotionPrerequisiteResolver(
+      {
+        async listCheckRuns() {
+          return [checkRun()];
+        },
       },
-    });
+      TRUSTED_CHECK_APP_ID,
+    );
     const values = await resolver(prerequisiteInput());
     expect(values).toEqual([
       { name: PROMOTION_REQUIRED_CHECK_NAME, status: 'success' },
@@ -1112,18 +1686,21 @@ describe('createPromotionPrerequisiteResolver', () => {
   });
 
   test('includes Insights Verification only when present and successful', async () => {
-    const resolver = createPromotionPrerequisiteResolver({
-      async listCheckRuns() {
-        return [
-          checkRun(),
-          checkRun({
-            id: 2,
-            name: PROMOTION_VERIFICATION_CHECK_NAME,
-            conclusion: 'success',
-          }),
-        ];
+    const resolver = createPromotionPrerequisiteResolver(
+      {
+        async listCheckRuns() {
+          return [
+            checkRun(),
+            checkRun({
+              id: 2,
+              name: PROMOTION_VERIFICATION_CHECK_NAME,
+              conclusion: 'success',
+            }),
+          ];
+        },
       },
-    });
+      TRUSTED_CHECK_APP_ID,
+    );
     const values = await resolver(prerequisiteInput());
     expect(values.map((entry) => entry.name)).toEqual([
       PROMOTION_REQUIRED_CHECK_NAME,
@@ -1152,32 +1729,140 @@ describe('createPromotionPrerequisiteResolver', () => {
       },
     ] as const;
     for (const entry of cases) {
-      const resolver = createPromotionPrerequisiteResolver({
-        async listCheckRuns() {
-          return entry.runs;
+      const resolver = createPromotionPrerequisiteResolver(
+        {
+          async listCheckRuns() {
+            return entry.runs;
+          },
         },
-      });
+        TRUSTED_CHECK_APP_ID,
+      );
       const values = await resolver(prerequisiteInput());
       expect(values[0]?.status).toBe(entry.expected);
     }
-    const failing = createPromotionPrerequisiteResolver({
-      async listCheckRuns() {
-        throw new Error('API unavailable');
+    const failing = createPromotionPrerequisiteResolver(
+      {
+        async listCheckRuns() {
+          throw new Error('API unavailable');
+        },
       },
-    });
+      TRUSTED_CHECK_APP_ID,
+    );
     expect((await failing(prerequisiteInput()))[0]?.status).toBe('failure');
   });
 
   test('uses the newest check run for a repeated name', async () => {
-    const resolver = createPromotionPrerequisiteResolver({
-      async listCheckRuns() {
-        return [
-          checkRun({ id: 1, conclusion: 'failure' }),
-          checkRun({ id: 9, conclusion: 'success' }),
-        ];
+    const resolver = createPromotionPrerequisiteResolver(
+      {
+        async listCheckRuns() {
+          return [
+            checkRun({ id: 1, conclusion: 'failure' }),
+            checkRun({ id: 9, conclusion: 'success' }),
+          ];
+        },
       },
-    });
+      TRUSTED_CHECK_APP_ID,
+    );
     expect((await resolver(prerequisiteInput()))[0]?.status).toBe('success');
+  });
+
+  test('ignores a newer same-name success from an untrusted app', async () => {
+    const resolver = createPromotionPrerequisiteResolver(
+      {
+        async listCheckRuns() {
+          return [
+            checkRun({ conclusion: 'failure' }),
+            checkRun({ id: 9, appId: 999 }),
+          ];
+        },
+      },
+      TRUSTED_CHECK_APP_ID,
+    );
+    expect(await resolver(prerequisiteInput())).toEqual([
+      {
+        name: PROMOTION_REQUIRED_CHECK_NAME,
+        status: 'failure',
+        details: 'CHECK_CONCLUSION_FAILURE',
+      },
+    ]);
+  });
+
+  test('rejects a check without the trusted producer', async () => {
+    for (const appId of [null, 999]) {
+      const resolver = createPromotionPrerequisiteResolver(
+        {
+          async listCheckRuns() {
+            return [checkRun({ appId })];
+          },
+        },
+        TRUSTED_CHECK_APP_ID,
+      );
+      expect(await resolver(prerequisiteInput())).toEqual([
+        {
+          name: PROMOTION_REQUIRED_CHECK_NAME,
+          status: 'failure',
+          details: 'CHECK_MISSING',
+        },
+      ]);
+    }
+  });
+
+  test('ignores wrong-SHA checks from an untrusted app', async () => {
+    const resolver = createPromotionPrerequisiteResolver(
+      {
+        async listCheckRuns() {
+          return [
+            checkRun(),
+            checkRun({ id: 2, appId: 999, headSha: 'c'.repeat(40) }),
+          ];
+        },
+      },
+      TRUSTED_CHECK_APP_ID,
+    );
+    expect(await resolver(prerequisiteInput())).toEqual([
+      { name: PROMOTION_REQUIRED_CHECK_NAME, status: 'success' },
+    ]);
+  });
+
+  test('rejects an invalid trusted producer when constructing the resolver', () => {
+    expect(() =>
+      createPromotionPrerequisiteResolver(
+        {
+          async listCheckRuns() {
+            return [];
+          },
+        },
+        0,
+      ),
+    ).toThrow();
+  });
+
+  test('does not let an untrusted verification success override a trusted failure', async () => {
+    const resolver = createPromotionPrerequisiteResolver(
+      {
+        async listCheckRuns() {
+          return [
+            checkRun(),
+            checkRun({
+              id: 2,
+              name: PROMOTION_VERIFICATION_CHECK_NAME,
+              conclusion: 'failure',
+            }),
+            checkRun({
+              id: 3,
+              name: PROMOTION_VERIFICATION_CHECK_NAME,
+              appId: 999,
+            }),
+          ];
+        },
+      },
+      TRUSTED_CHECK_APP_ID,
+    );
+    expect((await resolver(prerequisiteInput()))[1]).toEqual({
+      name: PROMOTION_VERIFICATION_CHECK_NAME,
+      status: 'failure',
+      details: 'CHECK_CONCLUSION_FAILURE',
+    });
   });
 });
 
@@ -1253,6 +1938,7 @@ describe('createPromotionCurrentStateResolver', () => {
   const derived = {
     target,
     candidateRevision: DEV,
+    buildOrigin: 'attested',
     baseRevision: MAIN,
     inputs,
     metadata: {
@@ -1346,6 +2032,83 @@ describe('createPromotionCurrentStateResolver', () => {
       deriveInputs: () => derived,
     });
   }
+  test('reloads revision-scoped protected artifact bytes and rejects symlinks', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'promotion-artifacts-'));
+    const revisionDirectory = join(directory, DEV);
+    mkdirSync(revisionDirectory, { mode: 0o700 });
+    for (const [name, contents] of [
+      ['statement.json', '{}'],
+      ['signature.txt', 'signature'],
+      ['bundle.mpp', 'bundle-one'],
+      ['metadata.json', '{}'],
+      ['binding.json', '{}'],
+    ])
+      writeFileSync(join(revisionDirectory, name), contents, { mode: 0o600 });
+    const record = recordFor(reportFor());
+    const snapshots: string[] = [];
+    const resolver = createPromotionCurrentStateResolver(
+      runtimeConfig({
+        buildArtifactDirectory: directory,
+        buildEnrollment: { target, publicKeyPem: 'public key' },
+      }),
+      {
+        validator,
+        getReport: () => record,
+        listReports: () => [record],
+        deriveInputs: (options) => {
+          snapshots.push(
+            Buffer.from(options.buildArtifacts!.bundleBytes).toString(),
+          );
+          return derived;
+        },
+      },
+    );
+    const input = {
+      repository: REPOSITORY,
+      candidateBranch: 'dev',
+      candidateRevision: DEV,
+      baseBranch: 'main',
+      baseRevision: MAIN,
+      reportId: record.reportId,
+    };
+    try {
+      await resolver(input);
+      writeFileSync(join(revisionDirectory, 'bundle.mpp'), 'bundle-two');
+      await resolver(input);
+      expect(snapshots).toEqual(['bundle-one', 'bundle-two']);
+      rmSync(join(revisionDirectory, 'binding.json'));
+      symlinkSync(
+        join(revisionDirectory, 'metadata.json'),
+        join(revisionDirectory, 'binding.json'),
+      );
+      await expect(resolver(input)).rejects.toThrow();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('production resolution fails closed without an attested build package', async () => {
+    let derivedCalled = false;
+    const resolver = createPromotionCurrentStateResolver(config, {
+      getReport: () => null,
+      listReports: () => [],
+      deriveInputs: () => {
+        derivedCalled = true;
+        return derived;
+      },
+    });
+    await expect(
+      resolver({
+        repository: REPOSITORY,
+        candidateBranch: 'dev',
+        candidateRevision: DEV,
+        baseBranch: 'main',
+        baseRevision: MAIN,
+        reportId: null,
+      }),
+    ).rejects.toThrow('PROMOTION_BUILD_ARTIFACTS_UNAVAILABLE');
+    expect(derivedCalled).toBe(false);
+  });
 
   test('derives the pinned current state from trusted inputs', async () => {
     const record = recordFor(reportFor());
@@ -1367,6 +2130,46 @@ describe('createPromotionCurrentStateResolver', () => {
     expect(current.reviewedRelevantInputFingerprint).toBe(
       record.report.reviewedRelevantInputFingerprint,
     );
+  });
+
+  test('resolves an unpersisted report only after independently matching it', async () => {
+    const report = reportFor();
+    const resolver = createPromotionCurrentStateResolver(config, {
+      validator,
+      getReport: () => {
+        throw new Error('unexpected stored report lookup');
+      },
+      listReports: () => {
+        throw new Error('unexpected stored report listing');
+      },
+      deriveInputs: () => derived,
+    });
+    const input = {
+      repository: REPOSITORY,
+      candidateBranch: 'dev',
+      candidateRevision: DEV,
+      baseBranch: 'main',
+      baseRevision: MAIN,
+      reportId: report.reportId,
+      incomingReport: report,
+    };
+    const current = await resolver(input);
+    expect(current?.reviewedRelevantInputFingerprint).toBe(
+      report.reviewedRelevantInputFingerprint,
+    );
+    await expect(resolver({ ...input, reportId: 'rpt-other' })).rejects.toThrow(
+      'PROMOTION_REPORT_ID_MISMATCH',
+    );
+    const mismatch = reportFor({
+      metadata: { path: derived.metadata.path, sha256: digest('different') },
+    });
+    await expect(
+      resolver({
+        ...input,
+        reportId: mismatch.reportId,
+        incomingReport: mismatch,
+      }),
+    ).rejects.toThrow();
   });
 
   test('rejects a report whose provider or derived inputs differ', async () => {
@@ -1449,7 +2252,7 @@ function fakeRuntime(
     },
   });
   const service = createPromotionService(
-    { port: 8080 },
+    { port: 8080, webhookSecret: WEBHOOK_SECRET },
     { app, detection, close: () => (closes += 1) },
   );
   const runtime: PromotionServiceRuntime = {
@@ -1473,6 +2276,9 @@ describe('runPromotionServiceCli', () => {
     });
     expect(code).toBe(0);
     expect(out).toContain('Usage:');
+    expect(out).toContain('rmdir refuses a non-empty directory');
+    expect(out).toContain('<sqlitePath>.promotion-writer-lock');
+    expect(out).toContain('stop and confirm termination of every writer');
   });
 
   test('rejects missing and unknown commands', async () => {
@@ -1564,6 +2370,481 @@ describe('runPromotionServiceCli', () => {
     expect(listening).toBe(true);
     expect(stopped).toBe(1);
     expect(closes()).toBe(1);
+  });
+
+  test('startup recovery failure is observable and shutdown waits for it', async () => {
+    const { runtime } = fakeRuntime();
+    const { promise, resolve } = Promise.withResolvers<PromotionGateResult>();
+    let started = 0;
+    let error = '';
+    runtime.app.revalidate = () => {
+      started += 1;
+      return promise;
+    };
+    let stopped = false;
+    const run = runPromotionServiceCli(['serve', '--config', 'config.json'], {
+      stdout: () => {},
+      stderr: (message) => {
+        error += message;
+      },
+      loadConfig: () => runtime.config,
+      createRuntime: () => runtime,
+      serve: () => ({
+        port: 8080,
+        stop: () => {
+          stopped = true;
+        },
+      }),
+      waitForShutdown: async () => {},
+    });
+    await Promise.resolve();
+    expect(started).toBe(1);
+    resolve(gateResult({ reason: 'PUBLICATION_FAILED' }));
+    expect(await run).toBe(1);
+    expect(stopped).toBe(true);
+    expect(error).toContain('PUBLICATION_FAILED');
+  });
+
+  test('periodic recovery skips overlap, retries and cancels on shutdown', async () => {
+    const { runtime } = fakeRuntime();
+    const first = Promise.withResolvers<PromotionGateResult>();
+    const shutdown = Promise.withResolvers<void>();
+    let tick: (() => void) | undefined;
+    let calls = 0;
+    let cancelled = false;
+    runtime.app.revalidate = () => {
+      calls += 1;
+      return calls === 1
+        ? first.promise
+        : Promise.resolve(gateResult({ ok: true, gateStatus: 'success' }));
+    };
+    const run = runPromotionServiceCli(['serve', '--config', 'config.json'], {
+      stdout: () => {},
+      stderr: () => {},
+      loadConfig: () => runtime.config,
+      createRuntime: () => runtime,
+      serve: () => ({ port: 8080, stop: () => {} }),
+      waitForShutdown: () => shutdown.promise,
+      scheduleRecovery: (callback) => {
+        tick = callback;
+        return () => {
+          cancelled = true;
+        };
+      },
+    });
+    tick!();
+    expect(calls).toBe(1);
+    first.resolve(gateResult({ reason: 'PUBLICATION_FAILED' }));
+    await first.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+    tick!();
+    expect(calls).toBe(2);
+    shutdown.resolve();
+    expect(await run).toBe(0);
+    expect(cancelled).toBe(true);
+  });
+
+  test('local handoff forwards reports to the service and fails closed on unsafe paths', async () => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'ph-')));
+    const sqlitePath = join(directory, 'db');
+    const lockPath = `${sqlitePath}.promotion-writer-lock`;
+    const reportPath = join(directory, 'report.json');
+    const socketPath = join(lockPath, 'report.sock');
+    mkdirSync(lockPath, { mode: 0o700 });
+    const { runtime: original } = fakeRuntime();
+    const runtime = { ...original, config: { ...original.config, sqlitePath } };
+    let attempts = 0;
+    runtime.app.ingestReport = async (envelope) => {
+      attempts += 1;
+      if (
+        !envelope ||
+        typeof envelope !== 'object' ||
+        !('value' in envelope) ||
+        envelope.value !== 'valid'
+      )
+        throw new Error('invalid envelope');
+      return { reportId: 'rpt-valid' } as PromotionReportRecord;
+    };
+    const ready = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    const service = runPromotionServiceCli(['serve', '--config', 'config'], {
+      stdout: (message) => {
+        if (message.includes('listening')) ready.resolve();
+      },
+      stderr: () => {},
+      loadConfig: () => runtime.config,
+      createRuntime: () => runtime,
+      serve: () => ({ port: 8080, stop: () => {} }),
+      waitForShutdown: () => shutdown.promise,
+      scheduleRecovery: () => () => {},
+    });
+    const ingest = () =>
+      runPromotionServiceCli(
+        ['ingest', '--config', 'config', '--report', reportPath],
+        {
+          stdout: () => {},
+          stderr: () => {},
+          loadConfig: () => runtime.config,
+          createRuntime: () => {
+            throw new Error('must not open a second writer');
+          },
+        },
+      );
+    try {
+      await ready.promise;
+      writeFileSync(reportPath, '{"value":"valid"}', { mode: 0o600 });
+      expect(await ingest()).toBe(0);
+      expect(await ingest()).toBe(0);
+      expect(attempts).toBe(2);
+      writeFileSync(reportPath, '{"value":"invalid"}');
+      expect(await ingest()).toBe(2);
+      writeFileSync(reportPath, '{');
+      expect(await ingest()).toBe(2);
+      expect(attempts).toBe(3);
+      chmodSync(reportPath, 0o644);
+      expect(await ingest()).toBe(2);
+      chmodSync(reportPath, 0o600);
+      chmodSync(socketPath, 0o666);
+      expect(await ingest()).toBe(2);
+      chmodSync(socketPath, 0o600);
+      chmodSync(lockPath, 0o755);
+      expect(await ingest()).toBe(2);
+      chmodSync(lockPath, 0o700);
+      const alias = join(directory, 'alias');
+      symlinkSync(directory, alias);
+      expect(
+        await runPromotionServiceCli(
+          ['ingest', '--config', 'config', '--report', reportPath],
+          {
+            stdout: () => {},
+            stderr: () => {},
+            loadConfig: () => ({
+              ...runtime.config,
+              sqlitePath: join(alias, 'db'),
+            }),
+          },
+        ),
+      ).toBe(2);
+    } finally {
+      shutdown.resolve();
+      await service;
+      expect(await ingest()).toBe(2);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('submit-only group socket needs neither service config nor database access', async () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), 'pg-')));
+    chmodSync(parent, 0o711);
+    const directory = join(parent, 'handoff');
+    const socket = join(directory, 'report.sock');
+    const report = join(parent, 'report.json');
+    const secret = join(parent, 'secret');
+    writeFileSync(report, '{"value":"valid"}', { mode: 0o600 });
+    writeFileSync(secret, 'private', { mode: 0o600 });
+    const { runtime: original } = fakeRuntime();
+    const runtime = {
+      ...original,
+      config: {
+        ...original.config,
+        handoffDirectory: directory,
+        handoffGroupId: process.getgid!(),
+      },
+    };
+    let received = 0;
+    runtime.app.ingestReport = async () => {
+      received += 1;
+      return { reportId: 'rpt-group' } as PromotionReportRecord;
+    };
+    const ready = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    const service = runPromotionServiceCli(['serve', '--config', 'service'], {
+      stdout: (message) => {
+        if (message.includes('listening')) ready.resolve();
+      },
+      stderr: () => {},
+      loadConfig: () => runtime.config,
+      createRuntime: () => runtime,
+      serve: () => ({ port: 8080, stop: () => {} }),
+      waitForShutdown: () => shutdown.promise,
+      scheduleRecovery: () => () => {},
+    });
+    const submit = () =>
+      runPromotionServiceCli(
+        ['submit', '--socket', socket, '--report', report],
+        {
+          stdout: () => {},
+          stderr: () => {},
+          loadConfig: () => {
+            throw new Error('submit must not load service config');
+          },
+          createRuntime: () => {
+            throw new Error('submit must not open the database');
+          },
+        },
+      );
+    try {
+      await ready.promise;
+      expect(statSync(directory).mode & 0o777).toBe(0o710);
+      expect(statSync(socket).mode & 0o777).toBe(0o620);
+      expect(statSync(secret).mode & 0o777).toBe(0o600);
+      expect(await submit()).toBe(0);
+      expect(received).toBe(1);
+      chmodSync(socket, 0o622);
+      expect(await submit()).toBe(2);
+      chmodSync(socket, 0o620);
+      chmodSync(directory, 0o730);
+      expect(await submit()).toBe(2);
+      chmodSync(directory, 0o710);
+      chmodSync(report, 0o644);
+      expect(await submit()).toBe(2);
+      chmodSync(report, 0o600);
+      expect(received).toBe(1);
+    } finally {
+      shutdown.resolve();
+      await service;
+      expect(existsSync(directory)).toBe(false);
+      expect(await submit()).toBe(2);
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test('group clients have an absolute submission deadline even while sending data', async () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), 'pg-deadline-')));
+    const directory = join(parent, 'handoff');
+    const socketPath = join(directory, 'report.sock');
+    const { runtime: original } = fakeRuntime();
+    const runtime = {
+      ...original,
+      config: {
+        ...original.config,
+        handoffDirectory: directory,
+        handoffGroupId: process.getgid!(),
+      },
+    };
+    let received = 0;
+    runtime.app.ingestReport = async () => {
+      received += 1;
+      return { reportId: 'rpt-group' } as PromotionReportRecord;
+    };
+    const ready = Promise.withResolvers<void>();
+    const registered = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    const deadlines: Array<() => void> = [];
+    const service = runPromotionServiceCli(['serve', '--config', 'service'], {
+      stdout: (message) => {
+        if (message.includes('listening')) ready.resolve();
+      },
+      stderr: () => {},
+      loadConfig: () => runtime.config,
+      createRuntime: () => runtime,
+      serve: () => ({ port: 8080, stop: () => {} }),
+      waitForShutdown: () => shutdown.promise,
+      scheduleRecovery: () => () => {},
+      scheduleHandoffDeadline: (callback) => {
+        deadlines.push(callback);
+        if (deadlines.length === 16) registered.resolve();
+        return () => {};
+      },
+    });
+    const clients: Socket[] = [];
+    try {
+      await ready.promise;
+      const closed: Promise<void>[] = [];
+      for (let i = 0; i < 16; i += 1) {
+        const client = createConnection(socketPath);
+        clients.push(client);
+        client.on('error', () => {});
+        const connectionClosed = Promise.withResolvers<void>();
+        client.once('close', () => connectionClosed.resolve());
+        closed.push(connectionClosed.promise);
+        client.write('{');
+      }
+      await registered.promise;
+      for (const client of clients) client.write(' ');
+      for (const deadline of deadlines) deadline();
+      await Promise.all(closed);
+      expect(received).toBe(0);
+      const report = join(parent, 'report.json');
+      writeFileSync(report, '{}', { mode: 0o600 });
+      let submitted = 2;
+      for (let attempt = 0; attempt < 64 && submitted !== 0; attempt += 1)
+        submitted = await runPromotionServiceCli(
+          ['submit', '--socket', socketPath, '--report', report],
+          {
+            stdout: () => {},
+            stderr: () => {},
+          },
+        );
+      expect(submitted).toBe(0);
+      expect(received).toBe(1);
+    } finally {
+      for (const client of clients) client.destroy();
+      shutdown.resolve();
+      await service;
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test('unverifiable group envelopes never queue and never reach GitHub work', async () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), 'pg-preflight-')));
+    const directory = join(parent, 'handoff');
+    const socketPath = join(directory, 'report.sock');
+    const report = join(parent, 'report.json');
+    const { runtime: original } = fakeRuntime();
+    const runtime = {
+      ...original,
+      config: {
+        ...original.config,
+        handoffDirectory: directory,
+        handoffGroupId: process.getgid!(),
+      },
+    };
+    let queued = 0;
+    runtime.app.verifyIncomingEnvelope = (envelope) => {
+      if (
+        !envelope ||
+        typeof envelope !== 'object' ||
+        !('value' in envelope) ||
+        envelope.value !== 'valid'
+      )
+        throw new Error('invalid envelope');
+    };
+    runtime.app.ingestReport = async () => {
+      queued += 1;
+      return { reportId: 'rpt-group' } as PromotionReportRecord;
+    };
+    const ready = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    const service = runPromotionServiceCli(['serve', '--config', 'service'], {
+      stdout: (message) => {
+        if (message.includes('listening')) ready.resolve();
+      },
+      stderr: () => {},
+      loadConfig: () => runtime.config,
+      createRuntime: () => runtime,
+      serve: () => ({ port: 8080, stop: () => {} }),
+      waitForShutdown: () => shutdown.promise,
+      scheduleRecovery: () => () => {},
+    });
+    const submit = () =>
+      runPromotionServiceCli(
+        ['submit', '--socket', socketPath, '--report', report],
+        {
+          stdout: () => {},
+          stderr: () => {},
+          loadConfig: () => {
+            throw new Error('submit must not load service config');
+          },
+          createRuntime: () => {
+            throw new Error('submit must not open the database');
+          },
+        },
+      );
+    try {
+      await ready.promise;
+      writeFileSync(report, '{"value":"invalid"}', { mode: 0o600 });
+      expect(await submit()).toBe(2);
+      expect(queued).toBe(0);
+      writeFileSync(report, '{"value":"valid"}');
+      expect(await submit()).toBe(0);
+      expect(queued).toBe(1);
+    } finally {
+      shutdown.resolve();
+      await service;
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test('a symlinked group handoff path is rejected without touching its target', async () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), 'pg-link-')));
+    const target = join(parent, 'target');
+    mkdirSync(target, { mode: 0o700 });
+    const marker = join(target, 'keep');
+    writeFileSync(marker, 'keep');
+    const directory = join(parent, 'handoff');
+    symlinkSync(target, directory);
+    const { runtime: original } = fakeRuntime();
+    const runtime = {
+      ...original,
+      config: {
+        ...original.config,
+        handoffDirectory: directory,
+        handoffGroupId: process.getgid!(),
+      },
+    };
+    try {
+      expect(
+        await runPromotionServiceCli(['serve', '--config', 'service'], {
+          stdout: () => {},
+          stderr: () => {},
+          loadConfig: () => runtime.config,
+          createRuntime: () => runtime,
+          serve: () => ({ port: 8080, stop: () => {} }),
+        }),
+      ).toBe(2);
+      expect(existsSync(marker)).toBe(true);
+      expect(lstatSync(directory).isSymbolicLink()).toBe(true);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test('an existing group handoff directory is never reclaimed automatically', async () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), 'pg-stale-')));
+    const directory = join(parent, 'handoff');
+    mkdirSync(directory, { mode: 0o700 });
+    const marker = join(directory, 'unexpected');
+    writeFileSync(marker, 'keep');
+    const { runtime: original } = fakeRuntime();
+    const runtime = {
+      ...original,
+      config: {
+        ...original.config,
+        handoffDirectory: directory,
+        handoffGroupId: process.getgid!(),
+      },
+    };
+    try {
+      expect(
+        await runPromotionServiceCli(['serve', '--config', 'service'], {
+          stdout: () => {},
+          stderr: () => {},
+          loadConfig: () => runtime.config,
+          createRuntime: () => runtime,
+          serve: () => ({ port: 8080, stop: () => {} }),
+        }),
+      ).toBe(2);
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test('ingest retains the stopped-service writer path', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'promotion-offline-'));
+    const path = join(directory, 'report.json');
+    const { runtime, closes } = fakeRuntime();
+    runtime.app.ingestReport = async () =>
+      ({ reportId: 'rpt-offline' }) as PromotionReportRecord;
+    writeFileSync(path, '{}', { mode: 0o600 });
+    try {
+      expect(
+        await runPromotionServiceCli(
+          ['ingest', '--config', 'config', '--report', path],
+          {
+            stdout: () => {},
+            stderr: () => {},
+            loadConfig: () => runtime.config,
+            createRuntime: () => runtime,
+          },
+        ),
+      ).toBe(0);
+      expect(closes()).toBe(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test('serve returns 2 when the server cannot start and closes the runtime', async () => {

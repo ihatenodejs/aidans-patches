@@ -353,6 +353,13 @@ export interface PromotionEnvelopeVerificationOptions extends PromotionVerificat
   readonly enrollment: PromotionSignerEnrollment;
 }
 
+/** Target-scoped authentication only; no trusted current state is accepted. */
+export interface PromotionEnvelopePreflightOptions {
+  readonly enrollment: PromotionSignerEnrollment;
+  readonly nowMs: number;
+  readonly target: PromotionTarget;
+}
+
 export interface PromotionReportEnvelopeVerification extends PromotionReportVerification {
   /** Signed-envelope acceptance only; still not a promotion authorization. */
   readonly ok: boolean;
@@ -1931,4 +1938,50 @@ export function verifyPromotionReportEnvelope(
     signerId: envelope.signature.signerId,
     signatureVerified,
   };
+}
+
+/**
+ * Authenticate an incoming envelope before any external state lookup: canonical
+ * integrity, target scope, signer enrollment/revocation, Ed25519 signature and
+ * expiry only. Approvability policy (controlled-test/fake providers) is left to
+ * the full append check, which still requires independently resolved state.
+ * The report-derived fields below are used only for this preliminary check and
+ * must never substitute for trusted current state at append.
+ */
+export function verifyPromotionReportEnvelopePreflight(
+  value: unknown,
+  options: PromotionEnvelopePreflightOptions,
+): { readonly ok: boolean; readonly reasons: readonly string[] } {
+  if (value === null || value === undefined)
+    return { ok: false, reasons: ['PROMOTION_REPORT_ENVELOPE_MISSING'] };
+  let envelope: PromotionReportEnvelope;
+  try {
+    envelope = parseEnvelope(value);
+  } catch (error) {
+    return {
+      ok: false,
+      reasons: [`PROMOTION_REPORT_ENVELOPE_MALFORMED:${errorMessage(error)}`],
+    };
+  }
+  const report = envelope.report;
+  const verification = verifyPromotionReportEnvelope(envelope, {
+    enrollment: options.enrollment,
+    nowMs: options.nowMs,
+    current: {
+      target: options.target,
+      candidateRevision: report.candidateRevision,
+      baseRevision: report.baseRevision,
+      intendedUse: report.intendedUse,
+      reviewProvider: report.reviewProvider,
+      relevantInputFingerprint: report.relevantInputFingerprint,
+      reviewedRelevantInputFingerprint: report.reviewedRelevantInputFingerprint,
+      metadataSha256: report.metadata.sha256,
+      bundleVersion: report.bundle.version,
+      bundleSha256: report.bundle.sha256,
+      targetFingerprint: report.targetFingerprint,
+      sourceClosureFingerprint: report.sourceClosure.fingerprint,
+    },
+  });
+  const ok = verification.signatureVerified && verification.integrityOk;
+  return { ok, reasons: ok ? [] : verification.reasons };
 }

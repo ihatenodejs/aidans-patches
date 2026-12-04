@@ -9,19 +9,12 @@ This model lists mitigations and residual risks. Deployment-level controls
 remain required: several boundaries below depend on the host, the operator, or
 Git review rather than on code.
 
-**Current controls.** Production OMP execution is disabled: the production path
-returns `OMP_EXECUTION_BLOCKED` before spawning a worker. The only spawn path is
-the attended benchmark provider, which requires macOS, `/usr/bin/sandbox-exec`,
-a passing `runSandboxProbe` (`restricted`), and an explicit
-`operator-attended-benchmark` authorization, then runs `omp-worker` under a
-per-job default-deny seatbelt profile (`src/provider/sandbox-profile.ts`). The
-worker admits a job only when its parent recorded
-`sandbox.kind === 'sandbox-exec'`, so unattended jobs stay blocked.
-`probeWorkerProfile` validates a caller-supplied profile with interpreter
-canaries and unsandboxed controls, but proves a synthetic file/network shape
-only. The benchmark gate validates the shape and internal consistency of a
-self-reported report; approval, cited evidence, metrics, and baseline remain
-unauthenticated.
+**Current controls.** Production and attended OMP execution are disabled
+before worker spawn. SDK registry initialization can perform background or
+online model discovery before provider controls have been verified. A passing
+sandbox probe does not address that risk. The benchmark gate validates only
+the consistency of a self-reported report; approval, evidence, metrics and
+baseline remain unauthenticated.
 
 ## 1. Untrusted prompt content
 
@@ -94,11 +87,9 @@ error messages, prompts, or task keys.
 
 **Mitigations.**
 
-- Configuration references selectors that, when execution is enabled, resolve
-  through OMP's authenticated access; secret material stays in the operator's
-  OMP auth storage, not in repository config. The production path never reads
-  that auth state because it refuses before spawning; only the attended
-  benchmark worker reads it, and only after the sandbox prerequisites in §8.
+- Configuration references explicit OMP selectors and does not contain
+  provider secrets. Both production and attended OMP paths refuse before
+  spawning a worker; the guarded worker also refuses before importing the SDK.
 - The seatbelt profile grants the worker read access to the OMP home and write
   access to exactly `<ompHome>/agent/agent.db`, `-wal`, and `-shm`. SQLite
   requires write access to open the database, and that same database holds both
@@ -125,8 +116,8 @@ alters canonical research, or escapes into the host filesystem.
 
 - Workers have no repository write authority. Outputs are validated proposals in
   controller-owned state (SQLite, also disposable).
-- The attended benchmark path adds an OS-level file/exec boundary: the worker
-  runs under a default-deny seatbelt profile rendered by
+- The disabled attended path was designed to use an OS-level file/exec boundary:
+  a default-deny seatbelt profile rendered by
   `buildWorkerSandboxProfile`. It allows `process-exec` of the one Bun binary,
   reads below the workspace root, OMP home, job directory, configured system
   subtrees, and `/var`/`/private/var` directory-entry literals, and writes only
@@ -135,9 +126,8 @@ alters canonical research, or escapes into the host filesystem.
   outside the workspace root, and any other `~/.omp` path — is denied. Write
   grants cannot overlap a read-only tree, and a Bun binary inside the writable
   job dir is rejected at build time.
-- Tool lists are still **not** a sandbox. The production path refuses to start
-  (`OMP_EXECUTION_BLOCKED`); the attended path relies on seatbelt, not on the
-  restricted tool list.
+- Tool lists are still **not** a sandbox. Both production and attended
+  provider execution are blocked.
 - Apply/publish are separate, allowlisted, fingerprint-checked steps; no
   auto-merge and no release automation.
 
@@ -194,11 +184,10 @@ without independent review or operator approval.
   or hash cited evidence, prove the cases ran, or measure performance. Without
   the current unconditional reviewer-attestation refusal, a forged report could
   satisfy these consistency checks. Missing, mismatched, or invalid reports fail
-  closed with `BENCHMARK_GATE_REQUIRED`; attended single-app runs remain ungated.
-- The benchmark command's `--authorize-real-execution` flag and the
-  `operator-attended-benchmark` authorization object are the same kind of
-  assertion: an explicit operator action wired into the CLI, not an identity
-  proof. They gate the attended path but do not authenticate who approved it.
+  closed with `BENCHMARK_GATE_REQUIRED`; OMP execution is separately blocked.
+- The benchmark authorization flag and attendance object are caller
+  assertions, not identity proof. They cannot enable the currently blocked
+  attended path.
 
 **Residual risk.** An operator with write authority can still bypass process;
 approval discipline and branch protection remain deployment requirements. The
@@ -217,22 +206,17 @@ provider outage corrupts scheduling/state.
 
 - Separate Bun workspace with its own lockfile and pinned dependency; the root
   audit does not require installing OMP.
-- Fake provider covers contract tests and dry runs with no credentials or
-  network. Production provider execution is refused outright
-  (`OMP_EXECUTION_BLOCKED`). The attended benchmark provider is the only real
-  spawn path: macOS only, requires `/usr/bin/sandbox-exec`, a passing
-  `runSandboxProbe` (`restricted`), and explicit operator attendance; it spawns
-  the worker under the per-job profile and admits the job in the worker only
-  for `job.sandbox.kind === 'sandbox-exec'`.
+- Fake provider covers contract tests and dry runs without credentials or
+  network. Production and attended OMP execution both refuse before spawn;
+  the worker also refuses before importing the SDK.
 - `probeWorkerProfile` verifies the exact shipped profile text with
   interpreter-driven canaries and unsandboxed positive controls. A live macOS
   run returned `restricted` for five checks: canary read denied, canary write
   denied, job-dir write permitted, designated output permitted, loopback
   allowed. Any other status aborts the benchmark command with
   `BENCHMARK_PROBE_FAILED`.
-- Real smoke runs must use synthetic or bounded reviewed input and explicit
-  approval; the benchmark command enforces `--authorize-real-execution`, the
-  gate record, the probe, and a $30 budget stop.
+- A future real smoke must use bounded reviewed input, explicit approval and
+  verified request controls. Unknown pricing prevents a hard spend guarantee.
 - Provider failures, timeouts, malformed JSON, and invalid outputs are recorded
   and defer/block work; no unbounded retries or automatic escalation. A worker
   nonzero exit — including `sandbox-exec` rejecting a profile — maps to a
@@ -254,10 +238,8 @@ state, or executes downloaded code.
   performed; `GIT_NO_LAZY_FETCH` is set on Git helper calls.
 - Evidence is read at pinned commits; missing objects fail closed with explicit
   diagnostics rather than lazy substitution.
-- Network access is limited to model transport for approved runs, never
-  canonical validation or publication integrity checks. The production path has
-  no provider network path at all; only the attended benchmark path reaches the
-  network, and only after its probe and authorization gates pass.
+- Canonical validation and publication integrity checks remain offline.
+  Provider execution is blocked, including attended benchmark execution.
 
 **Residual risk.** Provider transport itself is remote and must be treated as
 untrusted input; its outputs are validated before use.

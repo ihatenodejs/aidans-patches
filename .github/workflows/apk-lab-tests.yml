@@ -1,10 +1,16 @@
 name: Test & Audit Verification Gate
 
 on:
+  # `dev` is a push target because the promotion resolver requires this
+  # workflow's `Test & Build Gate` check on the exact `dev` head revision. A
+  # PR run covers the synthetic merge commit, which a squash or rebase merge
+  # replaces with a new head commit that would otherwise stay unverified.
   push:
-    branches: ['main']
+    branches: ['main', 'dev']
   pull_request:
     branches: ['main', 'dev', 'next']
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 concurrency:
@@ -49,12 +55,98 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Determine Base Revision
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_REF: ${{ github.ref }}
+          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          set -euo pipefail
+          # The candidate is GITHUB_SHA, including the synthetic PR or merge
+          # group commit. Manual dispatch and a new-branch push remain
+          # warning-only; PRs and merge groups require an exact event base.
+          base=""
+          branch=""
+          channel=""
+          valid=false
+          case "$EVENT_NAME" in
+            pull_request)
+              base="$PR_BASE_SHA"
+              branch="${PR_BASE_REF##refs/heads/}"
+              ;;
+            push)
+              base="$PUSH_BEFORE"
+              branch="${PUSH_REF##refs/heads/}"
+              ;;
+            merge_group)
+              base="$GROUP_BASE_SHA"
+              branch="${GROUP_BASE_REF##refs/heads/}"
+              if [ "$GROUP_BASE_REF" != "refs/heads/main" ] ||
+                [[ ! "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+                [ "$GROUP_HEAD_SHA" = "0000000000000000000000000000000000000000" ] ||
+                [ "$GROUP_HEAD_SHA" != "$GITHUB_SHA" ] ||
+                [[ "$GROUP_HEAD_REF" != refs/heads/?* ]] ||
+                [ "$GROUP_HEAD_REF" != "$GITHUB_REF" ]; then
+                echo "Merge group candidate or main target identity is missing or inconsistent; failing closed." >&2
+                exit 1
+              fi
+              ;;
+          esac
+          if [[ "$base" =~ ^[0-9a-f]{40}$ ]] &&
+            [ "$base" != "0000000000000000000000000000000000000000" ]; then
+            valid=true
+          fi
+          if { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; } &&
+            [ "$valid" != true ]; then
+            echo "Event '$EVENT_NAME' requires a usable nonzero base revision; failing closed." >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            if [ "$base" = "$GROUP_HEAD_SHA" ] ||
+              [ "$(git rev-parse HEAD)" != "$GROUP_HEAD_SHA" ] ||
+              [ "$(git rev-parse --verify "${base}^{commit}")" != "$base" ] ||
+              ! git merge-base --is-ancestor "$base" "$GROUP_HEAD_SHA"; then
+              echo "Merge group checkout or base ancestry does not match the event; failing closed." >&2
+              exit 1
+            fi
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] ||
+            { [ "$EVENT_NAME" = "push" ] && [ "$valid" != true ]; }; then
+            echo "No usable base revision for '$EVENT_NAME'; Insights changed-target enforcement and base metadata compilation are disabled (warning-only)."
+            base=""
+          else
+            case "$branch" in
+              main) channel="stable" ;;
+              dev | next) channel="dev" ;;
+              *)
+                echo "Cannot derive the release channel for '$EVENT_NAME' at '$branch'; changed-target enforcement fails closed." >&2
+                exit 1
+                ;;
+            esac
+          fi
+          {
+            echo "sha=$base"
+            if [ -n "$base" ]; then echo "has_base=true"; else echo "has_base=false"; fi
+            echo "channel=$channel"
+          } >> "$GITHUB_OUTPUT"
+
       # Groups overlap when a check genuinely consumes the same file.
       # Anything unmatched fails the gate instead of silently passing.
       - name: Filter Changed Paths
         uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
+          # Compare a merge group's exact validated base and head commits.
+          # Preserve the action's PR and branch-push comparison semantics.
+          base: ${{ github.event_name == 'merge_group' && steps.base.outputs.sha || (github.event_name == 'push' && github.ref || '') }}
+          ref: ${{ github.event_name == 'merge_group' && github.sha || '' }}
           filters: |
             docs:
               - 'docs/**'
@@ -136,63 +228,6 @@ jobs:
           else
             echo "is_full_run=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Determine Base Revision
-        id: base
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_REF: ${{ github.ref }}
-        run: |
-          set -euo pipefail
-          # Changed-target enforcement compares against the event base revision,
-          # and the base metadata must be compiled from that same revision on a
-          # separate runner. A PR candidate is the merge commit in GITHUB_SHA.
-          # Manual dispatch and a new-branch push without a before commit stay
-          # warning-only. A PR promotion without a usable base fails closed.
-          base=""
-          branch=""
-          channel=""
-          valid=false
-          case "$EVENT_NAME" in
-            pull_request)
-              base="$PR_BASE_SHA"
-              branch="${PR_BASE_REF##refs/heads/}"
-              ;;
-            push)
-              base="$PUSH_BEFORE"
-              branch="${PUSH_REF##refs/heads/}"
-              ;;
-          esac
-          if [[ "$base" =~ ^[0-9a-f]{40}$ ]] &&
-            [ "$base" != "0000000000000000000000000000000000000000" ]; then
-            valid=true
-          fi
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$valid" != true ]; then
-            echo "Pull request '$PR_BASE_REF' requires changed-target enforcement but has no usable nonzero base revision ('$base'); failing closed." >&2
-            exit 1
-          fi
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] ||
-            { [ "$EVENT_NAME" = "push" ] && [ "$valid" != true ]; }; then
-            echo "No usable base revision for '$EVENT_NAME'; Insights changed-target enforcement and base metadata compilation are disabled (warning-only)."
-            base=""
-          else
-            case "$branch" in
-              main) channel="stable" ;;
-              dev | next) channel="dev" ;;
-              *)
-                echo "Cannot derive the release channel for '$EVENT_NAME' at '$branch'; changed-target enforcement fails closed." >&2
-                exit 1
-                ;;
-            esac
-          fi
-          {
-            echo "sha=$base"
-            if [ -n "$base" ]; then echo "has_base=true"; else echo "has_base=false"; fi
-            echo "channel=$channel"
-          } >> "$GITHUB_OUTPUT"
 
   verify-insights:
     name: Insights Verification
@@ -497,9 +532,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7.0.1
         with:
-          # Changed-target enforcement reads the backfill manifest at the PR
-          # base or push-before commit; the candidate remains this run's exact
-          # merge or push commit in GITHUB_SHA.
+          # Changed-target enforcement reads the manifest at the event base;
+          # the candidate remains the exact merge, merge-group, or push commit.
           fetch-depth: 0
 
       - name: Verify candidate checkout
@@ -656,10 +690,9 @@ jobs:
           # lookup or release-provenance assertion is made here.
           args=(--metadata patches-list.json --dataset insights)
           # Newly introduced or changed backfill targets need accepted
-          # research; the pre-existing backlog stays a warning. The PR base or
-          # push-before commit identifies what changed, and its metadata comes
-          # from the separate base runner, never from committed
-          # patches-list.json or this runner's candidate-generated file. A
+          # research; the pre-existing backlog stays a warning. The event base
+          # identifies what changed, and its metadata comes from the separate
+          # base runner, never from candidate-generated patches-list.json. A
           # manual dispatch and a new branch without a before commit keep the
           # warning-only stage.
           if [ -n "$BASE_SHA" ]; then

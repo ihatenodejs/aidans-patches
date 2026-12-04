@@ -9,10 +9,16 @@
 // and all GitHub API access goes through `promotion-github.ts`.
 //
 // Safety invariants enforced here:
+//   * every incoming signed envelope is authenticated against the store's
+//     protected target-scoped enrollment (integrity, signer revocation,
+//     Ed25519 signature, target and expiry) before any GitHub call; the
+//     final append still re-verifies against independently resolved state,
 //   * a report is accepted only through the store's signed-envelope verifier
 //     with pinned report ID/digest and an independently resolved current
 //     state; a missing or failing current-state resolver fails closed,
-//   * the incoming report is never used to construct the "current" state,
+//   * incoming report fields never seed the trusted current state; they are
+//     used only for the pre-GitHub authentication above and are re-verified
+//     against independently derived state before storage,
 //   * every approval and every later use re-reads the actor's live GitHub
 //     permission; bots, apps and non-maintainers never authorize anything,
 //   * the approval command is exact, parsed without shell interpolation and
@@ -149,11 +155,13 @@ export interface PromotionCurrentStateInput {
   readonly baseBranch: string;
   readonly baseRevision: string;
   readonly reportId: string | null;
+  /** Unverified ingestion candidate, not a substitute for trusted state. */
+  readonly incomingReport?: PromotionReportEnvelope['report'];
 }
 
 /**
- * Trusted, independent current-state resolver. It must rebuild the state from
- * the repository and trusted tooling; it must never derive it from a report.
+ * Trusted current-state resolver. Rebuild content-bound state from the
+ * repository and trusted tooling, independently matching any incoming report.
  */
 export type PromotionCurrentStateResolver = (
   input: PromotionCurrentStateInput,
@@ -485,11 +493,20 @@ export class PromotionApp {
     } as const;
   }
 
-  private latestReport(): PromotionReportRecord | null {
+  private latestReport(revisions?: {
+    candidateRevision: string;
+    baseRevision: string;
+  }): PromotionReportRecord | null {
     const target = this.target();
     const reports = this.store
       .listReports()
-      .filter((record) => sameTarget(record.target, target));
+      .filter(
+        (record) =>
+          sameTarget(record.target, target) &&
+          (!revisions ||
+            (record.candidateRevision === revisions.candidateRevision &&
+              record.baseRevision === revisions.baseRevision)),
+      );
     if (reports.length === 0) return null;
     return reports.reduce((latest, record) =>
       record.createdAtMs > latest.createdAtMs ||
@@ -504,6 +521,7 @@ export class PromotionApp {
     candidateRevision: string,
     baseRevision: string,
     reportId: string | null,
+    incomingReport?: PromotionReportEnvelope['report'],
   ): Promise<{ current: PromotionCurrentState | null; reason: string | null }> {
     if (!this.resolveCurrentState)
       return {
@@ -518,6 +536,7 @@ export class PromotionApp {
         baseBranch: PROMOTION_BASE_BRANCH,
         baseRevision,
         reportId,
+        ...(incomingReport === undefined ? {} : { incomingReport }),
       });
       if (!current)
         return { current: null, reason: 'CURRENT_STATE_UNAVAILABLE' };
@@ -918,10 +937,26 @@ export class PromotionApp {
     };
   }
 
+  /** Authenticate before queueing or consulting GitHub; this does not accept a report. */
+  verifyIncomingEnvelope(envelope: unknown): void {
+    const verification = this.store.verifyIncomingEnvelope(
+      envelope,
+      this.now(),
+      this.target(),
+    );
+    if (!verification.ok) {
+      throw new PromotionStoreError(
+        'REPORT_VERIFICATION_FAILED',
+        `promotion report verification failed: ${verification.reasons.join(', ')}`,
+      );
+    }
+  }
+
   /** Verify, append and return one signed report for the exact current state. */
   async ingestReport(
     envelope: PromotionReportEnvelope,
   ): Promise<PromotionReportRecord> {
+    this.verifyIncomingEnvelope(envelope);
     const blocker = this.reportApprovalBlocker(envelope.report);
     if (blocker) throw new Error(blocker);
     const devRef = await this.github.getBranchHead(PROMOTION_CANDIDATE_BRANCH);
@@ -934,6 +969,7 @@ export class PromotionApp {
       candidateRevision,
       baseRevision,
       envelope.report.reportId,
+      envelope.report,
     );
     if (!current) throw new Error(reason ?? 'CURRENT_STATE_UNAVAILABLE');
     return this.store.appendReport(envelope, {
@@ -961,6 +997,19 @@ export class PromotionApp {
       .publicationWriter
       ? 'enforced'
       : 'unresolved';
+    if (options.reportEnvelope) {
+      try {
+        this.verifyIncomingEnvelope(options.reportEnvelope);
+      } catch (error) {
+        const failure = storeErrorReason(error);
+        return {
+          ...this.failureEvaluation(nowMs, failure.reason, failure.reasons),
+          dashboard: null,
+          check: null,
+          publicationSerialization: serialization,
+        };
+      }
+    }
     if (!this.leaseHolderId) {
       return {
         ...this.failureEvaluation(nowMs, 'LEASE_UNAVAILABLE', [
@@ -1140,14 +1189,25 @@ export class PromotionApp {
         reasons: ['NO_PROMOTION_DELTA'],
       };
 
-    let report: PromotionReportRecord | null = null;
+    let report: PromotionReportRecord | null =
+      options.reportEnvelope || options.reportId
+        ? null
+        : this.latestReport({ candidateRevision, baseRevision });
     let reportFailure: { reason: string; reasons: string[] } | null = null;
 
-    const { current, reason: currentReason } = await this.resolveState(
-      candidateRevision,
-      baseRevision,
-      options.reportEnvelope?.report.reportId ?? options.reportId ?? null,
-    );
+    const implicitReportMissing =
+      !options.reportEnvelope && !options.reportId && !report;
+    const { current, reason: currentReason } = implicitReportMissing
+      ? { current: null, reason: 'REPORT_MISSING' }
+      : await this.resolveState(
+          candidateRevision,
+          baseRevision,
+          options.reportEnvelope?.report.reportId ??
+            options.reportId ??
+            report?.reportId ??
+            null,
+          options.reportEnvelope?.report,
+        );
     if (!current) {
       reportFailure = {
         reason: currentReason ?? 'CURRENT_STATE_UNAVAILABLE',
@@ -1182,8 +1242,6 @@ export class PromotionApp {
           reason: 'REPORT_UNKNOWN',
           reasons: ['REPORT_UNKNOWN'],
         };
-    } else {
-      report = this.latestReport();
     }
 
     let decision: PromotionDecision | null = null;
@@ -1903,6 +1961,13 @@ export class PromotionApp {
           approval: null,
           gate: null,
         };
+      const comment = delivery.payload.comment;
+      const approvalId = this.approvalIdForComment(comment.id);
+      const existing = this.store.getApproval(approvalId);
+      // Even an untrusted editor can change or delete an existing comment.
+      // Re-read live state without treating that editor as an approver.
+      const reconcileExisting = () =>
+        action !== 'created' && existing ? this.reconcile() : null;
       const sender = delivery.payload.sender;
       if (!sender)
         return {
@@ -1911,7 +1976,7 @@ export class PromotionApp {
           event: delivery.event,
           reason: 'WEBHOOK_SENDER_MISSING',
           approval: null,
-          gate: null,
+          gate: await reconcileExisting(),
         };
       if (sender.type !== 'User')
         return {
@@ -1920,9 +1985,8 @@ export class PromotionApp {
           event: delivery.event,
           reason: 'WEBHOOK_SENDER_NOT_HUMAN',
           approval: null,
-          gate: null,
+          gate: await reconcileExisting(),
         };
-      const comment = delivery.payload.comment;
       if (action === 'edited' && sender.id !== comment.user.id)
         return {
           status: 'rejected',
@@ -1930,11 +1994,9 @@ export class PromotionApp {
           event: delivery.event,
           reason: 'ALTERNATE_COMMENT_EDITOR',
           approval: null,
-          gate: null,
+          gate: await reconcileExisting(),
         };
 
-      const approvalId = this.approvalIdForComment(comment.id);
-      const existing = this.store.getApproval(approvalId);
       if (action !== 'created') {
         if (!existing)
           return {

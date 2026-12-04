@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -12,12 +13,13 @@ import type {
   ReviewDecision,
 } from './types';
 
-const schema = JSON.parse(
-  readFileSync(
-    new URL('../../insights/schema/contract.schema.json', import.meta.url),
-    'utf8',
-  ),
+const schemaBytes = readFileSync(
+  new URL('../../insights/schema/contract.schema.json', import.meta.url),
 );
+export const VALIDATE_DOCUMENT_SCHEMA_SHA256 = createHash('sha256')
+  .update(schemaBytes)
+  .digest('hex');
+const schema = JSON.parse(schemaBytes.toString('utf8'));
 const ajv = new Ajv2020({
   allErrors: true,
   strict: false,

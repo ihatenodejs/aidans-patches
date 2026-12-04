@@ -846,6 +846,60 @@ describe('promotion detection: operator and recovery', () => {
     }
   });
 
+  test('recovery reconciles a current report even after delivery completion', async () => {
+    const base = createStore();
+    const enqueued: { candidate: string; base: string }[] = [];
+    const detection = scheduler({
+      github: fakeGitHub({ dev: [D1] }),
+      store: storeWithReports(base, [reportSummary(D1, MAIN)]),
+      enqueue: (target) =>
+        enqueued.push({
+          candidate: target.resolvedRevision,
+          base: target.baseRevision,
+        }),
+    });
+    const request = pushRequest('19191919-1919-4919-8919-191919191919');
+
+    const first = await detection.handlePush(request);
+    expect(first.status).toBe('duplicate');
+    expect(first.completed).toBe(true);
+    expect(enqueued).toEqual([]);
+
+    const workerLease = base.acquireTargetLease({
+      target: leaseTarget(),
+      holderId: 'downstream-worker',
+      leaseMs: TTL,
+      nowMs: T0,
+    });
+    base.completeEventDelivery({
+      deliveryId: first.deliveryId,
+      completionId: 'completed-before-publication',
+      completedAtMs: T0,
+      resultDigest: 'e'.repeat(64),
+      target: leaseTarget(),
+      holderId: workerLease.holderId,
+      fencingToken: workerLease.fencingToken,
+    });
+    base.releaseTargetLease({
+      target: leaseTarget(),
+      holderId: workerLease.holderId,
+      fencingToken: workerLease.fencingToken,
+      nowMs: T0,
+    });
+
+    const recovery = await detection.runRecovery({
+      deliveryId: 'recovery-reconcile-current',
+    });
+    assertDispatched(recovery, D1);
+    expect(recovery.baseRevision).toBe(MAIN);
+    expect(enqueued).toEqual([{ candidate: D1, base: MAIN }]);
+
+    const replay = await detection.handlePush(request);
+    expect(replay.status).toBe('duplicate');
+    expect(replay.completed).toBe(true);
+    expect(enqueued).toEqual([{ candidate: D1, base: MAIN }]);
+  });
+
   test('recovery retries a detection whose enqueue failed', async () => {
     const enqueued: string[] = [];
     let failNext = true;

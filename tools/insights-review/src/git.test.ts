@@ -17,6 +17,7 @@ import {
   diffPaths,
   isShallow,
   readBlobAt,
+  readBlobAtBounded,
 } from './git';
 
 const root = mkdtempSync(join(tmpdir(), 'insights-review-git-'));
@@ -63,6 +64,21 @@ describe('git read-only helper', () => {
   test('missing blobs throw instead of returning empty content', () => {
     expect(() => readBlobAt(root, head, 'insights/missing.txt')).toThrow(
       /missing object/,
+    );
+  });
+
+  test('bounded reads preserve exact bytes and distinguish oversize and missing', () => {
+    expect(
+      readBlobAtBounded(root, head, 'insights/test.txt', 9).toString(),
+    ).toBe('hello v2\n');
+    expect(() => readBlobAtBounded(root, head, 'insights/test.txt', 8)).toThrow(
+      /exceeds byte limit/,
+    );
+    expect(() =>
+      readBlobAtBounded(root, head, 'insights/missing.txt', 9),
+    ).toThrow(/missing object/);
+    expect(readBlobAt(root, head, 'insights/test.txt').toString()).toBe(
+      'hello v2\n',
     );
   });
 

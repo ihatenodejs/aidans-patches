@@ -432,6 +432,59 @@ describe('promotion store: signed report envelopes', () => {
     });
   });
 
+  test('authenticates incoming envelopes without storing them', () => {
+    withStore((store) => {
+      const envelope = signedEnvelope();
+      expect(store.verifyIncomingEnvelope(envelope, NOW, TARGET)).toEqual({
+        ok: true,
+        reasons: [],
+      });
+      expect(store.listReports()).toHaveLength(0);
+
+      const forged = store.verifyIncomingEnvelope(
+        {
+          ...envelope,
+          signature: {
+            ...envelope.signature,
+            signatureBase64: `${'A'.repeat(86)}==`,
+          },
+        },
+        NOW,
+        TARGET,
+      );
+      expect(forged.ok).toBe(false);
+      expect(forged.reasons).toContain('PROMOTION_SIGNATURE_INVALID');
+
+      const expired = store.verifyIncomingEnvelope(envelope, T1, TARGET);
+      expect(expired.ok).toBe(false);
+      expect(expired.reasons).toContain('PROMOTION_REPORT_EXPIRED');
+
+      const wrongTarget = store.verifyIncomingEnvelope(envelope, NOW, {
+        ...TARGET,
+        channel: 'next',
+      });
+      expect(wrongTarget.ok).toBe(false);
+      expect(wrongTarget.reasons).toContain('PROMOTION_TARGET_MISMATCH');
+      expect(store.listReports()).toHaveLength(0);
+    });
+
+    withStore(
+      (store) => {
+        const revoked = store.verifyIncomingEnvelope(
+          signedEnvelope(),
+          NOW,
+          TARGET,
+        );
+        expect(revoked.ok).toBe(false);
+        expect(revoked.reasons).toContain('PROMOTION_SIGNER_REVOKED');
+        expect(store.listReports()).toHaveLength(0);
+      },
+      storeOptions({
+        enrollment: { ...ENROLLMENT, revokedSignerIds: [SIGNER_ID] },
+      }),
+    );
+  });
+
   test('is idempotent for an identical retry and rejects a re-signed envelope', () => {
     withStore((store) => {
       const envelope = signedEnvelope();

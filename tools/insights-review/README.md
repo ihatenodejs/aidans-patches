@@ -204,19 +204,15 @@ cited header lines.
   production path remains intentionally disabled**: it returns
   `OMP_EXECUTION_BLOCKED` before spawning a worker or touching auth state, and
   no caller-supplied worker path bypasses that refusal.
-- Attended benchmark path: `createOmpBenchmarkProvider` may spawn the same
-  `omp-worker` script, but only under `/usr/bin/sandbox-exec` on macOS after
-  the synthetic probe passes and an explicit operator-attendance authorization
-  is supplied. It builds a per-job profile with `buildWorkerSandboxProfile`,
-  starts the worker from the canonical job directory, points `TMPDIR` inside
-  that directory, and maps nonzero exits (including `sandbox-exec` rejecting a
-  profile) to failed results without retry. The worker admits the job only when
-  `job.sandbox.kind === 'sandbox-exec'`; this does not weaken the production
-  refusal, which stays unconditional.
-- The `benchmark` command is the only CLI surface wired to that provider. Real
-  execution requires `--authorize-real-execution`, `provider.kind === 'omp'`,
-  and `config.benchmarkGate`; without them only fake-provider smoke runs. It
-  never runs in mandatory CI.
+- Attended OMP benchmark execution is also disabled before worker spawn. SDK
+  model-registry discovery can issue requests before provider controls are
+  verified. Offline fake-provider smoke remains available.
+
+`benchmark --mode attended-smoke` selects exactly one `--case`, `--role` and
+configured primary `--selector`; it requires `--authorize-real-execution`.
+It emits a private, non-gateable result and does not impose a preset output
+token ceiling. Real OMP execution remains blocked; a smoke result is not a
+benchmark-gate approval.
 
 No magic keyword in prompt text selects a model or changes behavior. Instructions
 live in `prompts/` and are hashed into task identity, so changing them changes
@@ -246,16 +242,11 @@ Accepted research exists only as reviewed Git documents under `insights/`.
 - Credentials never appear in config, logs, events, or error messages. Provider
   authentication comes from the operator's OMP storage; the engine holds no
   GitHub write token.
-- Tool allowlists are not a sandbox. The worker cwd, minimal environment, and
-  five-name tool list are capability reductions only. The seatbelt profile in
-  `src/provider/sandbox-profile.ts` is an OS-level file/exec boundary for the
-  attended benchmark path only, and `probeWorkerProfile` verifies its synthetic
-  shape with five checks (`canary-read-denied`, `canary-write-denied`,
-  `job-dir-write-permitted`, `output-permitted`, `loopback-allowed`). It does
-  **not** restrict network endpoints, does not cap output tokens before a
-  request, and cannot hide the credentials in the writable `agent.db`;
-  `sandbox-exec` is deprecated by Apple. Production execution stays refused; see
-  `docs/threat-model.md`.
+- Tool allowlists are not a sandbox. The seatbelt profile in
+  `src/provider/sandbox-profile.ts` and its synthetic probe remain available
+  for isolation research, but do not authorize provider execution. They do not
+  restrict network endpoints or hide credentials in the writable `agent.db`;
+  `sandbox-exec` is deprecated by Apple. See `docs/threat-model.md`.
 - Approval and attendance are self-reported. `--authorize-real-execution` and
   the `operator-attended-benchmark` authorization are caller assertions, not
   signatures or external attestations; the benchmark gate still rejects every

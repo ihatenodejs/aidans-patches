@@ -57,6 +57,7 @@ import {
   PROMOTION_REPORT_SIGNATURE_DOMAIN,
   promotionReportDigest,
   verifyPromotionReportEnvelope,
+  verifyPromotionReportEnvelopePreflight,
   type PromotionCurrentState,
   type PromotionReport,
   type PromotionReportEnvelope,
@@ -1461,6 +1462,19 @@ class SqlitePromotionStore {
         );
       }
     }
+  }
+
+  /** Preliminary authentication only; appendReport still requires trusted state. */
+  verifyIncomingEnvelope(
+    envelope: unknown,
+    nowMs: number,
+    target: PromotionTarget,
+  ): { readonly ok: boolean; readonly reasons: readonly string[] } {
+    return verifyPromotionReportEnvelopePreflight(envelope, {
+      enrollment: this.enrollment,
+      nowMs,
+      target,
+    });
   }
 
   private verifyEnvelope(

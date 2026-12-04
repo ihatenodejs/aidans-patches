@@ -41,12 +41,11 @@ import type {
  *   * explicit operator and hourly recovery entry points that never hold a
  *     provider credential and never perform inference.
  *
- * Delivery records are receipt evidence, not completion. A detection is
- * complete only when the store reports a durably completed delivery for the
- * authenticated work key or a current, unexpired report exists for the exact
- * resolved candidate/base. Until then an event replay or the hourly sweep may
- * re-enqueue the work, so a crash between recording and enqueue cannot
- * permanently suppress it.
+ * Delivery records are receipt evidence, not completion. For ordinary events,
+ * a durably completed delivery or a current, unexpired report for the exact
+ * candidate/base suppresses replay. Recovery still enqueues reconciliation:
+ * neither a report nor delivery completion proves that publication occurred.
+ * A crash between recording and enqueue therefore cannot suppress recovery.
  *
  * Concurrent dispatchers are serialized by the promotion store's durable
  * per-target lease (`acquireTargetLease` / `releaseTargetLease`) with a
@@ -643,9 +642,9 @@ export class PromotionDetectionScheduler {
    * Hourly recovery entry point.
    *
    * Deterministic and credential-free: it resolves the current trusted heads,
-   * records the sweep and enqueues detection only when no durable completion
-   * or current report exists for the exact candidate/base. It never calls a
-   * provider, never infers a revision and never converts a resolution error
+   * records the sweep and enqueues reconciliation even if a report or delivery
+   * is complete, since publication may still have been missed. It never calls
+   * a provider, never infers a revision and never converts a resolution error
    * into success.
    */
   async runRecovery(
@@ -805,8 +804,9 @@ export class PromotionDetectionScheduler {
       delivery.record.coalescingKey !== null &&
       delivery.record.coalescingKey.startsWith(`d${detectionKey}:`);
     const completed =
-      (currentWork && (delivery.completed || priorCompleted)) ||
-      this.hasCompletedReport(resolvedRevision, baseRevision, nowMs);
+      facts.source !== 'recovery' &&
+      ((currentWork && (delivery.completed || priorCompleted)) ||
+        this.hasCompletedReport(resolvedRevision, baseRevision, nowMs));
     if (completed) {
       return this.outcome(
         target,

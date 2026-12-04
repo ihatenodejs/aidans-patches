@@ -2,20 +2,43 @@
 //
 // This module is the composition root for the promotion gate. It loads a
 // private JSON configuration, constructs the real GitHub transport, durable
-// store, gate app and push-detection scheduler, and serves exactly one
-// webhook route plus a health check. It never merges, approves, releases or
-// deploys, and it never invokes a review provider: detection merely schedules
-// a reconciliation of the already-ingested, out-of-band report.
+// store, gate app and push-detection scheduler, and serves a webhook and health
+// check. Signed reports enter through a private local Unix socket. It never
+// merges, approves, releases, deploys or invokes a review provider.
 //
 // Secrets are read from operator-custodied files (or the documented
 // environment variables) and are never included in configuration errors,
 // HTTP responses or CLI output.
 
-import { readFileSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { createHash, createPublicKey } from 'node:crypto';
+import {
+  chmodSync,
+  chownSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from 'node:path';
+import { createConnection, createServer, type Socket } from 'node:net';
 import {
   GitHubPromotionClient,
   WebhookVerificationError,
+  verifyWebhookSignature,
   type GitHubCheckRun,
   type GitHubFetch,
 } from './promotion-github';
@@ -48,12 +71,17 @@ import {
   derivePromotionCandidateInputs,
   derivePromotionCurrentState,
   type DerivedPromotionCandidateInputs,
+  type PromotionBuildArtifactInput,
+  type PromotionBuildArtifactStatement,
   type PromotionCurrentStateDerivationInput,
   type PromotionInputDerivationOptions,
   type SynchronousPromotionValidatorAdapter,
 } from './promotion-inputs';
+import { canonicalJson } from '../../tools/insights-review/src/publisher';
+import { promotionReportDigest } from '../../tools/insights-review/src/promotion-report';
 import type {
   PromotionInputKind,
+  PromotionReportEnvelope,
   PromotionIntendedUse,
   PromotionReviewProvider,
 } from '../../tools/insights-review/src/promotion-report';
@@ -68,25 +96,67 @@ export const PROMOTION_SERVICE_CHANNEL = 'stable';
 export const PROMOTION_SERVICE_MAX_BODY_BYTES = 1024 * 1024;
 export const PROMOTION_APP_PRIVATE_KEY_ENV = 'PROMOTION_APP_PRIVATE_KEY';
 export const PROMOTION_WEBHOOK_SECRET_ENV = 'PROMOTION_WEBHOOK_SECRET';
-export const PROMOTION_SERVICE_USAGE = `Usage: bun scripts/insights/promotion-service.ts <command> --config <path>
+export const PROMOTION_SERVICE_USAGE = `Usage: bun scripts/insights/promotion-service.ts <serve|revalidate|ingest> --config <path>
+       bun scripts/insights/promotion-service.ts submit --socket <path> --report <path>
 
 Commands:
   serve       Load the configuration, start the webhook endpoint and run until
               SIGINT/SIGTERM, then stop the server and close the store.
   revalidate  Recompute the gate for the current candidate/base and exit.
               Exit 0 when the gate succeeds, 1 when it fails closed.
+  ingest      Ingest a private signed envelope locally; use the running service
+              when available. Requires --report <path>; never grants approval.
+  submit      Submit a private signed envelope without service credentials.
+              Requires --socket <path> and --report <path>.
+
+The ingest command accepts only an owner-only regular report file. When the
+service is running it uses an owner-only socket; same-UID processes are trusted.
+An optional separate service-owned group socket allows an enrolled local worker
+to submit reports without access to the service configuration or database.
+No HTTP report route is provided.
+Push webhook 202 responses acknowledge detection only, not check publication.
+On startup and every minute while serving, the service revalidates the current
+state and retries publication. A supervisor must restart it after failure;
+neither this recovery nor branch protection expires an old remote success.
+An authenticated retry of an identical stored report returns its stored ID
+without revalidating its current state or granting approval. Failed ingestion
+attempts for the same envelope have a short, bounded retry cooldown.
+
+For production, configure buildEnrollmentPath (private operator-owned JSON
+with publicKeyPem) and buildArtifactDirectory, both outside the checkout. The
+directory contains <candidate-sha>/{statement.json,signature.txt,bundle.mpp,
+metadata.json,binding.json}, provisioned by an independent trusted builder.
+Missing or invalid artifacts fail closed. The build public key must differ from
+the report signer key; this service never generates or holds either private key.
 
 Options:
-  --config <path>  Private JSON configuration file (required).
+  --config <path>  Private JSON configuration (required for serve, revalidate and ingest).
+  --socket <path>  Group handoff socket (required for submit).
+  --report <path>  Private signed envelope (required for ingest and submit).
   --help           Show this help.
 
-Exit codes: 0 success, 1 gate failure (revalidate), 2 usage/config/startup
+Exit codes: 0 success, 1 gate or latest recovery failure, 2 usage/config/startup
 error. The service never merges, releases, deploys or runs inference; the
 production OMP provider remains blocked.
 
-Deployment requirement: run exactly one service instance against the SQLite
-store and drain the previous instance before starting another. Publication is
-serialized inside this process only; there is no cross-process fencing.`;
+The service and revalidate CLI take an exclusive local writer lock for SQLite.
+After an unclean exit, stop and confirm termination of every writer and service
+using this database or handoff directory. As the service owner, inspect the
+configured absolute paths and every ancestor without following symlinks.
+Writer lock: <sqlitePath>.promotion-writer-lock must be a directory owned by the
+service UID, mode 0700, not a symlink; its optional report.sock must be a Unix
+socket owned by that UID, mode 0600.
+Group handoff: the configured handoffDirectory must be a directory owned by the
+service UID, not a symlink; mode 0710 with group the configured GID after
+startup, or mode 0700 if startup was interrupted before ownership was applied.
+Its optional report.sock must be a Unix socket owned by the service UID and the
+configured GID, mode 0620.
+Remove only those verified socket entries, then remove each directory with
+rmdir; rmdir refuses a non-empty directory, so leave it in place and
+investigate. If any path, owner, group, mode, type or contents differ, do not
+remove anything: investigate with the system administrator. Never recursively
+delete these directories, and never run a second writer against the database.
+Other programs must not write the database.`;
 
 const REPOSITORY_PATTERN =
   /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
@@ -129,7 +199,11 @@ export interface PromotionServiceFileConfig {
   /** Environment variable name holding the webhook secret. */
   readonly webhookSecretEnv?: string;
   readonly trustedBotUserId: number;
+  /** GitHub App ID authorized to produce prerequisite check runs. */
+  readonly trustedCheckAppId: number;
   readonly sqlitePath: string;
+  readonly handoffDirectory?: string;
+  readonly handoffGroupId?: number;
   readonly holderId: string;
   readonly leaseHolderId: string;
   /** Producer report validity bound, applied by out-of-band report creation. */
@@ -138,8 +212,9 @@ export interface PromotionServiceFileConfig {
   readonly candidateBranch?: string;
   readonly baseBranch?: string;
   readonly channel?: string;
-  readonly producerSignerPath: string;
   readonly enrollmentPath: string;
+  readonly buildEnrollmentPath?: string;
+  readonly buildArtifactDirectory?: string;
   /** Trusted offline current-state derivation inputs (local Git checkout). */
   readonly derivation: PromotionServiceDerivationConfig;
   /** Fixed approval use; only `real-approval` is accepted. */
@@ -177,7 +252,10 @@ export interface PromotionServiceConfig {
   readonly privateKeyPem: string;
   readonly webhookSecret: string;
   readonly trustedBotUserId: number;
+  readonly trustedCheckAppId: number;
   readonly sqlitePath: string;
+  readonly handoffDirectory?: string;
+  readonly handoffGroupId?: number;
   readonly holderId: string;
   readonly leaseHolderId: string;
   readonly reportTtlMs: number;
@@ -185,9 +263,13 @@ export interface PromotionServiceConfig {
   readonly candidateBranch: typeof PROMOTION_SERVICE_CANDIDATE_BRANCH;
   readonly baseBranch: typeof PROMOTION_SERVICE_BASE_BRANCH;
   readonly channel: typeof PROMOTION_SERVICE_CHANNEL;
-  readonly producerSignerPath: string | null;
   readonly enrollmentPath: string;
   readonly enrollment: PromotionSignerEnrollment;
+  readonly enrollmentDigest: string;
+  readonly buildEnrollmentPath?: string;
+  readonly buildEnrollmentDigest?: string;
+  readonly buildEnrollment?: PromotionBuildArtifactInput['enrollment'];
+  readonly buildArtifactDirectory?: string;
   readonly derivation: PromotionServiceDerivationConfig;
   readonly intendedUse: 'real-approval';
   readonly reviewProvider: PromotionReviewProvider;
@@ -203,7 +285,12 @@ export interface PromotionServiceFsStat {
 
 export interface LoadPromotionServiceConfigOptions {
   readonly env?: Record<string, string | undefined>;
-  readonly readFile?: (path: string) => string;
+  /** Test seam: returns bytes already checked under the protected-file contract. */
+  readonly readProtectedFile?: (
+    path: string,
+    maximum: number,
+    privateOnly: boolean,
+  ) => Uint8Array;
   readonly stat?: (path: string) => PromotionServiceFsStat;
 }
 
@@ -215,7 +302,10 @@ const FILE_CONFIG_KEYS: readonly string[] = [
   'webhookSecretPath',
   'webhookSecretEnv',
   'trustedBotUserId',
+  'trustedCheckAppId',
   'sqlitePath',
+  'handoffDirectory',
+  'handoffGroupId',
   'holderId',
   'leaseHolderId',
   'reportTtlMs',
@@ -223,8 +313,9 @@ const FILE_CONFIG_KEYS: readonly string[] = [
   'candidateBranch',
   'baseBranch',
   'channel',
-  'producerSignerPath',
   'enrollmentPath',
+  'buildEnrollmentPath',
+  'buildArtifactDirectory',
   'derivation',
   'intendedUse',
   'reviewProviderIdentityDigest',
@@ -284,48 +375,35 @@ function requireNonEmptyString(value: unknown, label: string): string {
   return value;
 }
 
-function requirePrivateFile(
-  path: unknown,
-  label: string,
-  stat: (path: string) => PromotionServiceFsStat,
-): string {
-  const resolved = requireNonEmptyString(path, label);
-  let info: PromotionServiceFsStat;
-  try {
-    info = stat(resolved);
-  } catch {
-    throw new PromotionServiceConfigError(
-      'config-unreadable',
-      `${label} is not readable`,
-    );
-  }
-  if (!info.isFile()) throw invalid(`${label} must be a regular file`);
-  if ((info.mode & 0o077) !== 0)
-    throw new PromotionServiceConfigError(
-      'config-insecure-mode',
-      `${label} must not be accessible by group or others (chmod 600)`,
-    );
-  return resolved;
-}
-
-function readBoundedFile(
+function readConfigFile(
   path: string,
   label: string,
   maxBytes: number,
-  readFile: (path: string) => string,
+  privateOnly: boolean,
+  read: (path: string, maximum: number, privateOnly: boolean) => Uint8Array,
 ): string {
-  let content: string;
   try {
-    content = readFile(path);
-  } catch {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      read(path, maxBytes, privateOnly),
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === 'PROMOTION_ARTIFACT_FILE_INSECURE'
+    )
+      throw new PromotionServiceConfigError(
+        'config-insecure-mode',
+        `${label} has insecure ownership or permissions`,
+      );
     throw new PromotionServiceConfigError(
       'config-unreadable',
-      `${label} is not readable`,
+      `${label} is not readable or protected`,
     );
   }
-  if (content.length > maxBytes)
-    throw invalid(`${label} exceeds the maximum supported size`);
-  return content;
+}
+
+function digestText(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 /** Strip only line terminators; a secret may contain meaningful spaces. */
@@ -443,10 +521,10 @@ function parseDerivationConfig(
 function readSecretFile(
   path: string,
   label: string,
-  readFile: (path: string) => string,
+  read: (path: string, maximum: number, privateOnly: boolean) => Uint8Array,
 ): string {
   const secret = trimSecret(
-    readBoundedFile(path, label, MAX_CONFIG_BYTES, readFile),
+    readConfigFile(path, label, MAX_CONFIG_BYTES, true, read),
   );
   if (secret.length === 0) throw invalid(`${label} is empty`);
   return secret;
@@ -569,8 +647,8 @@ export function loadPromotionServiceConfig(
   options: LoadPromotionServiceConfigOptions = {},
 ): PromotionServiceConfig {
   const env = options.env ?? process.env;
-  const readFile =
-    options.readFile ?? ((path: string) => readFileSync(path, 'utf8'));
+  const readProtectedFile =
+    options.readProtectedFile ?? readProtectedConfigFile;
   const stat =
     options.stat ??
     ((path: string) => {
@@ -586,25 +664,12 @@ export function loadPromotionServiceConfig(
   if (typeof configPath !== 'string' || configPath.trim().length === 0)
     throw invalid('Configuration path must be a non-empty string');
 
-  // The config file itself carries paths only, but it is still read as bytes.
-  let configStat: PromotionServiceFsStat;
-  try {
-    configStat = stat(configPath);
-  } catch {
-    throw new PromotionServiceConfigError(
-      'config-unreadable',
-      'Configuration file is not readable',
-    );
-  }
-  if (!configStat.isFile())
-    throw invalid('Configuration path must be a regular file');
-  if (configStat.size > MAX_CONFIG_BYTES)
-    throw invalid('Configuration file exceeds the maximum supported size');
-  const text = readBoundedFile(
+  const text = readConfigFile(
     configPath,
     'Configuration file',
     MAX_CONFIG_BYTES,
-    readFile,
+    false,
+    readProtectedFile,
   );
 
   let raw: unknown;
@@ -631,6 +696,10 @@ export function loadPromotionServiceConfig(
     raw.trustedBotUserId,
     'trustedBotUserId',
   );
+  const trustedCheckAppId = requirePositiveInteger(
+    raw.trustedCheckAppId,
+    'trustedCheckAppId',
+  );
   const sqlitePath = requireNonEmptyString(raw.sqlitePath, 'sqlitePath');
   if (sqlitePath !== ':memory:') {
     let directory: PromotionServiceFsStat;
@@ -651,6 +720,20 @@ export function loadPromotionServiceConfig(
         'sqlitePath parent directory is not accessible',
       );
     }
+  }
+  let handoffDirectory: string | undefined;
+  let handoffGroupId: number | undefined;
+  if (raw.handoffDirectory !== undefined || raw.handoffGroupId !== undefined) {
+    handoffDirectory = requireNonEmptyString(
+      raw.handoffDirectory,
+      'handoffDirectory',
+    );
+    if (!isAbsolute(handoffDirectory))
+      throw invalid('handoffDirectory must be absolute');
+    handoffGroupId = requirePositiveInteger(
+      raw.handoffGroupId,
+      'handoffGroupId',
+    );
   }
   const holderId = requireNonEmptyString(raw.holderId, 'holderId');
   if (!HOLDER_PATTERN.test(holderId))
@@ -689,8 +772,8 @@ export function loadPromotionServiceConfig(
     );
   let privateKeyPem: string;
   if (privateKeyPath !== undefined) {
-    const path = requirePrivateFile(privateKeyPath, 'privateKeyPath', stat);
-    privateKeyPem = readSecretFile(path, 'privateKeyPath', readFile);
+    const path = requireNonEmptyString(privateKeyPath, 'privateKeyPath');
+    privateKeyPem = readSecretFile(path, 'privateKeyPath', readProtectedFile);
   } else if (privateKeyEnv !== undefined) {
     privateKeyPem = trimSecret(privateKeyEnv);
     if (privateKeyPem.length === 0)
@@ -716,12 +799,12 @@ export function loadPromotionServiceConfig(
     throw invalid('Set only one of webhookSecretPath or webhookSecretEnv');
   let webhookSecret: string;
   if (webhookSecretPath !== undefined) {
-    const path = requirePrivateFile(
-      webhookSecretPath,
+    const path = requireNonEmptyString(webhookSecretPath, 'webhookSecretPath');
+    webhookSecret = readSecretFile(
+      path,
       'webhookSecretPath',
-      stat,
+      readProtectedFile,
     );
-    webhookSecret = readSecretFile(path, 'webhookSecretPath', readFile);
   } else {
     const value = env[webhookSecretEnvName];
     if (value === undefined)
@@ -737,16 +820,16 @@ export function loadPromotionServiceConfig(
       );
   }
 
-  const enrollmentPath = requirePrivateFile(
+  const enrollmentPath = requireNonEmptyString(
     raw.enrollmentPath,
     'enrollmentPath',
-    stat,
   );
-  const enrollmentText = readBoundedFile(
+  const enrollmentText = readConfigFile(
     enrollmentPath,
     'enrollmentPath',
     MAX_ENROLLMENT_BYTES,
-    readFile,
+    true,
+    readProtectedFile,
   );
   let enrollmentRaw: unknown;
   try {
@@ -756,13 +839,77 @@ export function loadPromotionServiceConfig(
   }
   const enrollment = validateEnrollment(enrollmentRaw, 'enrollment');
 
-  const producerSignerPath = requirePrivateFile(
-    raw.producerSignerPath,
-    'producerSignerPath',
-    stat,
-  );
-
   const derivation = parseDerivationConfig(raw.derivation, stat);
+
+  let buildEnrollment: PromotionBuildArtifactInput['enrollment'] | undefined;
+  let buildArtifactDirectory: string | undefined;
+  let buildEnrollmentPath: string | undefined;
+  let buildEnrollmentDigest: string | undefined;
+  if (
+    raw.buildEnrollmentPath !== undefined ||
+    raw.buildArtifactDirectory !== undefined
+  ) {
+    const path = requireNonEmptyString(
+      raw.buildEnrollmentPath,
+      'buildEnrollmentPath',
+    );
+    const buildText = readConfigFile(
+      path,
+      'buildEnrollmentPath',
+      MAX_ENROLLMENT_BYTES,
+      true,
+      readProtectedFile,
+    );
+    const enrollmentRealPath = realpathSync(path);
+    if (!outsideCheckout(enrollmentRealPath, derivation.repositoryRoot))
+      throw invalid('buildEnrollmentPath must be outside the checkout');
+    buildEnrollmentPath = path;
+    buildEnrollmentDigest = digestText(buildText);
+    buildArtifactDirectory = requireNonEmptyString(
+      raw.buildArtifactDirectory,
+      'buildArtifactDirectory',
+    );
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(buildText);
+    } catch {
+      throw invalid('buildEnrollmentPath must contain a build public key');
+    }
+    if (
+      !isPlainObject(parsed) ||
+      Object.keys(parsed).length !== 1 ||
+      typeof parsed.publicKeyPem !== 'string'
+    )
+      throw invalid('buildEnrollmentPath must contain only publicKeyPem');
+    try {
+      const key = createPublicKey(parsed.publicKeyPem);
+      if (key.asymmetricKeyType !== 'ed25519') throw new Error();
+      const der = key.export({ type: 'spki', format: 'der' });
+      for (const signer of enrollment.signers) {
+        if (
+          der.equals(
+            createPublicKey(signer.publicKeyPem).export({
+              type: 'spki',
+              format: 'der',
+            }),
+          )
+        )
+          throw invalid('Build and report signing keys must be distinct');
+      }
+    } catch (error) {
+      if (error instanceof PromotionServiceConfigError) throw error;
+      throw invalid('Build or report public key is invalid');
+    }
+    buildEnrollment = {
+      target: {
+        repository,
+        candidateBranch: PROMOTION_SERVICE_CANDIDATE_BRANCH,
+        baseBranch: PROMOTION_SERVICE_BASE_BRANCH,
+        channel: PROMOTION_SERVICE_CHANNEL,
+      },
+      publicKeyPem: parsed.publicKeyPem,
+    };
+  }
 
   const intendedUse = raw.intendedUse ?? 'real-approval';
   if (intendedUse !== 'real-approval')
@@ -785,7 +932,11 @@ export function loadPromotionServiceConfig(
     privateKeyPem,
     webhookSecret,
     trustedBotUserId,
+    trustedCheckAppId,
     sqlitePath,
+    ...(handoffDirectory === undefined
+      ? {}
+      : { handoffDirectory, handoffGroupId: handoffGroupId! }),
     holderId,
     leaseHolderId,
     reportTtlMs,
@@ -793,9 +944,15 @@ export function loadPromotionServiceConfig(
     candidateBranch: PROMOTION_SERVICE_CANDIDATE_BRANCH,
     baseBranch: PROMOTION_SERVICE_BASE_BRANCH,
     channel: PROMOTION_SERVICE_CHANNEL,
-    producerSignerPath,
     enrollmentPath,
     enrollment,
+    enrollmentDigest: digestText(enrollmentText),
+    ...(buildEnrollmentPath === undefined
+      ? {}
+      : { buildEnrollmentPath, buildEnrollmentDigest }),
+    ...(buildEnrollment === undefined
+      ? {}
+      : { buildEnrollment, buildArtifactDirectory: buildArtifactDirectory! }),
     derivation,
     intendedUse: 'real-approval',
     reviewProvider: {
@@ -826,10 +983,11 @@ export interface PromotionCheckRunReader {
 function newestCheckRun(
   runs: readonly GitHubCheckRun[],
   name: string,
+  trustedCheckAppId: number,
 ): GitHubCheckRun | null {
   let newest: GitHubCheckRun | null = null;
   for (const run of runs) {
-    if (run.name !== name) continue;
+    if (run.name !== name || run.appId !== trustedCheckAppId) continue;
     if (newest === null || run.id > newest.id) newest = run;
   }
   return newest;
@@ -860,9 +1018,11 @@ function checkPrerequisite(run: GitHubCheckRun): PromotionPrerequisite {
 function checksArePinnedToCandidate(
   runs: readonly GitHubCheckRun[],
   candidateRevision: string,
+  trustedCheckAppId: number,
 ): boolean {
   return runs.every(
     (run) =>
+      run.appId !== trustedCheckAppId ||
       (run.name !== PROMOTION_REQUIRED_CHECK_NAME &&
         run.name !== PROMOTION_VERIFICATION_CHECK_NAME) ||
       run.headSha === candidateRevision,
@@ -870,14 +1030,16 @@ function checksArePinnedToCandidate(
 }
 
 /**
- * Require the exact candidate's `Test & Build Gate` to be a completed
- * success. `Insights Verification` must also succeed when it is present; when
- * absent it contributes no prerequisite (the gate has other coverage checks).
- * Pending, failed, missing, ambiguous-SHA and API-error outcomes fail closed.
+ * Require the trusted app's exact candidate `Test & Build Gate` to be a
+ * completed success. Its `Insights Verification` must also succeed when
+ * present. Other apps' checks are not prerequisites. Pending, failed, missing,
+ * ambiguous-SHA and API-error outcomes fail closed.
  */
 export function createPromotionPrerequisiteResolver(
   github: PromotionCheckRunReader,
+  trustedCheckAppId: number,
 ): PromotionPrerequisiteResolver {
+  requirePositiveInteger(trustedCheckAppId, 'trustedCheckAppId');
   return async (input) => {
     let runs: readonly GitHubCheckRun[];
     try {
@@ -891,7 +1053,13 @@ export function createPromotionPrerequisiteResolver(
         },
       ];
     }
-    if (!checksArePinnedToCandidate(runs, input.candidateRevision)) {
+    if (
+      !checksArePinnedToCandidate(
+        runs,
+        input.candidateRevision,
+        trustedCheckAppId,
+      )
+    ) {
       return [
         {
           name: PROMOTION_REQUIRED_CHECK_NAME,
@@ -906,7 +1074,11 @@ export function createPromotionPrerequisiteResolver(
       ];
     }
 
-    const required = newestCheckRun(runs, PROMOTION_REQUIRED_CHECK_NAME);
+    const required = newestCheckRun(
+      runs,
+      PROMOTION_REQUIRED_CHECK_NAME,
+      trustedCheckAppId,
+    );
     if (!required) {
       return [
         {
@@ -922,6 +1094,7 @@ export function createPromotionPrerequisiteResolver(
     const verification = newestCheckRun(
       runs,
       PROMOTION_VERIFICATION_CHECK_NAME,
+      trustedCheckAppId,
     );
     if (verification) prerequisites.push(checkPrerequisite(verification));
     return prerequisites;
@@ -947,13 +1120,160 @@ export function createSingleProcessPublicationWriter(): PromotionPublicationWrit
 }
 
 export interface PromotionStateResolverDependencies {
-  readonly validator: SynchronousPromotionValidatorAdapter;
+  /** Explicit fixture seam; production creates an artifact-bound validator. */
+  readonly validator?: SynchronousPromotionValidatorAdapter;
   readonly getReport: (reportId: string) => PromotionReportRecord | null;
   readonly listReports: () => readonly PromotionReportRecord[];
   /** Test seam; production uses the trusted promotion-inputs derivation. */
   readonly deriveInputs?: (
     options: PromotionInputDerivationOptions,
   ) => DerivedPromotionCandidateInputs;
+}
+
+function protectedDirectory(path: string): string {
+  const canonical = realpathSync(path);
+  let current = canonical;
+  for (;;) {
+    const info = lstatSync(current);
+    const stickyRoot = info.uid === 0 && (info.mode & 0o1000) !== 0;
+    if (
+      !info.isDirectory() ||
+      (info.uid !== 0 && info.uid !== process.getuid?.()) ||
+      ((info.mode & 0o022) !== 0 && !stickyRoot)
+    )
+      throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+    if (current === canonical && info.uid !== process.getuid?.())
+      throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+    const parent = dirname(current);
+    if (parent === current) return canonical;
+    current = parent;
+  }
+}
+
+function outsideCheckout(path: string, checkout: string): boolean {
+  const rel = relative(realpathSync(checkout), path);
+  return (
+    rel !== '' && (rel === '..' || rel.startsWith('../') || isAbsolute(rel))
+  );
+}
+
+function readProtectedArtifact(
+  path: string,
+  maximum: number,
+  privateOnly = false,
+): Uint8Array {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const info = fstatSync(fd);
+    if (
+      !info.isFile() ||
+      info.uid !== process.getuid?.() ||
+      info.nlink !== 1 ||
+      (info.mode & (privateOnly ? 0o077 : 0o022)) !== 0 ||
+      info.size > maximum
+    )
+      throw new Error('PROMOTION_ARTIFACT_FILE_INSECURE');
+    const bytes = Buffer.alloc(info.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (count === 0) break;
+      offset += count;
+    }
+    const after = fstatSync(fd);
+    if (
+      offset !== info.size ||
+      after.size !== info.size ||
+      after.mtimeMs !== info.mtimeMs ||
+      after.ctimeMs !== info.ctimeMs ||
+      after.mode !== info.mode ||
+      after.uid !== info.uid ||
+      after.nlink !== info.nlink
+    )
+      throw new Error('PROMOTION_ARTIFACT_CHANGED');
+    return bytes.subarray(0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readProtectedConfigFile(
+  path: string,
+  maximum: number,
+  privateOnly: boolean,
+): Uint8Array {
+  const directory = protectedDirectory(dirname(path));
+  return readProtectedArtifact(
+    join(directory, basename(path)),
+    maximum,
+    privateOnly,
+  );
+}
+
+function enrollmentGuard(config: PromotionServiceConfig): () => void {
+  let invalidated = false;
+  return () => {
+    if (invalidated) throw new Error('PROMOTION_ENROLLMENT_CHANGED');
+    try {
+      const readDigest = (path: string) =>
+        digestText(
+          new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+            readProtectedConfigFile(path, MAX_ENROLLMENT_BYTES, true),
+          ),
+        );
+      if (
+        readDigest(config.enrollmentPath) !== config.enrollmentDigest ||
+        (config.buildEnrollmentPath !== undefined &&
+          readDigest(config.buildEnrollmentPath) !==
+            config.buildEnrollmentDigest)
+      )
+        throw new Error('changed');
+    } catch {
+      invalidated = true;
+      throw new Error('PROMOTION_ENROLLMENT_CHANGED');
+    }
+  };
+}
+
+function loadBuildArtifacts(
+  config: PromotionServiceConfig,
+  revision: string,
+): PromotionBuildArtifactInput {
+  if (
+    !config.buildEnrollment ||
+    !config.buildArtifactDirectory ||
+    !/^[0-9a-f]{40}$/.test(revision)
+  )
+    throw new Error('PROMOTION_BUILD_ARTIFACTS_UNAVAILABLE');
+  if (lstatSync(config.buildArtifactDirectory).isSymbolicLink())
+    throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+  const root = protectedDirectory(config.buildArtifactDirectory);
+  if (!outsideCheckout(root, config.derivation.repositoryRoot))
+    throw new Error('PROMOTION_ARTIFACT_DIRECTORY_IN_CHECKOUT');
+  const directory = join(root, revision);
+  if (
+    lstatSync(directory).isSymbolicLink() ||
+    protectedDirectory(directory) !== directory
+  )
+    throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+  const read = (name: string, maximum: number) =>
+    readProtectedArtifact(join(directory, name), maximum);
+  const statement = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(
+      read('statement.json', 64 * 1024),
+    ),
+  ) as PromotionBuildArtifactStatement;
+  const signatureBase64 = new TextDecoder('utf-8', { fatal: true })
+    .decode(read('signature.txt', 1024))
+    .replace(/\n$/, '');
+  return {
+    enrollment: config.buildEnrollment,
+    statement,
+    signatureBase64,
+    bundleBytes: read('bundle.mpp', 128 * 1024 * 1024),
+    metadataBytes: read('metadata.json', 16 * 1024 * 1024),
+    targetBindingBytes: read('binding.json', 16 * 1024 * 1024),
+  };
 }
 
 function latestReportFor(
@@ -994,11 +1314,13 @@ function latestReportFor(
  *
  * All content-bound fields (target, refs, metadata, bundle, target binding,
  * source closure, relevant inputs and policy digests) are re-derived and the
- * stored report must match them by `assertPromotionReportMatchesDerivedInputs`.
+ * selected report must match them by `assertPromotionReportMatchesDerivedInputs`.
+ * An incoming report is unverified and never stored by this resolver; the
+ * caller must verify its envelope against the resulting current state.
  * `intendedUse` and the production OMP provider are pinned from trusted
- * configuration, never from the report. Evidence and engine identities are
- * report provenance fields that cannot be reproduced offline while the OMP
- * provider is blocked; they are used only after the independent match passes.
+ * configuration. Evidence and engine identities are report provenance fields
+ * that cannot be reproduced offline while the OMP provider is blocked; they
+ * are used only after the independent match passes.
  */
 export function createPromotionCurrentStateResolver(
   config: PromotionServiceConfig,
@@ -1021,9 +1343,32 @@ export function createPromotionCurrentStateResolver(
       throw new Error('PROMOTION_CURRENT_STATE_TARGET_MISMATCH');
 
     const derivation = config.derivation;
+    const buildArtifacts =
+      !config.buildEnrollment &&
+      dependencies.validator &&
+      dependencies.deriveInputs
+        ? undefined
+        : loadBuildArtifacts(config, input.candidateRevision);
+    const validator =
+      dependencies.validator ??
+      createPromotionValidatorAdapter({
+        repositoryRoot: derivation.repositoryRoot,
+        ...(derivation.datasetPath === undefined
+          ? {}
+          : { datasetPath: derivation.datasetPath }),
+        validatorSourcePaths: derivation.validatorSourcePaths,
+        ...(derivation.validatorVersion === undefined
+          ? {}
+          : { expectedValidatorVersion: derivation.validatorVersion }),
+        ...(derivation.validatorDigest === undefined
+          ? {}
+          : { expectedValidatorDigest: derivation.validatorDigest }),
+        ...(buildArtifacts === undefined ? {} : { buildArtifacts }),
+      });
     const derived = deriveInputs({
       repositoryRoot: derivation.repositoryRoot,
       target,
+      ...(buildArtifacts === undefined ? {} : { buildArtifacts }),
       ...(derivation.datasetPath === undefined
         ? {}
         : { datasetPath: derivation.datasetPath }),
@@ -1043,7 +1388,7 @@ export function createPromotionCurrentStateResolver(
       expectedBaseRevision: input.baseRevision,
     });
 
-    const validation = dependencies.validator.validate({
+    const validation = validator.validate({
       target: derived.target,
       candidateRevision: derived.candidateRevision,
       baseRevision: derived.baseRevision,
@@ -1055,18 +1400,25 @@ export function createPromotionCurrentStateResolver(
     if (validation.status !== 'passed')
       throw new Error('PROMOTION_VALIDATION_FAILED');
 
-    const report = input.reportId
-      ? dependencies.getReport(input.reportId)
-      : latestReportFor(
-          dependencies.listReports(),
-          input.candidateRevision,
-          input.baseRevision,
-          target,
-        );
+    if (
+      input.incomingReport &&
+      input.incomingReport.reportId !== input.reportId
+    )
+      throw new Error('PROMOTION_REPORT_ID_MISMATCH');
+    const report = input.incomingReport
+      ? input.incomingReport
+      : input.reportId
+        ? dependencies.getReport(input.reportId)?.report
+        : latestReportFor(
+            dependencies.listReports(),
+            input.candidateRevision,
+            input.baseRevision,
+            target,
+          )?.report;
     if (!report) throw new Error('PROMOTION_REPORT_MISSING');
 
-    const reportIntent = report.report.intendedUse;
-    const reportProvider = report.report.reviewProvider;
+    const reportIntent = report.intendedUse;
+    const reportProvider = report.reviewProvider;
     if (reportIntent !== config.intendedUse)
       throw new Error('PROMOTION_INTENDED_USE_MISMATCH');
     if (
@@ -1076,7 +1428,7 @@ export function createPromotionCurrentStateResolver(
     )
       throw new Error('PROMOTION_REVIEW_PROVIDER_MISMATCH');
 
-    assertPromotionReportMatchesDerivedInputs(report.report, derived);
+    assertPromotionReportMatchesDerivedInputs(report, derived);
 
     const digestFor = (kind: PromotionInputKind): string => {
       const entry = derived.inputs.find(
@@ -1103,8 +1455,8 @@ export function createPromotionCurrentStateResolver(
       targetFingerprint: derived.targetBinding.sha256,
       sourceClosureFingerprint: derived.sourceClosure.fingerprint,
       validation,
-      evidenceDigest: report.report.evidenceDigest,
-      engine: report.report.engine,
+      evidenceDigest: report.evidenceDigest,
+      engine: report.engine,
       promptPolicyDigest: digestFor('prompt'),
       schemaPolicyDigest: digestFor('schema'),
       modelConfigDigest: digestFor('model-config'),
@@ -1120,6 +1472,15 @@ export function createPromotionCurrentStateResolver(
 
 /** The gate and detection surfaces the HTTP layer needs. */
 export interface PromotionServiceApp {
+  /**
+   * Authenticate an envelope before queueing it. Ingestion rechecks the
+   * enrollment and signature under serialization; an identical stored report
+   * is only an idempotent receipt, not a fresh authorization.
+   */
+  verifyIncomingEnvelope(envelope: PromotionReportEnvelope): void;
+  ingestReport(
+    envelope: PromotionReportEnvelope,
+  ): Promise<PromotionReportRecord>;
   handleWebhook(
     request: PromotionWebhookRequest,
   ): Promise<PromotionWebhookResult>;
@@ -1148,9 +1509,11 @@ export interface PromotionServiceRuntimeOptions {
   readonly checks?: PromotionCheckRunReader;
   /** Test seam for the publication serialization boundary. */
   readonly publicationWriter?: PromotionPublicationWriter;
+  /** Test seam for the live enrollment check. */
+  readonly assertEnrollmentCurrent?: () => void;
   /**
    * Schedules gate reconciliation after the detection lease is released.
-   * The default defers with `setImmediate`; it must never run synchronously
+   * The default queues behind detection; it must never run synchronously
    * inside the scheduler's enqueue callback.
    */
   readonly dispatch?: (target: PromotionDetectionTarget) => void;
@@ -1188,16 +1551,54 @@ export function createPromotionRuntime(
           repository: config.repository,
           now,
         });
-  const store =
-    options.store ??
-    createPromotionStore(config.sqlitePath, {
-      enrollment: config.enrollment,
-      migrationNowMs: now(),
-    });
+  let lockPath: string | null = null;
+  if (options.store === undefined && config.sqlitePath !== ':memory:') {
+    const parent = protectedDirectory(dirname(config.sqlitePath));
+    const path = join(parent, basename(config.sqlitePath));
+    try {
+      const info = lstatSync(path);
+      if (
+        info.isSymbolicLink() ||
+        info.nlink !== 1 ||
+        realpathSync(path) !== path
+      )
+        throw new Error('Promotion SQLite path must not be linked');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    lockPath = `${path}.promotion-writer-lock`;
+    try {
+      mkdirSync(lockPath, { mode: 0o700 });
+    } catch {
+      throw new Error(
+        'Promotion writer lock unavailable; stop other writers or remove a stale lock after confirming they are stopped',
+      );
+    }
+  }
+  let store: PromotionStore | undefined;
   try {
-    return composeRuntime(config, options, now, github, store);
+    store =
+      options.store ??
+      createPromotionStore(config.sqlitePath, {
+        enrollment: config.enrollment,
+        migrationNowMs: now(),
+      });
+    const ownedStore = store;
+    const runtime = composeRuntime(config, options, now, github, ownedStore);
+    const close = runtime.close;
+    let closed = false;
+    return {
+      ...runtime,
+      close: () => {
+        if (closed) return;
+        closed = true;
+        close();
+        if (lockPath) rmdirSync(lockPath);
+      },
+    };
   } catch (error) {
-    if (options.store === undefined) store.close();
+    if (options.store === undefined) store?.close();
+    if (lockPath) rmdirSync(lockPath);
     throw error;
   }
 }
@@ -1209,22 +1610,9 @@ function composeRuntime(
   github: GitHubPromotionClient,
   store: PromotionStore,
 ): PromotionServiceRuntime {
-  const validator =
-    options.validator ??
-    createPromotionValidatorAdapter({
-      repositoryRoot: config.derivation.repositoryRoot,
-      ...(config.derivation.datasetPath === undefined
-        ? {}
-        : { datasetPath: config.derivation.datasetPath }),
-      validatorSourcePaths: config.derivation.validatorSourcePaths,
-      ...(config.derivation.validatorVersion === undefined
-        ? {}
-        : { expectedValidatorVersion: config.derivation.validatorVersion }),
-      ...(config.derivation.validatorDigest === undefined
-        ? {}
-        : { expectedValidatorDigest: config.derivation.validatorDigest }),
-    });
-  const app =
+  const assertEnrollmentCurrent =
+    options.assertEnrollmentCurrent ?? enrollmentGuard(config);
+  const rawApp =
     options.app ??
     new PromotionApp({
       github,
@@ -1234,16 +1622,25 @@ function composeRuntime(
       trustedBotUserId: config.trustedBotUserId,
       leaseHolderId: config.leaseHolderId,
       channel: config.channel,
-      resolveCurrentState: createPromotionCurrentStateResolver(config, {
-        validator,
-        getReport: (reportId) => store.getReport(reportId),
-        listReports: () => store.listReports(),
-        ...(options.deriveInputs === undefined
-          ? {}
-          : { deriveInputs: options.deriveInputs }),
-      }),
+      resolveCurrentState: (() => {
+        const resolve = createPromotionCurrentStateResolver(config, {
+          ...(options.validator === undefined
+            ? {}
+            : { validator: options.validator }),
+          getReport: (reportId) => store.getReport(reportId),
+          listReports: () => store.listReports(),
+          ...(options.deriveInputs === undefined
+            ? {}
+            : { deriveInputs: options.deriveInputs }),
+        });
+        return (input) => {
+          assertEnrollmentCurrent();
+          return resolve(input);
+        };
+      })(),
       resolvePrerequisites: createPromotionPrerequisiteResolver(
         options.checks ?? github,
+        config.trustedCheckAppId,
       ),
       // Serialized in-process publication plus the explicit deployment
       // requirement above: exactly one instance, previous one drained. No
@@ -1253,20 +1650,94 @@ function composeRuntime(
         options.publicationWriter ?? createSingleProcessPublicationWriter(),
       now,
     });
+  let pending: Promise<unknown> = Promise.resolve();
+  const serialize = <T>(task: () => Promise<T>): Promise<T> => {
+    const result = pending.then(task);
+    pending = result.catch(() => {});
+    return result;
+  };
+  const pendingReports = new Set<string>();
+  const failedReports = new Map<string, number>();
+  const retryCooldownMs = 2_000;
+  const maxFailedReports = 256;
+  const checkIncoming = (
+    envelope: PromotionReportEnvelope,
+  ): {
+    digest: string;
+    stored: PromotionReportRecord | null;
+  } => {
+    assertEnrollmentCurrent();
+    rawApp.verifyIncomingEnvelope(envelope);
+    const digest = createHash('sha256')
+      .update(canonicalJson(envelope))
+      .digest('hex');
+    const stored = store.getReport(envelope.report.reportId);
+    if (
+      stored &&
+      (stored.envelopeDigest !== digest ||
+        stored.reportDigest !== promotionReportDigest(envelope.report))
+    )
+      throw new Error('CONFLICTING_REPORT_ENVELOPE');
+    return { digest, stored };
+  };
+  const app: PromotionServiceApp = {
+    verifyIncomingEnvelope: (envelope) => {
+      checkIncoming(envelope);
+    },
+    ingestReport: async (envelope) => {
+      const incoming = checkIncoming(envelope);
+      if (incoming.stored) return incoming.stored;
+      const reportId = envelope.report.reportId;
+      if (pendingReports.has(reportId))
+        throw new Error('REPORT_INGESTION_IN_PROGRESS');
+      const retryAfter = failedReports.get(incoming.digest);
+      if (retryAfter !== undefined && now() < retryAfter)
+        throw new Error('REPORT_RETRY_COOLDOWN');
+      failedReports.delete(incoming.digest);
+      pendingReports.add(reportId);
+      try {
+        return await serialize(async () => {
+          const current = checkIncoming(envelope);
+          if (current.stored) return current.stored;
+          try {
+            const report = await rawApp.ingestReport(envelope);
+            failedReports.delete(incoming.digest);
+            return report;
+          } catch (error) {
+            const time = now();
+            for (const [key, expiry] of failedReports)
+              if (expiry <= time) failedReports.delete(key);
+            if (failedReports.size >= maxFailedReports)
+              failedReports.delete(failedReports.keys().next().value!);
+            failedReports.set(incoming.digest, time + retryCooldownMs);
+            throw error;
+          }
+        });
+      } finally {
+        pendingReports.delete(reportId);
+      }
+    },
+    handleWebhook: (request) => serialize(() => rawApp.handleWebhook(request)),
+    reconcile: (options) => serialize(() => rawApp.reconcile(options)),
+    revalidate: () => serialize(() => rawApp.revalidate()),
+  };
   const dispatch =
     options.dispatch ??
     ((_target: PromotionDetectionTarget): void => {
-      // The scheduler holds the target lease while the enqueue callback runs,
-      // so reconciliation must be queued, never awaited. Report ingestion is
-      // out of band; this only re-evaluates the already-ingested report.
-      setImmediate(() => {
-        void app.reconcile().catch(() => {
-          // Failure is recorded by the gate/store; the scheduler has already
-          // released its lease and completion is never inferred from it.
-        });
-      });
+      // Queue behind detection so the target lease is released first.
+      void app.reconcile().then(
+        (result) => {
+          if (!result.ok)
+            console.error(
+              `promotion reconciliation failed: ${result.reason ?? 'unknown'}`,
+            );
+        },
+        () => {
+          console.error('promotion reconciliation failed unexpectedly');
+        },
+      );
     });
-  const detection =
+  const rawDetection =
     options.detection ??
     createPromotionDetectionScheduler({
       repository: config.repository,
@@ -1280,9 +1751,23 @@ function composeRuntime(
         dispatch(target);
       },
     });
+  const detection: PromotionServiceDetection = {
+    handlePush: (request) => serialize(() => rawDetection.handlePush(request)),
+  };
   const service = createPromotionService(
-    { port: config.port },
-    { app, detection, close: () => store.close() },
+    { port: config.port, webhookSecret: config.webhookSecret },
+    {
+      app,
+      detection,
+      close: () => store.close(),
+      drain: async () => {
+        for (;;) {
+          const current = pending;
+          await current;
+          if (current === pending) return;
+        }
+      },
+    },
   );
   return {
     config,
@@ -1303,6 +1788,7 @@ function composeRuntime(
 
 export interface PromotionServiceHttpOptions {
   readonly port: number;
+  readonly webhookSecret: string;
   readonly maxBodyBytes?: number;
 }
 
@@ -1310,6 +1796,9 @@ export interface PromotionServiceDependencies {
   readonly app: PromotionServiceApp;
   readonly detection: PromotionServiceDetection;
   readonly close?: () => void;
+  /** Test seam for absolute body-read deadlines. */
+  readonly scheduleBodyDeadline?: (callback: () => void) => () => void;
+  readonly drain?: () => Promise<void>;
 }
 
 const JSON_HEADERS = {
@@ -1317,6 +1806,15 @@ const JSON_HEADERS = {
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
 } as const;
+
+const BODY_READ_TIMEOUT_MS = 10_000;
+function scheduleDeadline(
+  callback: () => void,
+  milliseconds: number,
+): () => void {
+  const timer = setTimeout(callback, milliseconds);
+  return () => clearTimeout(timer);
+}
 
 function jsonResponse(
   status: number,
@@ -1361,8 +1859,12 @@ function appRejectionStatus(reason: string | null): number {
 export class PromotionService {
   readonly port: number;
   readonly maxBodyBytes: number;
+  private readonly webhookSecret: string;
+  private activeWebhooks = 0;
   private readonly app: PromotionServiceApp;
   private readonly detection: PromotionServiceDetection;
+  private readonly drainRuntime: () => Promise<void>;
+  private readonly scheduleBodyDeadline: (callback: () => void) => () => void;
   private readonly closeRuntime: () => void;
   private closed = false;
 
@@ -1390,6 +1892,12 @@ export class PromotionService {
       typeof dependencies.close !== 'function'
     )
       throw new TypeError('Promotion service close hook is invalid');
+    if (
+      typeof options.webhookSecret !== 'string' ||
+      options.webhookSecret.length === 0
+    )
+      throw new TypeError('Promotion service requires a webhook secret');
+    this.webhookSecret = options.webhookSecret;
     this.port = options.port;
     this.maxBodyBytes =
       options.maxBodyBytes ?? PROMOTION_SERVICE_MAX_BODY_BYTES;
@@ -1397,6 +1905,10 @@ export class PromotionService {
       throw new TypeError('Promotion service body limit is invalid');
     this.app = dependencies.app;
     this.detection = dependencies.detection;
+    this.scheduleBodyDeadline =
+      dependencies.scheduleBodyDeadline ??
+      ((callback) => scheduleDeadline(callback, BODY_READ_TIMEOUT_MS));
+    this.drainRuntime = dependencies.drain ?? (async () => {});
     this.closeRuntime = dependencies.close ?? (() => {});
   }
 
@@ -1405,6 +1917,10 @@ export class PromotionService {
     if (this.closed) return;
     this.closed = true;
     this.closeRuntime();
+  }
+
+  async drain(): Promise<void> {
+    await this.drainRuntime();
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -1434,6 +1950,23 @@ export class PromotionService {
         { allow: 'POST' },
       );
 
+    // Bound body readers and queued, authenticated webhook work together.
+    // Revalidation and report ingestion are not subject to this admission cap.
+    if (this.activeWebhooks >= 32)
+      return jsonResponse(
+        503,
+        { error: 'webhook_capacity' },
+        { 'retry-after': '1' },
+      );
+    this.activeWebhooks += 1;
+    try {
+      return await this.handleWebhookRequest(request);
+    } finally {
+      this.activeWebhooks -= 1;
+    }
+  }
+
+  private async handleWebhookRequest(request: Request): Promise<Response> {
     const headers = request.headers;
     if (!headers.get('x-hub-signature-256'))
       return jsonResponse(401, {
@@ -1459,42 +1992,74 @@ export class PromotionService {
     }
 
     let bytes: Uint8Array;
+    let cancelRead: (() => void) | undefined;
+    const deadline = Promise.withResolvers<null>();
+    const cancelDeadline = this.scheduleBodyDeadline(() => {
+      deadline.resolve(null);
+      cancelRead?.();
+    });
     try {
       const reader = request.body?.getReader();
-      if (!reader) {
-        bytes = new Uint8Array(await request.arrayBuffer());
-      } else {
-        const chunks: Uint8Array[] = [];
+      if (reader)
+        cancelRead = () => {
+          void reader.cancel().catch(() => {});
+        };
+      const readBody = async (): Promise<Uint8Array | 'too_large'> => {
+        if (!reader) return new Uint8Array(await request.arrayBuffer());
+        let buffer = new Uint8Array(0);
         let total = 0;
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
           if (!value || value.byteLength === 0) continue;
-          total += value.byteLength;
-          if (total > this.maxBodyBytes) {
-            await reader.cancel();
-            return jsonResponse(413, { error: 'payload_too_large' });
+          if (value.byteLength > this.maxBodyBytes - total) {
+            cancelRead?.();
+            return 'too_large';
           }
-          chunks.push(value);
+          const nextTotal = total + value.byteLength;
+          if (nextTotal > buffer.byteLength) {
+            const capacity = Math.min(
+              this.maxBodyBytes,
+              Math.max(nextTotal, 256, buffer.byteLength * 2),
+            );
+            const grown = new Uint8Array(capacity);
+            grown.set(buffer.subarray(0, total));
+            buffer = grown;
+          }
+          buffer.set(value, total);
+          total = nextTotal;
         }
-        bytes = new Uint8Array(total);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-      }
+        return buffer.subarray(0, total);
+      };
+      const result = await Promise.race([readBody(), deadline.promise]);
+      if (result === null) return jsonResponse(408, { error: 'body_timeout' });
+      if (result === 'too_large')
+        return jsonResponse(413, { error: 'payload_too_large' });
+      bytes = result;
     } catch {
       return jsonResponse(400, {
         status: 'rejected',
         reason: 'unreadable_body',
       });
+    } finally {
+      cancelDeadline();
     }
     if (bytes.byteLength === 0)
       return jsonResponse(400, { status: 'rejected', reason: 'empty_body' });
     if (bytes.byteLength > this.maxBodyBytes)
       return jsonResponse(413, { error: 'payload_too_large' });
 
+    if (
+      !verifyWebhookSignature(
+        this.webhookSecret,
+        bytes,
+        headers.get('x-hub-signature-256'),
+      )
+    )
+      return jsonResponse(401, {
+        status: 'rejected',
+        reason: 'invalid_signature',
+      });
     const webhookRequest: PromotionWebhookRequest = {
       headers,
       rawBody: bytes,
@@ -1504,6 +2069,8 @@ export class PromotionService {
       return this.dispatchApp(webhookRequest);
 
     try {
+      // Detection queues reconciliation separately. This response acknowledges
+      // ingestion only; startup and periodic revalidation retry publication.
       const outcome = await this.detection.handlePush({
         headers,
         rawBody: bytes,
@@ -1531,6 +2098,17 @@ export class PromotionService {
   ): Promise<Response> {
     try {
       const result = await this.app.handleWebhook(request);
+      // A missing check can leave an earlier remote success untouched. A
+      // no-delta result deliberately has no candidate check to publish.
+      if (
+        result.gate &&
+        !result.gate.check &&
+        result.gate.reason !== 'NO_PROMOTION_DELTA'
+      )
+        return jsonResponse(503, {
+          status: 'error',
+          reason: 'CHECK_PUBLICATION_UNAVAILABLE',
+        });
       if (result.status === 'rejected') {
         return jsonResponse(appRejectionStatus(result.reason), {
           status: 'rejected',
@@ -1578,18 +2156,27 @@ export interface PromotionServiceCliDependencies {
   readonly serve?: PromotionServerFactory;
   /** Resolves when a shutdown signal is received (or immediately in tests). */
   readonly waitForShutdown?: () => Promise<void>;
+  /** Test seam for the periodic timer; returns its cancellation hook. */
+  readonly scheduleRecovery?: (callback: () => void) => () => void;
+  /** Test seam for absolute local submission deadlines. */
+  readonly scheduleHandoffDeadline?: (callback: () => void) => () => void;
 }
 
 interface ParsedArguments {
   readonly command: string;
-  readonly configPath: string;
+  readonly configPath: string | null;
+  readonly reportPath: string | null;
+  readonly socketPath: string | null;
 }
 
 function parseArguments(argv: readonly string[]): ParsedArguments | null {
   const [command, ...rest] = argv;
   if (command === undefined) return null;
-  if (command !== 'serve' && command !== 'revalidate') return null;
+  if (!['serve', 'revalidate', 'ingest', 'submit'].includes(command))
+    return null;
   let configPath: string | null = null;
+  let reportPath: string | null = null;
+  let socketPath: string | null = null;
   for (let index = 0; index < rest.length; index += 1) {
     const argument = rest[index]!;
     if (argument === '--config') {
@@ -1598,12 +2185,34 @@ function parseArguments(argv: readonly string[]): ParsedArguments | null {
         return null;
       configPath = value;
       index += 1;
+    } else if (
+      argument === '--report' &&
+      (command === 'ingest' || command === 'submit')
+    ) {
+      const value = rest[index + 1];
+      if (value === undefined || value.startsWith('--') || reportPath !== null)
+        return null;
+      reportPath = value;
+      index += 1;
+    } else if (argument === '--socket' && command === 'submit') {
+      const value = rest[index + 1];
+      if (value === undefined || value.startsWith('--') || socketPath !== null)
+        return null;
+      socketPath = value;
+      index += 1;
     } else {
       return null;
     }
   }
-  if (configPath === null) return null;
-  return { command, configPath };
+  if (command === 'submit') {
+    if (configPath !== null || reportPath === null || socketPath === null)
+      return null;
+  } else if (
+    configPath === null ||
+    (command === 'ingest' && reportPath === null)
+  )
+    return null;
+  return { command, configPath, reportPath, socketPath };
 }
 
 function bunServerFactory(options: {
@@ -1623,20 +2232,327 @@ function bunServerFactory(options: {
   };
 }
 
+const HANDOFF_TIMEOUT_MS = 10_000;
+const HANDOFF_MAX_CLIENTS = 16;
+
+function handoffPath(sqlitePath: string): string {
+  if (sqlitePath === ':memory:')
+    throw new Error('Local handoff requires a durable SQLite path');
+  const parent = protectedDirectory(dirname(sqlitePath));
+  if (parent !== resolve(dirname(sqlitePath)))
+    throw new Error('Promotion handoff path must not contain symlinks');
+  const directory = join(
+    parent,
+    `${basename(sqlitePath)}.promotion-writer-lock`,
+  );
+  const info = lstatSync(directory);
+  if (
+    !info.isDirectory() ||
+    info.isSymbolicLink() ||
+    info.uid !== process.getuid?.() ||
+    (info.mode & 0o077) !== 0
+  )
+    throw new Error('Promotion handoff directory is insecure');
+  return join(directory, 'report.sock');
+}
+
+function checkHandoffSocket(path: string, groupId?: number): void {
+  const info = lstatSync(path);
+  if (
+    !info.isSocket() ||
+    info.isSymbolicLink() ||
+    info.uid !== process.getuid?.() ||
+    (groupId === undefined
+      ? (info.mode & 0o077) !== 0
+      : info.gid !== groupId || (info.mode & 0o777) !== 0o620)
+  )
+    throw new Error('Promotion handoff socket is insecure');
+}
+
+async function startHandoff(
+  runtime: PromotionServiceRuntime,
+  path = handoffPath(runtime.config.sqlitePath),
+  groupId?: number,
+  scheduleHandoffDeadline: (callback: () => void) => () => void = (callback) =>
+    scheduleDeadline(callback, HANDOFF_TIMEOUT_MS),
+): Promise<() => Promise<void>> {
+  const clients = new Set<Socket>();
+  const tasks = new Set<Promise<void>>();
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    if (
+      clients.size >= HANDOFF_MAX_CLIENTS ||
+      tasks.size >= HANDOFF_MAX_CLIENTS
+    ) {
+      socket.destroy();
+      return;
+    }
+    clients.add(socket);
+    socket.setTimeout(HANDOFF_TIMEOUT_MS, () => socket.destroy());
+    const cancelDeadline = scheduleHandoffDeadline(() => socket.destroy());
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      cancelDeadline();
+      clients.delete(socket);
+    });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    socket.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > PROMOTION_SERVICE_MAX_BODY_BYTES) {
+        socket.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    socket.on('end', () => {
+      cancelDeadline();
+      // Authenticate before entering the serialized queue. Rejection here must
+      // never consume queue position, branch reads or GitHub capacity.
+      let envelope: PromotionReportEnvelope;
+      try {
+        envelope = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(
+            Buffer.concat(chunks, size),
+          ),
+        ) as PromotionReportEnvelope;
+        runtime.app.verifyIncomingEnvelope(envelope);
+      } catch {
+        socket.end(JSON.stringify({ status: 'rejected' }));
+        return;
+      }
+      const task = (async () => {
+        try {
+          const report = await runtime.app.ingestReport(envelope);
+          socket.end(
+            JSON.stringify({ status: 'ingested', reportId: report.reportId }),
+          );
+        } catch {
+          socket.end(JSON.stringify({ status: 'rejected' }));
+        }
+      })();
+      tasks.add(task);
+      void task.finally(() => tasks.delete(task));
+    });
+  });
+  const listening = Promise.withResolvers<void>();
+  server.once('error', listening.reject);
+  server.listen(path, () => {
+    server.removeListener('error', listening.reject);
+    listening.resolve();
+  });
+  await listening.promise;
+  try {
+    if (groupId !== undefined) chownSync(path, process.getuid!(), groupId);
+    chmodSync(path, groupId === undefined ? 0o600 : 0o620);
+    checkHandoffSocket(path, groupId);
+  } catch (error) {
+    const closed = Promise.withResolvers<void>();
+    server.close(() => closed.resolve());
+    await closed.promise;
+    throw error;
+  }
+  return async () => {
+    const closed = Promise.withResolvers<void>();
+    server.close((error) => (error ? closed.reject(error) : closed.resolve()));
+    for (const socket of clients) socket.destroy();
+    await closed.promise;
+    await Promise.allSettled(tasks);
+    try {
+      checkHandoffSocket(path, groupId);
+      unlinkSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  };
+}
+
+async function startGroupHandoff(
+  runtime: PromotionServiceRuntime,
+  directory: string,
+  groupId: number,
+  scheduleHandoffDeadline?: (callback: () => void) => () => void,
+): Promise<() => Promise<void>> {
+  const parent = protectedDirectory(dirname(directory));
+  if (
+    !isAbsolute(directory) ||
+    resolve(directory) !== directory ||
+    parent !== dirname(directory)
+  )
+    throw new Error('Promotion handoff directory must not contain symlinks');
+  try {
+    mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    const info = lstatSync(directory);
+    if (
+      !info.isDirectory() ||
+      info.isSymbolicLink() ||
+      info.uid !== process.getuid?.() ||
+      ((info.mode & 0o777) !== 0o700 && (info.mode & 0o777) !== 0o710)
+    )
+      throw new Error('Promotion handoff directory is insecure');
+    throw new Error(
+      `Promotion group handoff directory already exists: ${directory}. Stop and confirm every previous writer and service using it has terminated, then remove only a verified report.sock and the empty directory with rmdir; never delete it recursively. The usage text lists the required owner, mode and type checks.`,
+    );
+  }
+  let stop: (() => Promise<void>) | undefined;
+  try {
+    chownSync(directory, process.getuid!(), groupId);
+    stop = await startHandoff(
+      runtime,
+      join(directory, 'report.sock'),
+      groupId,
+      scheduleHandoffDeadline,
+    );
+    chmodSync(directory, 0o710);
+  } catch (error) {
+    try {
+      await stop?.();
+    } finally {
+      rmdirSync(directory);
+    }
+    throw error;
+  }
+  const stopServer = stop;
+  return async () => {
+    try {
+      await stopServer();
+    } finally {
+      rmdirSync(directory);
+    }
+  };
+}
+
+function checkSubmitSocket(path: string): void {
+  if (!isAbsolute(path) || resolve(path) !== path)
+    throw new Error('Promotion submit socket path is insecure');
+  const directoryPath = dirname(path);
+  if (realpathSync(directoryPath) !== directoryPath)
+    throw new Error('Promotion submit socket path is insecure');
+  const socket = lstatSync(path);
+  const directory = lstatSync(directoryPath);
+  if (
+    !socket.isSocket() ||
+    socket.isSymbolicLink() ||
+    !directory.isDirectory() ||
+    directory.isSymbolicLink() ||
+    socket.uid !== directory.uid ||
+    socket.gid !== directory.gid ||
+    (socket.mode & 0o777) !== 0o620 ||
+    (directory.mode & 0o777) !== 0o710
+  )
+    throw new Error('Promotion submit socket permissions are insecure');
+  let current = dirname(directoryPath);
+  for (;;) {
+    const info = lstatSync(current);
+    const stickyRoot = info.uid === 0 && (info.mode & 0o1000) !== 0;
+    if (
+      !info.isDirectory() ||
+      (info.uid !== 0 && info.uid !== directory.uid) ||
+      ((info.mode & 0o022) !== 0 && !stickyRoot)
+    )
+      throw new Error('Promotion submit socket ancestor is insecure');
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+}
+
+async function sendSocket(path: string, bytes: Uint8Array): Promise<string> {
+  const result = Promise.withResolvers<string>();
+  const socket = createConnection(path);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  socket.setTimeout(HANDOFF_TIMEOUT_MS, () =>
+    socket.destroy(new Error('Promotion handoff timed out')),
+  );
+  socket.on('error', result.reject);
+  socket.on('connect', () => socket.end(bytes));
+  socket.on('data', (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > 4096)
+      socket.destroy(new Error('Promotion handoff response too large'));
+    else chunks.push(chunk);
+  });
+  socket.on('end', () => {
+    try {
+      const response: unknown = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(
+          Buffer.concat(chunks, size),
+        ),
+      );
+      if (
+        !isPlainObject(response) ||
+        response.status !== 'ingested' ||
+        typeof response.reportId !== 'string'
+      )
+        throw new Error('Promotion handoff rejected');
+      result.resolve(response.reportId);
+    } catch (error) {
+      result.reject(error);
+    }
+  });
+  socket.on('close', () =>
+    result.reject(new Error('Promotion handoff closed')),
+  );
+  return result.promise;
+}
+
 async function runServe(
   runtime: PromotionServiceRuntime,
   dependencies: PromotionServiceCliDependencies,
   stdout: (message: string) => void,
 ): Promise<number> {
   const serve = dependencies.serve ?? bunServerFactory;
+  const requests = new Set<Promise<Response>>();
   let server: PromotionServerHandle;
   try {
     server = serve({
       port: runtime.config.port,
-      fetch: (request) => runtime.service.fetch(request),
+      fetch: (request) => {
+        const task = runtime.service.fetch(request);
+        requests.add(task);
+        void task.then(
+          () => requests.delete(task),
+          () => requests.delete(task),
+        );
+        return task;
+      },
     });
   } catch (error) {
     runtime.close();
+    throw error;
+  }
+  const stopHandoffs: Array<() => Promise<void>> = [];
+  try {
+    if (runtime.config.sqlitePath !== ':memory:')
+      stopHandoffs.push(
+        await startHandoff(
+          runtime,
+          undefined,
+          undefined,
+          dependencies.scheduleHandoffDeadline,
+        ),
+      );
+    if (
+      runtime.config.handoffDirectory !== undefined &&
+      runtime.config.handoffGroupId !== undefined
+    )
+      stopHandoffs.push(
+        await startGroupHandoff(
+          runtime,
+          runtime.config.handoffDirectory,
+          runtime.config.handoffGroupId,
+          dependencies.scheduleHandoffDeadline,
+        ),
+      );
+  } catch (error) {
+    try {
+      await Promise.allSettled(stopHandoffs.map((stop) => stop()));
+      await server.stop();
+    } finally {
+      runtime.close();
+    }
     throw error;
   }
   stdout(
@@ -1647,12 +2563,60 @@ async function runServe(
     }),
   );
 
+  const stderr =
+    dependencies.stderr ?? ((message: string) => console.error(message));
+  let recovery: Promise<void> | null = null;
+  let recoveryFailed = false;
+  const revalidate = (): void => {
+    if (recovery) return;
+    recovery = runtime.app
+      .revalidate()
+      .then(
+        (result) => {
+          recoveryFailed = !result.ok;
+          if (!result.ok)
+            stderr(
+              `promotion revalidation failed: ${result.reason ?? 'unknown'}`,
+            );
+        },
+        () => {
+          recoveryFailed = true;
+          stderr('promotion revalidation failed unexpectedly');
+        },
+      )
+      .finally(() => {
+        recovery = null;
+      });
+  };
+  revalidate();
+  const cancelRecovery = dependencies.scheduleRecovery
+    ? dependencies.scheduleRecovery(revalidate)
+    : (() => {
+        const timer = setInterval(revalidate, 60_000);
+        return () => clearInterval(timer);
+      })();
+
   let stopping = false;
   const shutdown = async (): Promise<void> => {
     if (stopping) return;
     stopping = true;
+    cancelRecovery();
     try {
-      await server.stop();
+      try {
+        try {
+          const results = await Promise.allSettled(
+            stopHandoffs.map((stop) => stop()),
+          );
+          const failed = results.find((result) => result.status === 'rejected');
+          if (failed?.status === 'rejected') throw failed.reason;
+        } finally {
+          await server.stop();
+        }
+      } finally {
+        await Promise.allSettled(requests);
+        if (recovery) await recovery;
+        await runtime.service.drain();
+      }
     } finally {
       runtime.close();
     }
@@ -1664,7 +2628,7 @@ async function runServe(
     } finally {
       await shutdown();
     }
-    return 0;
+    return recoveryFailed ? 1 : 0;
   }
 
   const { promise: signal, resolve: onSignal } = Promise.withResolvers<void>();
@@ -1680,7 +2644,7 @@ async function runServe(
   } finally {
     await shutdown();
   }
-  return 0;
+  return recoveryFailed ? 1 : 0;
 }
 
 /**
@@ -1710,10 +2674,67 @@ export async function runPromotionServiceCli(
 
   const loadConfig = dependencies.loadConfig ?? loadPromotionServiceConfig;
   const createRuntime = dependencies.createRuntime ?? createPromotionRuntime;
+  if (parsed.command === 'submit') {
+    try {
+      const bytes = readProtectedArtifact(
+        parsed.reportPath!,
+        PROMOTION_SERVICE_MAX_BODY_BYTES,
+        true,
+      );
+      checkSubmitSocket(parsed.socketPath!);
+      const reportId = await sendSocket(parsed.socketPath!, bytes);
+      stdout(JSON.stringify({ status: 'ingested', reportId }));
+      return 0;
+    } catch {
+      stderr('promotion report submission failed');
+      return 2;
+    }
+  }
+  if (parsed.command === 'ingest') {
+    try {
+      const config = loadConfig(parsed.configPath!);
+      const bytes = readProtectedArtifact(
+        parsed.reportPath!,
+        PROMOTION_SERVICE_MAX_BODY_BYTES,
+        true,
+      );
+      let running = config.sqlitePath !== ':memory:';
+      if (running) {
+        try {
+          handoffPath(config.sqlitePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          running = false;
+        }
+      }
+      let reportId: string;
+      if (running) {
+        const path = handoffPath(config.sqlitePath);
+        checkHandoffSocket(path);
+        reportId = await sendSocket(path, bytes);
+      } else {
+        // Lock acquisition in createRuntime closes the race with service startup.
+        const runtime = createRuntime(config);
+        try {
+          const envelope = JSON.parse(
+            new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+          ) as PromotionReportEnvelope;
+          reportId = (await runtime.app.ingestReport(envelope)).reportId;
+        } finally {
+          runtime.close();
+        }
+      }
+      stdout(JSON.stringify({ status: 'ingested', reportId }));
+      return 0;
+    } catch {
+      stderr('promotion report ingestion failed');
+      return 2;
+    }
+  }
 
   let runtime: PromotionServiceRuntime;
   try {
-    const config = loadConfig(parsed.configPath);
+    const config = loadConfig(parsed.configPath!);
     runtime = createRuntime(config);
   } catch (error) {
     stderr(

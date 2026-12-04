@@ -62,7 +62,11 @@ import type {
   BenchmarkEvidenceRef,
   BenchmarkReport,
 } from '../benchmark';
-import { collectBenchmark, finalizeBenchmark } from '../benchmark-runner';
+import {
+  collectBenchmark,
+  finalizeBenchmark,
+  runAttendedBenchmarkCase,
+} from '../benchmark-runner';
 import type {
   BenchmarkAdjudication,
   BenchmarkCaseRunInput,
@@ -690,7 +694,10 @@ export function loadBenchmarkBaseline(
  * decision); PENDING-HUMAN-CONFIRMATION status fields, exclusions and citation
  * line spans stay in the raw cases used for evidence pinning.
  */
-function loadGroundTruth(path: string): GroundTruthFiles {
+function loadGroundTruth(
+  path: string,
+  selectedCase?: BenchmarkCaseId,
+): GroundTruthFiles {
   const raw = readJsonFile(path, 'benchmark ground truth');
   const casesRaw = raw['cases'];
   if (!Array.isArray(casesRaw)) {
@@ -702,6 +709,11 @@ function loadGroundTruth(path: string): GroundTruthFiles {
   const groundTruthCases = new Map<BenchmarkCaseId, BenchmarkGroundTruthCase>();
   const rawCases = new Map<BenchmarkCaseId, Record<string, unknown>>();
   for (const entry of casesRaw) {
+    if (
+      selectedCase !== undefined &&
+      (!isPlainObject(entry) || entry['caseId'] !== selectedCase)
+    )
+      continue;
     if (!isPlainObject(entry)) {
       throw failWith(
         'BENCHMARK_INPUT_INVALID',
@@ -770,7 +782,9 @@ function loadGroundTruth(path: string): GroundTruthFiles {
     });
     rawCases.set(caseId, entry);
   }
-  for (const caseId of BENCHMARK_CASE_IDS) {
+  for (const caseId of selectedCase === undefined
+    ? BENCHMARK_CASE_IDS
+    : [selectedCase]) {
     if (!groundTruthCases.has(caseId)) {
       throw failWith(
         'BENCHMARK_INPUT_INVALID',
@@ -786,7 +800,10 @@ function loadGroundTruth(path: string): GroundTruthFiles {
         'ground truth authoredAtIso',
       ),
       method: requireString(raw['method'], 'ground truth method'),
-      cases: BENCHMARK_CASE_IDS.map((caseId) => groundTruthCases.get(caseId)!),
+      cases: (selectedCase === undefined
+        ? BENCHMARK_CASE_IDS
+        : [selectedCase]
+      ).map((caseId) => groundTruthCases.get(caseId)!),
     },
     rawCases,
   };
@@ -801,6 +818,7 @@ function loadGroundTruth(path: string): GroundTruthFiles {
  */
 function loadReviewerFixtures(
   path: string,
+  selectedCase?: BenchmarkCaseId,
 ): Map<BenchmarkCaseId, WorkerOutput> {
   const raw = readJsonFile(path, 'reviewer fixtures');
   if (raw['kind'] !== REVIEWER_FIXTURES_KIND) {
@@ -818,6 +836,11 @@ function loadReviewerFixtures(
   }
   const fixtures = new Map<BenchmarkCaseId, WorkerOutput>();
   for (const entry of casesRaw) {
+    if (
+      selectedCase !== undefined &&
+      (!isPlainObject(entry) || entry['caseId'] !== selectedCase)
+    )
+      continue;
     if (!isPlainObject(entry)) {
       throw failWith(
         'BENCHMARK_INPUT_INVALID',
@@ -840,7 +863,9 @@ function loadReviewerFixtures(
     }
     fixtures.set(caseId, proposal as unknown as WorkerOutput);
   }
-  for (const caseId of BENCHMARK_CASE_IDS) {
+  for (const caseId of selectedCase === undefined
+    ? BENCHMARK_CASE_IDS
+    : [selectedCase]) {
     if (!fixtures.has(caseId)) {
       throw failWith(
         'BENCHMARK_INPUT_INVALID',
@@ -1002,6 +1027,7 @@ function benchmarkTaskFor(
 async function buildCaseBundles(
   config: ReviewConfig,
   rawCases: ReadonlyMap<BenchmarkCaseId, Record<string, unknown>>,
+  selectedCase?: BenchmarkCaseId,
 ): Promise<{
   bundles: Map<BenchmarkCaseId, CaseBundle>;
   datasetCommit: string;
@@ -1012,7 +1038,9 @@ async function buildCaseBundles(
   const repositoryRoot = resolve(dirname(config.datasetPath));
   const bundles = new Map<BenchmarkCaseId, CaseBundle>();
   const docCommits = new Set<string>();
-  for (const spec of BENCHMARK_CASES) {
+  for (const spec of selectedCase === undefined
+    ? BENCHMARK_CASES
+    : BENCHMARK_CASES.filter((entry) => entry.id === selectedCase)) {
     const rawCase = rawCases.get(spec.id);
     if (!isPlainObject(rawCase)) {
       throw failWith(
@@ -2092,6 +2120,9 @@ export async function benchmarkCommand(
       '--collection',
       '--adjudications',
       '--baseline',
+      '--case',
+      '--role',
+      '--selector',
     ],
     flags: ['--authorize-real-execution'],
   });
@@ -2099,11 +2130,14 @@ export async function benchmarkCommand(
   if (
     modeValue !== 'smoke' &&
     modeValue !== 'collect' &&
-    modeValue !== 'finalize'
+    modeValue !== 'finalize' &&
+    modeValue !== 'attended-smoke'
   ) {
-    throw new UsageError("--mode must be 'collect', 'smoke', or 'finalize'");
+    throw new UsageError(
+      "--mode must be 'collect', 'smoke', 'attended-smoke', or 'finalize'",
+    );
   }
-  const mode: 'smoke' | 'collect' | 'finalize' = modeValue;
+  const mode: 'smoke' | 'collect' | 'finalize' | 'attended-smoke' = modeValue;
   // The benchmark command demands an explicit config: the operator approval
   // record, provider chains and budget limits must be chosen deliberately.
   const configPath = requiredValue(options, '--config');
@@ -2124,10 +2158,53 @@ export async function benchmarkCommand(
       : null;
   // Finalization is offline: no authorization flag, gate record, provider
   // factory, or sandbox probe participates.
-  if (mode === 'finalize') return benchmarkFinalize(options, deps, config, out);
+  if (mode === 'finalize') {
+    if (
+      ['--case', '--role', '--selector'].some((name) =>
+        options.values.has(name),
+      )
+    ) {
+      throw new UsageError(
+        '--case, --role and --selector are only valid for attended-smoke',
+      );
+    }
+    return benchmarkFinalize(options, deps, config, out);
+  }
+
+  const selectedCase = options.values.get('--case');
+  const selectedRole = options.values.get('--role');
+  const selectedSelector = options.values.get('--selector');
+  if (
+    mode !== 'attended-smoke' &&
+    (selectedCase !== undefined ||
+      selectedRole !== undefined ||
+      selectedSelector !== undefined)
+  ) {
+    throw new UsageError(
+      '--case, --role and --selector are only valid for attended-smoke',
+    );
+  }
+  if (mode === 'attended-smoke') {
+    if (!options.flags.has('--authorize-real-execution')) {
+      throw new UsageError(
+        'BENCHMARK_AUTH_REQUIRED: attended-smoke requires --authorize-real-execution',
+      );
+    }
+    if (
+      !BENCHMARK_CASE_IDS.includes(selectedCase as BenchmarkCaseId) ||
+      !ROLE_ORDER.includes(selectedRole as ModelRole) ||
+      selectedSelector !==
+        config.provider.roles[selectedRole as ModelRole]?.selector
+    ) {
+      throw new UsageError(
+        'attended-smoke requires --case, --role and the exact configured primary --selector',
+      );
+    }
+  }
 
   const authorized = options.flags.has('--authorize-real-execution');
-  assertAuthorized(mode, config.provider.kind, authorized);
+  if (mode !== 'attended-smoke')
+    assertAuthorized(mode, config.provider.kind, authorized);
   const gate = config.benchmarkGate;
   if (gate === null) {
     throw failWith(
@@ -2146,6 +2223,7 @@ export async function benchmarkCommand(
   const groundTruth = loadGroundTruth(
     options.values.get('--ground-truth') ??
       join(workspaceBenchmarkDir, 'ground-truth.json'),
+    mode === 'attended-smoke' ? (selectedCase as BenchmarkCaseId) : undefined,
   );
   const matrix = buildMatrix(config);
   if (matrix.length === 0) {
@@ -2155,7 +2233,18 @@ export async function benchmarkCommand(
     );
   }
   // Smoke runs only the first member (primary extractor selector).
-  const members = mode === 'smoke' ? [matrix[0]!] : matrix;
+  const members =
+    mode === 'attended-smoke'
+      ? [
+          matrix.find(
+            (member) =>
+              member.role === selectedRole &&
+              member.selector === selectedSelector,
+          )!,
+        ]
+      : mode === 'smoke'
+        ? [matrix[0]!]
+        : matrix;
   const needsReviewerFixtures = members.some(
     (member) => member.role === 'reviewer',
   );
@@ -2163,6 +2252,9 @@ export async function benchmarkCommand(
     ? loadReviewerFixtures(
         options.values.get('--reviewer-fixtures') ??
           join(workspaceBenchmarkDir, 'reviewer-fixtures.json'),
+        mode === 'attended-smoke'
+          ? (selectedCase as BenchmarkCaseId)
+          : undefined,
       )
     : null;
 
@@ -2173,7 +2265,11 @@ export async function benchmarkCommand(
       ? await probeWorkerProfileGuarded(deps, config, deps.nowMs())
       : null;
 
-  const bundles = await buildCaseBundles(config, groundTruth.rawCases);
+  const bundles = await buildCaseBundles(
+    config,
+    groundTruth.rawCases,
+    mode === 'attended-smoke' ? (selectedCase as BenchmarkCaseId) : undefined,
+  );
   const nowMs = deps.nowMs();
   const generatedAtIso = new Date(nowMs).toISOString();
   const provenance: BenchmarkRunInput['provenance'] = {
@@ -2243,7 +2339,11 @@ export async function benchmarkCommand(
       attempts: 1,
     })),
   };
-  const cases: BenchmarkCaseRunInput[] = BENCHMARK_CASES.map((spec) => {
+  const selectedSpecs =
+    mode === 'attended-smoke'
+      ? BENCHMARK_CASES.filter((spec) => spec.id === selectedCase)
+      : BENCHMARK_CASES;
+  const cases: BenchmarkCaseRunInput[] = selectedSpecs.map((spec) => {
     const bundle = bundles.bundles.get(spec.id)!;
     return {
       caseId: spec.id,
@@ -2254,6 +2354,128 @@ export async function benchmarkCommand(
         : { reviewerProposal: reviewerFixtures.get(spec.id)! }),
     };
   });
+
+  if (mode === 'attended-smoke') {
+    const member = members[0]!;
+    const provider =
+      config.provider.kind === 'omp'
+        ? await deps.createOmpBenchmarkProvider(member.config, {
+            kind: 'operator-attended-benchmark',
+            authorizedAtIso: new Date(deps.nowMs()).toISOString(),
+          })
+        : await deps.createFakeProvider();
+    try {
+      const execution = await runAttendedBenchmarkCase(
+        {
+          provider,
+          clock: { nowMs: deps.nowMs },
+          role: member.role,
+          limits: {
+            maxRequests: config.limits.maxRequestsPerAttempt,
+            maxToolCalls: config.limits.maxToolCallsPerAttempt,
+            maxOutputTokens: config.limits.maxOutputTokensPerRequest,
+            wallTimeMs: config.limits.wallTimeMsPerAttempt,
+          },
+          provenance,
+          approval: {
+            ...approval,
+            approvedCaseIds: [selectedCase as BenchmarkCaseId],
+            approvedSelectors: [member.selector],
+          },
+          thresholds,
+          baseline,
+          groundTruth: groundTruth.groundTruth,
+          cases,
+        },
+        selectedCase as BenchmarkCaseId,
+        member.selector,
+      );
+      const rawOutput = execution.result?.rawOutput ?? null;
+      const validation = summarizeValidation(
+        member.role,
+        bundles.bundles.get(selectedCase as BenchmarkCaseId),
+        rawOutput,
+      );
+      const synthetic = provider.kind === 'fake';
+      const usage = execution.result?.usage ?? null;
+      const artifactJson = canonicalJson({
+        kind: 'insights-review-attended-one-case-smoke',
+        privacy: 'private-unredacted-model-output',
+        caseId: selectedCase,
+        role: member.role,
+        selector: member.selector,
+        providerKind: provider.kind,
+        usageKind: synthetic
+          ? 'synthetic-not-model-tokens'
+          : 'provider-reported',
+        selectorResolution: synthetic
+          ? 'not-resolved-offline'
+          : 'provider-reported',
+        elapsedMs: execution.elapsedMs,
+        usageIsLowerBound:
+          execution.result === null ||
+          execution.result.status !== 'completed' ||
+          execution.result.terminal !== true ||
+          execution.result.error !== null,
+        result: execution.result,
+        reasons: execution.reasons,
+        validation,
+      });
+      const digest = sha256Hex(artifactJson);
+      const file = join(
+        outDir,
+        `private-unredacted-smoke-${digest.slice(0, 16)}.json`,
+      );
+      writeFileSync(file, artifactJson, { mode: 0o600, flag: 'wx' });
+      // Fake usage is synthetic and cannot be represented as measured model usage.
+      return {
+        result: {
+          mode,
+          caseId: selectedCase,
+          role: member.role,
+          selector: member.selector,
+          providerKind: provider.kind,
+          usageKind: synthetic
+            ? 'synthetic-not-model-tokens'
+            : 'provider-reported',
+          selectorResolution: synthetic
+            ? 'not-resolved-offline'
+            : 'provider-reported',
+          probe,
+          artifact: { file, sha256: digest },
+          usage: synthetic ? null : usage,
+          syntheticUsage: synthetic ? usage : null,
+          usageIsLowerBound:
+            execution.result === null ||
+            execution.result.status !== 'completed' ||
+            execution.result.terminal !== true ||
+            execution.result.error !== null,
+          reasons: execution.reasons,
+          validation,
+          budget: {
+            authorizationUsd: BUDGET_CAP_USD,
+            costUsd: synthetic ? null : (usage?.costUsd ?? null),
+            costUnknown:
+              synthetic ||
+              execution.reasons.length > 0 ||
+              usage === null ||
+              usage.costUnknown ||
+              usage.costUsd === null,
+            limitation:
+              'Usage and cost may be unknown or lower bounds; no hard dollar ceiling can be guaranteed.',
+          },
+          limitation:
+            'One case may use multiple requests. This smoke artifact is not a benchmark collection or gateable report.',
+        },
+        exitCode:
+          execution.reasons.length === 0 && validation === 'valid'
+            ? EXIT_OK
+            : EXIT_INCOMPLETE,
+      };
+    } finally {
+      await provider.dispose();
+    }
+  }
 
   const { estimateUsd, basis: estimateBasis } = worstCaseCallEstimate(config);
   const rows: CollectedCaseRow[] = [];

@@ -9,6 +9,7 @@ import {
   signPromotionReport,
   verifyPromotionReportIntegrity,
   verifyPromotionReportEnvelope,
+  verifyPromotionReportEnvelopePreflight,
 } from './promotion-report';
 import type {
   PromotionCurrentState,
@@ -927,6 +928,87 @@ describe('promotion report envelope signatures', () => {
     expect(missing.status).toBe('missing');
     expect(missing.signatureVerified).toBe(false);
     expect(missing.reasons).toEqual(['PROMOTION_REPORT_ENVELOPE_MISSING']);
+  });
+
+  test('preflight authenticates target-scoped signatures before current state', () => {
+    const report = reportFor();
+    const envelope = signed(report);
+    expect(
+      verifyPromotionReportEnvelopePreflight(envelope, {
+        enrollment,
+        nowMs: NOW,
+        target: TARGET,
+      }),
+    ).toEqual({ ok: true, reasons: [] });
+
+    const forgedResult = verifyPromotionReportEnvelopePreflight(
+      {
+        ...envelope,
+        signature: {
+          ...envelope.signature,
+          signatureBase64: Buffer.alloc(64).toString('base64'),
+        },
+      },
+      { enrollment, nowMs: NOW, target: TARGET },
+    );
+    expect(forgedResult.ok).toBe(false);
+    expect(forgedResult.reasons).toContain('PROMOTION_SIGNATURE_INVALID');
+
+    const revokedResult = verifyPromotionReportEnvelopePreflight(envelope, {
+      enrollment: {
+        signers: [
+          { signerId: 'signer-primary', publicKeyPem, targets: [TARGET] },
+        ],
+        revokedSignerIds: ['signer-primary'],
+      },
+      nowMs: NOW,
+      target: TARGET,
+    });
+    expect(revokedResult.ok).toBe(false);
+    expect(revokedResult.reasons).toContain('PROMOTION_SIGNER_REVOKED');
+
+    const expiredResult = verifyPromotionReportEnvelopePreflight(envelope, {
+      enrollment,
+      nowMs: Date.parse(EXPIRES),
+      target: TARGET,
+    });
+    expect(expiredResult.ok).toBe(false);
+    expect(expiredResult.reasons).toContain('PROMOTION_REPORT_EXPIRED');
+
+    const scopeResult = verifyPromotionReportEnvelopePreflight(envelope, {
+      enrollment,
+      nowMs: NOW,
+      target: { ...TARGET, channel: 'next' },
+    });
+    expect(scopeResult.ok).toBe(false);
+    expect(scopeResult.reasons).toContain('PROMOTION_TARGET_MISMATCH');
+
+    expect(
+      verifyPromotionReportEnvelopePreflight(
+        signed(
+          reportFor({
+            intendedUse: 'controlled-test',
+            reviewProvider: {
+              kind: 'fake',
+              production: false,
+              identityDigest: digest('fake-provider'),
+            },
+          }),
+        ),
+        { enrollment, nowMs: NOW, target: TARGET },
+      ),
+    ).toEqual({ ok: true, reasons: [] });
+
+    expect(
+      verifyPromotionReportEnvelopePreflight(null, {
+        enrollment,
+        nowMs: NOW,
+        target: TARGET,
+      }),
+    ).toEqual({
+      ok: false,
+      reasons: ['PROMOTION_REPORT_ENVELOPE_MISSING'],
+    });
   });
 
   test('signing refuses a report whose canonical hashes were tampered with', () => {

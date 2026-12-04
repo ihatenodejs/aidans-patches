@@ -95,7 +95,6 @@ describe('review config validation', () => {
       'high',
       'xhigh',
       'max',
-      'auto',
       'min',
       'med',
       'xhi',
@@ -107,6 +106,14 @@ describe('review config validation', () => {
       );
       expect(config.provider.roles.analyst.selector).toBe(selector);
     }
+    expect(() =>
+      validateConfig(
+        mutate(
+          (c) =>
+            (c.provider.roles.analyst = { selector: 'provider/model:auto' }),
+        ),
+      ),
+    ).toThrow(/provider\/model/);
   });
 
   test('rejects invalid fallback chains and obsolete fallback fields', () => {

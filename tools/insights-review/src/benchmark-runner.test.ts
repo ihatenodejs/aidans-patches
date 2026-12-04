@@ -23,6 +23,7 @@ import {
   instructionsFor,
   isPrivateBenchmarkAttestationBundle,
   runBenchmark,
+  runAttendedBenchmarkCase,
   verifyPrivateBenchmarkAttestation,
 } from './benchmark-runner';
 import type {
@@ -360,6 +361,54 @@ function findingsFor(fixture: CaseFixture): string[][] {
     ...finding.requiredEvidenceIds,
   ]);
 }
+
+test('ordinary benchmark rejects a null output ceiling before provider execution', async () => {
+  let calls = 0;
+  const provider = createFakeProvider({
+    script: (request) => {
+      calls++;
+      return completed(
+        proposalOutput(findingsFor(fixtureFor(request))),
+        10,
+        5,
+        request.role,
+      );
+    },
+  });
+  const input = makeInput(provider, new ManualClock());
+  input.limits.maxOutputTokens = null;
+  const result = await collectBenchmark(input);
+  expect(result.collectionJson).toBeNull();
+  expect(result.reasons).toContain(
+    'BENCHMARK_INPUT_LIMITS_INVALID:maxOutputTokens',
+  );
+  expect(calls).toBe(0);
+});
+
+test('attended case refuses a resolved fallback and never constructs a report', async () => {
+  let requests = 0;
+  const provider = createFakeProvider({
+    script: (request) => {
+      requests++;
+      expect(request.limits.maxOutputTokens).toBeNull();
+      const result = completed(
+        proposalOutput(findingsFor(fixtureFor(request))),
+        10,
+        5,
+        request.role,
+      );
+      result.resolvedModel!.usedFallback = true;
+      return result;
+    },
+  });
+  const input = makeInput(provider, new ManualClock());
+  const caseId = BENCHMARK_CASE_IDS[1]!;
+  input.approval.approvedCaseIds = [caseId];
+  const result = await runAttendedBenchmarkCase(input, caseId, SELECTOR);
+  expect(requests).toBe(1);
+  expect(result.reasons).toContain('BENCHMARK_SMOKE_SELECTOR_MISMATCH');
+  expect('report' in result).toBe(false);
+});
 
 test('verifies private v2 replay without authorizing or invoking providers', async () => {
   const root = mkdtempSync(join(tmpdir(), 'insights-benchmark-'));
