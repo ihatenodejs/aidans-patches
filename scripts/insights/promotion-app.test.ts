@@ -39,7 +39,10 @@ import {
   type PromotionServiceConfig,
   type PromotionServiceRuntime,
 } from './promotion-service';
-import type { DerivedPromotionCandidateInputs } from './promotion-inputs';
+import type {
+  DerivedPromotionCandidateInputs,
+  PromotionInputDerivationOptions,
+} from './promotion-inputs';
 import {
   buildPromotionReport,
   promotionReportDigest,
@@ -1600,6 +1603,217 @@ describe('promotion merge-group handling', () => {
     expect(h.github.checks).toHaveLength(1);
     expect(h.github.checks[0]!.conclusion).toBe('failure');
   });
+
+  describe('queue report ingestion', () => {
+    const MOVED_HEAD = 'e'.repeat(40);
+
+    function queueFixture() {
+      const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+      const inputs: Parameters<PromotionCurrentStateResolver>[0][] = [];
+      const h = groupHarness({
+        resolveCurrentState: (input) => {
+          inputs.push(input);
+          return stateFrom(fixture.report);
+        },
+      });
+      return { h, fixture, inputs };
+    }
+
+    test('stores a verified queue report and later uses it for the group', async () => {
+      const { h, fixture, inputs } = queueFixture();
+      const record = await h.app.ingestReport(fixture.envelope, {
+        queueRef: MERGE_GROUP_REF,
+      });
+      expect(record.reportId).toBe(fixture.report.reportId);
+      expect(h.store.getReport(fixture.report.reportId)?.report).toEqual(
+        fixture.report,
+      );
+      expect(h.store.listReports()).toHaveLength(1);
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]).toMatchObject({
+        candidateBranch: PROMOTION_CANDIDATE_BRANCH,
+        baseBranch: PROMOTION_BASE_BRANCH,
+        candidateRevision: CANDIDATE_B,
+        baseRevision: BASE_B,
+        reportId: fixture.report.reportId,
+      });
+      expect(inputs[0]!.queueContext).toEqual({
+        kind: 'merge-group',
+        queueRef: MERGE_GROUP_REF,
+        candidateRevision: CANDIDATE_B,
+        baseRevision: BASE_B,
+        sourceRevision: CANDIDATE_A,
+      });
+      expect(inputs[0]!.incomingReport?.reportId).toBe(fixture.report.reportId);
+
+      // The stored synthetic report is usable for the exact group later.
+      const result = await deliver(h, mergeGroupBody());
+      expect(result.status).toBe('processed');
+      expect(result.gate?.report?.reportId).toBe(fixture.report.reportId);
+      expect(result.gate?.candidateRevision).toBe(CANDIDATE_B);
+      expect(result.gate?.reason).not.toBe(
+        'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
+      );
+      expect(inputs[1]!.queueContext).toEqual(inputs[0]!.queueContext);
+    });
+
+    test('rejects an envelope whose candidate or base is not the verified group', async () => {
+      for (const [candidate, base] of [
+        [CANDIDATE_A, BASE_B],
+        [CANDIDATE_B, BASE_A],
+      ] as const) {
+        const fixture = signedReport(reportInput(candidate, base));
+        const h = groupHarness({ current: fixture.report });
+        await expect(
+          h.app.ingestReport(fixture.envelope, { queueRef: MERGE_GROUP_REF }),
+        ).rejects.toThrow('QUEUE_REPORT_REVISION_MISMATCH');
+        expect(h.store.listReports()).toHaveLength(0);
+      }
+    });
+
+    test('rejects a dev report even when a queue ref is supplied', async () => {
+      const fixture = signedReport(reportInput(CANDIDATE_A, BASE_B));
+      const h = groupHarness({ current: fixture.report });
+      await expect(
+        h.app.ingestReport(fixture.envelope, { queueRef: MERGE_GROUP_REF }),
+      ).rejects.toThrow('QUEUE_REPORT_REVISION_MISMATCH');
+      expect(h.store.listReports()).toHaveLength(0);
+    });
+
+    test('rejects missing, ambiguous and noncanonical queue membership', async () => {
+      const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+      const entry: GitHubMergeQueueEntry = {
+        number: DASHBOARD,
+        state: 'OPEN',
+        headRef: PROMOTION_CANDIDATE_BRANCH,
+        headSha: CANDIDATE_A,
+        headRepository: REPOSITORY,
+        baseRef: PROMOTION_BASE_BRANCH,
+        baseRepository: REPOSITORY,
+        repository: REPOSITORY,
+      };
+      for (const entries of [
+        [],
+        [entry, entry],
+        [{ ...entry, number: DASHBOARD + 1 }],
+        [{ ...entry, headRepository: 'other/repo' }],
+      ] as GitHubMergeQueueEntry[][]) {
+        const h = groupHarness({ current: fixture.report });
+        h.github.mergeQueueEntries = entries;
+        await expect(
+          h.app.ingestReport(fixture.envelope, { queueRef: MERGE_GROUP_REF }),
+        ).rejects.toThrow('MERGE_GROUP_NOT_QUEUED');
+        expect(h.store.listReports()).toHaveLength(0);
+      }
+    });
+
+    test('rejects a queue head that already moved', async () => {
+      const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+      const h = groupHarness({ current: fixture.report });
+      h.github.queueHeads[MERGE_GROUP_REF] = MOVED_HEAD;
+      await expect(
+        h.app.ingestReport(fixture.envelope, { queueRef: MERGE_GROUP_REF }),
+      ).rejects.toThrow('QUEUE_REPORT_REVISION_MISMATCH');
+      expect(h.store.listReports()).toHaveLength(0);
+    });
+
+    test('rejects a queue ref that moves during state derivation', async () => {
+      const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+      const holder = {
+        armed: false,
+        h: null as Harness | null,
+      };
+      const h = groupHarness({
+        resolveCurrentState: () => {
+          if (holder.armed)
+            holder.h!.github.queueHeads[MERGE_GROUP_REF] = MOVED_HEAD;
+          return stateFrom(fixture.report);
+        },
+      });
+      holder.h = h;
+      holder.armed = true;
+      await expect(
+        h.app.ingestReport(fixture.envelope, { queueRef: MERGE_GROUP_REF }),
+      ).rejects.toThrow('QUEUE_REF_MOVED');
+      expect(h.store.listReports()).toHaveLength(0);
+    });
+
+    test('rejects a non-production report for the group', async () => {
+      const fixture = signedReport(
+        reportInput(CANDIDATE_B, BASE_B, {
+          intendedUse: 'controlled-test',
+        }),
+      );
+      const h = groupHarness({ current: fixture.report });
+      await expect(
+        h.app.ingestReport(fixture.envelope, { queueRef: MERGE_GROUP_REF }),
+      ).rejects.toThrow('NON_PRODUCTION_REPORT');
+      expect(h.store.listReports()).toHaveLength(0);
+    });
+
+    test('rejects a tampered queue envelope before resolving the queue ref', async () => {
+      const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+      const tampered: PromotionReportEnvelope = {
+        ...fixture.envelope,
+        report: {
+          ...fixture.envelope.report,
+          bundle: {
+            ...fixture.envelope.report.bundle,
+            sha256: digest('tampered-bundle'),
+          },
+        },
+      };
+      const h = groupHarness();
+      await expect(
+        h.app.ingestReport(tampered, { queueRef: MERGE_GROUP_REF }),
+      ).rejects.toThrow();
+      expect(h.store.listReports()).toHaveLength(0);
+      expect(h.github.refCalls).toEqual([]);
+    });
+
+    test('rejects a synthetic report without queue context', async () => {
+      const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+      const h = groupHarness({ current: fixture.report });
+      await expect(h.app.ingestReport(fixture.envelope)).rejects.toThrow(
+        'REPORT_NOT_FOR_CURRENT_DEV_HEAD',
+      );
+      expect(h.store.listReports()).toHaveLength(0);
+      expect(h.github.refCalls).toEqual([]);
+    });
+
+    test('rejects an invalid or non-queue ref before any GitHub read', async () => {
+      const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+      const h = groupHarness({ current: fixture.report });
+      for (const queueRef of [
+        'refs/heads/dev',
+        'refs/heads/gh-readonly-queue/dev/pr-42-dev',
+      ]) {
+        await expect(
+          h.app.ingestReport(fixture.envelope, { queueRef }),
+        ).rejects.toThrow('QUEUE_REF_INVALID');
+      }
+      expect(h.github.refCalls).toEqual([]);
+      expect(h.store.listReports()).toHaveLength(0);
+    });
+
+    test('leaves ordinary dev ingestion unchanged', async () => {
+      const fixture = signedReport(reportInput(CANDIDATE_A, BASE_B));
+      const inputs: Parameters<PromotionCurrentStateResolver>[0][] = [];
+      const h = groupHarness({
+        resolveCurrentState: (input) => {
+          inputs.push(input);
+          return stateFrom(fixture.report);
+        },
+      });
+      const record = await h.app.ingestReport(fixture.envelope);
+      expect(record.reportId).toBe(fixture.report.reportId);
+      expect(h.store.listReports()).toHaveLength(1);
+      expect(inputs).toHaveLength(1);
+      expect('queueContext' in inputs[0]!).toBe(false);
+      expect(inputs[0]!.candidateRevision).toBe(CANDIDATE_A);
+      expect(h.github.refCalls).toEqual([]);
+    });
+  });
 });
 
 describe('promotion approval authorization', () => {
@@ -1911,6 +2125,90 @@ describe('promotion decision current state', () => {
       expect(h.store.listReports()).toHaveLength(1);
     });
   }
+
+  test('passes verified queue context into trusted candidate derivation', async () => {
+    const relevantInputs = [
+      {
+        path: 'prompt.md',
+        kind: 'prompt' as const,
+        sha256: digest('prompt-policy'),
+      },
+      {
+        path: 'schema.json',
+        kind: 'schema' as const,
+        sha256: digest('schema-policy'),
+      },
+      {
+        path: 'model.json',
+        kind: 'model-config' as const,
+        sha256: digest('model-config'),
+      },
+      {
+        path: 'policy.json',
+        kind: 'policy' as const,
+        sha256: digest('enforcement-policy'),
+      },
+    ];
+    const report = signedReport(
+      reportInput(CANDIDATE_B, BASE_B, { relevantInputs }),
+    ).report;
+    const derived = {
+      target: report.target,
+      candidateRevision: CANDIDATE_B,
+      buildOrigin: 'attested',
+      baseRevision: BASE_B,
+      inputs: relevantInputs,
+      metadata: report.metadata,
+      bundle: report.bundle,
+      targetBinding: { sha256: report.targetFingerprint },
+      sourceClosure: { fingerprint: report.sourceClosure.fingerprint },
+    } as unknown as DerivedPromotionCandidateInputs;
+    const queueContext = {
+      kind: 'merge-group' as const,
+      queueRef: MERGE_GROUP_REF,
+      candidateRevision: CANDIDATE_B,
+      baseRevision: BASE_B,
+      sourceRevision: CANDIDATE_A,
+    };
+    const seen: PromotionInputDerivationOptions[] = [];
+    const config = {
+      repository: REPOSITORY,
+      candidateBranch: PROMOTION_CANDIDATE_BRANCH,
+      baseBranch: PROMOTION_BASE_BRANCH,
+      channel: 'stable',
+      derivation: {},
+      intendedUse: report.intendedUse,
+      reviewProvider: report.reviewProvider,
+    } as PromotionServiceConfig;
+    const resolver = createPromotionCurrentStateResolver(config, {
+      validator: {
+        version: report.validation.validatorVersion,
+        digest: report.validation.validatorDigest,
+        validate: () => report.validation,
+      },
+      getReport: () => undefined,
+      listReports: () => [],
+      deriveInputs: (options) => {
+        seen.push(options);
+        return derived;
+      },
+    });
+    const current = await resolver({
+      repository: REPOSITORY,
+      candidateBranch: PROMOTION_CANDIDATE_BRANCH,
+      candidateRevision: CANDIDATE_B,
+      baseBranch: PROMOTION_BASE_BRANCH,
+      baseRevision: BASE_B,
+      reportId: report.reportId,
+      incomingReport: report,
+      queueContext,
+    });
+    expect(current).not.toBeNull();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.queueContext).toEqual(queueContext);
+    expect(seen[0]!.expectedCandidateRevision).toBe(CANDIDATE_B);
+    expect(seen[0]!.expectedBaseRevision).toBe(BASE_B);
+  });
 
   test('rejects forged and revoked signatures before any GitHub call', async () => {
     const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));

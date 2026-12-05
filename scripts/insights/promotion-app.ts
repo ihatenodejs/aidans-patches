@@ -54,6 +54,7 @@ import {
   type PromotionCurrentState,
   type PromotionReportEnvelope,
 } from '../../tools/insights-review/src/promotion-report';
+import type { PromotionMergeGroupContext } from '../../tools/insights-review/src/promotion-producer';
 import {
   PromotionStoreError,
   promotionApprovalAttribution,
@@ -101,6 +102,15 @@ const APPROVAL_COMMAND =
   /^\/insights-approve report=(rpt-[0-9a-f]{64}) fingerprint=([0-9a-f]{64})$/;
 const MERGE_GROUP_REF_PREFIX = 'refs/heads/gh-readonly-queue/main/pr-';
 const MERGE_GROUP_BASE_REF = `refs/heads/${PROMOTION_BASE_BRANCH}`;
+
+/**
+ * Canonical queued-PR membership and synthetic parent binding. A success also
+ * exposes the exact live `dev` revision bound by the sole queue entry.
+ */
+interface MergeGroupMembership {
+  readonly reason: string | null;
+  readonly sourceRevision: string | null;
+}
 
 /**
  * An exact merge-queue head ref, never a normal branch. The payload's head
@@ -196,6 +206,12 @@ export interface PromotionCurrentStateInput {
   readonly reportId: string | null;
   /** Unverified ingestion candidate, not a substitute for trusted state. */
   readonly incomingReport?: PromotionReportEnvelope['report'];
+  /**
+   * Independently verified synthetic-group context. The candidate revision is
+   * the queue ref's exact head, not the `dev` branch, and the derived source is
+   * the pinned `dev` revision. Absent for ordinary `dev` ingestion.
+   */
+  readonly queueContext?: PromotionMergeGroupContext;
 }
 
 /**
@@ -205,6 +221,17 @@ export interface PromotionCurrentStateInput {
 export type PromotionCurrentStateResolver = (
   input: PromotionCurrentStateInput,
 ) => PromotionCurrentState | null | Promise<PromotionCurrentState | null>;
+
+/** Operator input for one signed-envelope ingestion. */
+export interface PromotionIngestOptions {
+  /**
+   * Exact ephemeral merge-group queue ref. Supplying it selects the synthetic
+   * path: this app re-resolves the ref, verifies the sole canonical queued PR
+   * and two-parent binding, and requires the envelope's candidate/base to be
+   * that verified group head/base. Omitted means ordinary `dev` ingestion.
+   */
+  readonly queueRef?: string;
+}
 
 /** The GitHub transport operations this controller needs. */
 export interface PromotionGitHub {
@@ -570,6 +597,7 @@ export class PromotionApp {
     baseRevision: string,
     reportId: string | null,
     incomingReport?: PromotionReportEnvelope['report'],
+    queueContext?: PromotionMergeGroupContext,
   ): Promise<{ current: PromotionCurrentState | null; reason: string | null }> {
     if (!this.resolveCurrentState)
       return {
@@ -585,6 +613,7 @@ export class PromotionApp {
         baseRevision,
         reportId,
         ...(incomingReport === undefined ? {} : { incomingReport }),
+        ...(queueContext === undefined ? {} : { queueContext }),
       });
       if (!current)
         return { current: null, reason: 'CURRENT_STATE_UNAVAILABLE' };
@@ -1002,19 +1031,37 @@ export class PromotionApp {
     }
   }
 
-  /** Verify, append and return one signed report for the exact current state. */
+  /**
+   * Verify, append and return one signed report for the exact current state.
+   *
+   * Without `queueRef` this is ordinary `dev` ingestion. With a queue ref this
+   * independently resolves the ephemeral group ref, verifies the sole canonical
+   * queued PR and two-parent binding, and requires the envelope to name that
+   * exact group candidate/base. A `dev` report is never accepted as a group
+   * report and a queue report is never accepted without its queue ref.
+   */
   async ingestReport(
     envelope: PromotionReportEnvelope,
+    options: PromotionIngestOptions = {},
   ): Promise<PromotionReportRecord> {
     this.verifyIncomingEnvelope(envelope);
     const blocker = this.reportApprovalBlocker(envelope.report);
     if (blocker) throw new Error(blocker);
+    if (options.queueRef !== undefined)
+      return this.ingestQueueReport(envelope, options.queueRef);
     const devRef = await this.github.getBranchHead(PROMOTION_CANDIDATE_BRANCH);
     const mainRef = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
     const candidateRevision = devRef.object.sha;
     const baseRevision = mainRef.object.sha;
     if (!REVISION.test(candidateRevision) || !REVISION.test(baseRevision))
       throw new Error('GitHub returned an invalid branch revision');
+    // A synthetic group report names the queue head, not the live `dev` head.
+    // Refuse it here rather than relying on a resolver to notice the mismatch.
+    if (
+      envelope.report.candidateRevision !== candidateRevision ||
+      envelope.report.baseRevision !== baseRevision
+    )
+      throw new Error('REPORT_NOT_FOR_CURRENT_DEV_HEAD');
     const { current, reason } = await this.resolveState(
       candidateRevision,
       baseRevision,
@@ -1022,6 +1069,99 @@ export class PromotionApp {
       envelope.report,
     );
     if (!current) throw new Error(reason ?? 'CURRENT_STATE_UNAVAILABLE');
+    return this.appendVerifiedReport(envelope, current);
+  }
+
+  /**
+   * Ingest one signed report for a synthetic merge-group head. Every input is
+   * re-derived: the caller's queue ref is only a locator. The envelope must
+   * match the verified group head/base, membership and parents are rechecked
+   * before and after state derivation, and the signature is accepted only
+   * against the resulting synthetic current state.
+   */
+  private async ingestQueueReport(
+    envelope: PromotionReportEnvelope,
+    queueRef: string,
+  ): Promise<PromotionReportRecord> {
+    if (!isMergeGroupHeadRef(queueRef)) throw new Error('QUEUE_REF_INVALID');
+    let head: GitHubBranchRef;
+    try {
+      head = await this.github.getRef(queueRef);
+    } catch {
+      throw new Error('QUEUE_REF_UNAVAILABLE');
+    }
+    if (head.object.type !== 'commit' || !REVISION.test(head.object.sha))
+      throw new Error('QUEUE_REF_INVALID');
+    const headSha = head.object.sha;
+    let baseHead: GitHubBranchRef;
+    try {
+      baseHead = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+    } catch {
+      throw new Error('QUEUE_BASE_UNAVAILABLE');
+    }
+    if (
+      baseHead.object.type !== 'commit' ||
+      !REVISION.test(baseHead.object.sha)
+    )
+      throw new Error('QUEUE_BASE_INVALID');
+    const baseSha = baseHead.object.sha;
+    if (
+      envelope.report.candidateRevision !== headSha ||
+      envelope.report.baseRevision !== baseSha
+    )
+      throw new Error('QUEUE_REPORT_REVISION_MISMATCH');
+    const membership = await this.mergeGroupMembership({ headSha, baseSha });
+    if (membership.reason !== null || membership.sourceRevision === null)
+      throw new Error(
+        membership.reason ?? 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
+      );
+    const queueContext: PromotionMergeGroupContext = {
+      kind: 'merge-group',
+      queueRef,
+      candidateRevision: headSha,
+      baseRevision: baseSha,
+      sourceRevision: membership.sourceRevision,
+    };
+    const { current, reason } = await this.resolveState(
+      headSha,
+      baseSha,
+      envelope.report.reportId,
+      envelope.report,
+      queueContext,
+    );
+    if (!current) throw new Error(reason ?? 'CURRENT_STATE_UNAVAILABLE');
+    // State derivation can take time. Re-resolve the group and membership so a
+    // moved ref or queue change during derivation is never stored.
+    let settledHead: GitHubBranchRef;
+    let settledBase: GitHubBranchRef;
+    try {
+      settledHead = await this.github.getRef(queueRef);
+      settledBase = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+    } catch {
+      throw new Error('QUEUE_STATE_CHANGED');
+    }
+    if (
+      settledHead.object.type !== 'commit' ||
+      settledHead.object.sha !== headSha
+    )
+      throw new Error('QUEUE_REF_MOVED');
+    if (
+      settledBase.object.type !== 'commit' ||
+      settledBase.object.sha !== baseSha
+    )
+      throw new Error('QUEUE_BASE_MOVED');
+    const settled = await this.mergeGroupMembership({ headSha, baseSha });
+    if (settled.reason !== null || settled.sourceRevision === null)
+      throw new Error(settled.reason ?? 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE');
+    if (settled.sourceRevision !== queueContext.sourceRevision)
+      throw new Error('QUEUE_SOURCE_MOVED');
+    return this.appendVerifiedReport(envelope, current);
+  }
+
+  private appendVerifiedReport(
+    envelope: PromotionReportEnvelope,
+    current: PromotionCurrentState,
+  ): PromotionReportRecord {
     return this.store.appendReport(envelope, {
       nowMs: this.now(),
       current,
@@ -1888,16 +2028,20 @@ export class PromotionApp {
    * the live base and that same `dev` head. A queue entry alone only names a
    * PR, so the parent set — never ancestry — binds it to the group.
    *
-   * Returns `null` only when every check holds; otherwise a fail-closed
-   * reason. The commit SHA must equal the exact resolved group head and the
-   * tree SHA must be a complete object id.
+   * Returns a failure reason unless every check holds. The commit SHA must
+   * equal the exact resolved group head and the tree SHA must be a complete
+   * object id. On success the live `dev` revision is returned so callers can
+   * pin it in the synthetic current-state queue context.
    */
   private async mergeGroupMembership(group: {
     headSha: string;
     baseSha: string;
-  }): Promise<string | null> {
+  }): Promise<MergeGroupMembership> {
     if (!this.github.getMergeQueueEntries || !this.github.getCommit)
-      return 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE';
+      return {
+        reason: 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
+        sourceRevision: null,
+      };
     try {
       const entries = await this.github.getMergeQueueEntries(
         PROMOTION_BASE_BRANCH,
@@ -1929,7 +2073,7 @@ export class PromotionApp {
         entry.headSha !== dev.object.sha ||
         dashboard.head.sha !== dev.object.sha
       )
-        return 'MERGE_GROUP_NOT_QUEUED';
+        return { reason: 'MERGE_GROUP_NOT_QUEUED', sourceRevision: null };
       const commit = await this.github.getCommit(group.headSha);
       const parents = new Set(commit.parents);
       if (
@@ -1940,10 +2084,16 @@ export class PromotionApp {
         !parents.has(group.baseSha) ||
         !parents.has(dev.object.sha)
       )
-        return 'MERGE_GROUP_SYNTHETIC_BINDING_INVALID';
-      return null;
+        return {
+          reason: 'MERGE_GROUP_SYNTHETIC_BINDING_INVALID',
+          sourceRevision: null,
+        };
+      return { reason: null, sourceRevision: dev.object.sha };
     } catch {
-      return 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE';
+      return {
+        reason: 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
+        sourceRevision: null,
+      };
     }
   }
 
@@ -2026,7 +2176,8 @@ export class PromotionApp {
     }
 
     const membership = await this.mergeGroupMembership(group);
-    if (membership !== null) return fail(membership);
+    if (membership.reason !== null || membership.sourceRevision === null)
+      return fail(membership.reason ?? 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE');
 
     // Only a report for this exact synthetic candidate/base and configured
     // target may authorize the group; a `dev` report is never reused.
@@ -2045,13 +2196,23 @@ export class PromotionApp {
     if (this.reportApprovalBlocker(report.report))
       return fail('NON_PRODUCTION_REPORT');
 
-    // Exact state for the synthetic candidate and main base. A resolver that
-    // cannot derive inputs or build artifacts for this exact group commit
-    // fails closed instead of authorizing from the report alone.
+    // Exact state for the synthetic candidate and main base, derived from the
+    // verified queue ref with the pinned dev source. A resolver that cannot
+    // derive inputs or build artifacts for this exact group commit fails
+    // closed instead of authorizing from the report alone.
+    const queueContext: PromotionMergeGroupContext = {
+      kind: 'merge-group',
+      queueRef: group.headRef,
+      candidateRevision: group.headSha,
+      baseRevision: group.baseSha,
+      sourceRevision: membership.sourceRevision,
+    };
     const { current, reason: currentReason } = await this.resolveState(
       group.headSha,
       group.baseSha,
       report.reportId,
+      undefined,
+      queueContext,
     );
     if (!current) return fail(currentReason ?? 'CURRENT_STATE_UNAVAILABLE');
 
@@ -2201,13 +2362,13 @@ export class PromotionApp {
               : this.downgradeEvaluation(fresh, fresh.reason, fresh.reasons);
         } else {
           const membership = await this.mergeGroupMembership(group);
-          if (membership === 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE') {
+          if (membership.reason === 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE') {
             effective = this.downgradeEvaluation(
               effective,
               'MERGE_GROUP_REVALIDATION_UNAVAILABLE',
             );
-          } else if (membership !== null) {
-            effective = this.downgradeEvaluation(effective, membership);
+          } else if (membership.reason !== null) {
+            effective = this.downgradeEvaluation(effective, membership.reason);
           }
         }
         try {

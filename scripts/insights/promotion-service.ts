@@ -46,6 +46,7 @@ import {
   PromotionApp,
   type PromotionCurrentStateResolver,
   type PromotionGateResult,
+  type PromotionIngestOptions,
   type PromotionPrerequisite,
   type PromotionPrerequisiteResolver,
   type PromotionPublicationWriter,
@@ -80,6 +81,7 @@ import {
 } from './promotion-inputs';
 import { canonicalJson } from '../../tools/insights-review/src/publisher';
 import { promotionReportDigest } from '../../tools/insights-review/src/promotion-report';
+import { isPromotionQueueRef } from '../../tools/insights-review/src/promotion-producer';
 import type {
   PromotionInputKind,
   PromotionReportEnvelope,
@@ -110,6 +112,12 @@ Commands:
   submit      Submit a private signed envelope without service credentials.
               Requires --socket <path> and --report <path>.
 
+The ingest and submit commands accept --queue-ref <ref> for an exact synthetic
+merge-group envelope. The service re-resolves the ephemeral queue ref and
+verifies the sole canonical queued PR and two-parent binding; the envelope must
+name that verified group head/base. A queue report ingested without --queue-ref
+is refused, as is a dev report ingested with one.
+
 The ingest command accepts only an owner-only regular report file. When the
 service is running it uses an owner-only socket; same-UID processes are trusted.
 An optional separate service-owned group socket allows an enrolled local worker
@@ -131,10 +139,12 @@ Missing or invalid artifacts fail closed. The build public key must differ from
 the report signer key; this service never generates or holds either private key.
 
 Options:
-  --config <path>  Private JSON configuration (required for serve, revalidate and ingest).
-  --socket <path>  Group handoff socket (required for submit).
-  --report <path>  Private signed envelope (required for ingest and submit).
-  --help           Show this help.
+  --config <path>    Private JSON configuration (required for serve, revalidate and ingest).
+  --socket <path>    Group handoff socket (required for submit).
+  --report <path>    Private signed envelope (required for ingest and submit).
+  --queue-ref <ref>  Exact merge-group queue ref for a synthetic envelope
+                     (optional for ingest and submit).
+  --help             Show this help.
 
 Exit codes: 0 success, 1 gate or latest recovery failure, 2 usage/config/startup
 error. The service never merges, releases, deploys or runs inference; the
@@ -1382,6 +1392,9 @@ export function createPromotionCurrentStateResolver(
     const derived = deriveInputs({
       repositoryRoot: derivation.repositoryRoot,
       target,
+      ...(input.queueContext === undefined
+        ? {}
+        : { queueContext: input.queueContext }),
       ...(buildArtifacts === undefined ? {} : { buildArtifacts }),
       ...(derivation.datasetPath === undefined
         ? {}
@@ -1494,6 +1507,7 @@ export interface PromotionServiceApp {
   verifyIncomingEnvelope(envelope: PromotionReportEnvelope): void;
   ingestReport(
     envelope: PromotionReportEnvelope,
+    options?: PromotionIngestOptions,
   ): Promise<PromotionReportRecord>;
   handleWebhook(
     request: PromotionWebhookRequest,
@@ -1698,7 +1712,7 @@ function composeRuntime(
     verifyIncomingEnvelope: (envelope) => {
       checkIncoming(envelope);
     },
-    ingestReport: async (envelope) => {
+    ingestReport: async (envelope, options) => {
       const incoming = checkIncoming(envelope);
       if (incoming.stored) return incoming.stored;
       const reportId = envelope.report.reportId;
@@ -1714,7 +1728,7 @@ function composeRuntime(
           const current = checkIncoming(envelope);
           if (current.stored) return current.stored;
           try {
-            const report = await rawApp.ingestReport(envelope);
+            const report = await rawApp.ingestReport(envelope, options);
             failedReports.delete(incoming.digest);
             return report;
           } catch (error) {
@@ -2194,6 +2208,7 @@ interface ParsedArguments {
   readonly configPath: string | null;
   readonly reportPath: string | null;
   readonly socketPath: string | null;
+  readonly queueRef: string | null;
 }
 
 function parseArguments(argv: readonly string[]): ParsedArguments | null {
@@ -2204,6 +2219,7 @@ function parseArguments(argv: readonly string[]): ParsedArguments | null {
   let configPath: string | null = null;
   let reportPath: string | null = null;
   let socketPath: string | null = null;
+  let queueRef: string | null = null;
   for (let index = 0; index < rest.length; index += 1) {
     const argument = rest[index]!;
     if (argument === '--config') {
@@ -2220,6 +2236,20 @@ function parseArguments(argv: readonly string[]): ParsedArguments | null {
       if (value === undefined || value.startsWith('--') || reportPath !== null)
         return null;
       reportPath = value;
+      index += 1;
+    } else if (
+      argument === '--queue-ref' &&
+      (command === 'ingest' || command === 'submit')
+    ) {
+      const value = rest[index + 1];
+      if (
+        value === undefined ||
+        value.startsWith('--') ||
+        queueRef !== null ||
+        !isPromotionQueueRef(value)
+      )
+        return null;
+      queueRef = value;
       index += 1;
     } else if (argument === '--socket' && command === 'submit') {
       const value = rest[index + 1];
@@ -2239,7 +2269,23 @@ function parseArguments(argv: readonly string[]): ParsedArguments | null {
     (command === 'ingest' && reportPath === null)
   )
     return null;
-  return { command, configPath, reportPath, socketPath };
+  return { command, configPath, reportPath, socketPath, queueRef };
+}
+
+/**
+ * Encode one handoff body. A direct envelope keeps its exact protected bytes; a
+ * queue ingestion adds only the operator-selected ref, which the service
+ * re-verifies against GitHub before storing anything.
+ */
+function handoffPayload(
+  bytes: Uint8Array,
+  queueRef: string | null,
+): Uint8Array {
+  if (queueRef === null) return bytes;
+  const envelope: unknown = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+  );
+  return new TextEncoder().encode(JSON.stringify({ envelope, queueRef }));
 }
 
 function bunServerFactory(options: {
@@ -2336,12 +2382,22 @@ async function startHandoff(
       // Authenticate before entering the serialized queue. Rejection here must
       // never consume queue position, branch reads or GitHub capacity.
       let envelope: PromotionReportEnvelope;
+      let queueRef: string | undefined;
       try {
-        envelope = JSON.parse(
+        const parsed: unknown = JSON.parse(
           new TextDecoder('utf-8', { fatal: true }).decode(
             Buffer.concat(chunks, size),
           ),
+        );
+        const wrapped = isPlainObject(parsed) && 'envelope' in parsed;
+        envelope = (
+          wrapped ? parsed.envelope : parsed
         ) as PromotionReportEnvelope;
+        if (wrapped && parsed.queueRef !== undefined) {
+          if (typeof parsed.queueRef !== 'string')
+            throw new Error('invalid queue ref');
+          queueRef = parsed.queueRef;
+        }
         runtime.app.verifyIncomingEnvelope(envelope);
       } catch {
         socket.end(JSON.stringify({ status: 'rejected' }));
@@ -2349,7 +2405,10 @@ async function startHandoff(
       }
       const task = (async () => {
         try {
-          const report = await runtime.app.ingestReport(envelope);
+          const report = await runtime.app.ingestReport(
+            envelope,
+            queueRef === undefined ? undefined : { queueRef },
+          );
           socket.end(
             JSON.stringify({ status: 'ingested', reportId: report.reportId }),
           );
@@ -2709,7 +2768,10 @@ export async function runPromotionServiceCli(
         true,
       );
       checkSubmitSocket(parsed.socketPath!);
-      const reportId = await sendSocket(parsed.socketPath!, bytes);
+      const reportId = await sendSocket(
+        parsed.socketPath!,
+        handoffPayload(bytes, parsed.queueRef),
+      );
       stdout(JSON.stringify({ status: 'ingested', reportId }));
       return 0;
     } catch {
@@ -2738,7 +2800,10 @@ export async function runPromotionServiceCli(
       if (running) {
         const path = handoffPath(config.sqlitePath);
         checkHandoffSocket(path);
-        reportId = await sendSocket(path, bytes);
+        reportId = await sendSocket(
+          path,
+          handoffPayload(bytes, parsed.queueRef),
+        );
       } else {
         // Lock acquisition in createRuntime closes the race with service startup.
         const runtime = createRuntime(config);
@@ -2746,7 +2811,14 @@ export async function runPromotionServiceCli(
           const envelope = JSON.parse(
             new TextDecoder('utf-8', { fatal: true }).decode(bytes),
           ) as PromotionReportEnvelope;
-          reportId = (await runtime.app.ingestReport(envelope)).reportId;
+          reportId = (
+            await runtime.app.ingestReport(
+              envelope,
+              parsed.queueRef === null
+                ? undefined
+                : { queueRef: parsed.queueRef },
+            )
+          ).reportId;
         } finally {
           runtime.close();
         }

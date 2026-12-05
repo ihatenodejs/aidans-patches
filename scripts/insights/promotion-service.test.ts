@@ -1440,6 +1440,9 @@ describe('createPromotionRuntime', () => {
     let stored = false;
     let revoked = false;
     let ingestCalls = 0;
+    const ingestOptions: Array<
+      Parameters<PromotionServiceApp['ingestReport']>[1]
+    > = [];
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const reconcileStarted = Promise.withResolvers<void>();
@@ -1451,8 +1454,9 @@ describe('createPromotionRuntime', () => {
         verifyIncomingEnvelope() {
           if (revoked) throw new Error('SIGNER_REVOKED');
         },
-        async ingestReport() {
+        async ingestReport(_envelope, options) {
           ingestCalls += 1;
+          ingestOptions.push(options);
           started.resolve();
           await release.promise;
           stored = true;
@@ -1474,8 +1478,10 @@ describe('createPromotionRuntime', () => {
       },
     );
     try {
-      const first = runtime.app.ingestReport(envelope);
+      const queueRef = 'refs/heads/gh-readonly-queue/main/pr-1-dev';
+      const first = runtime.app.ingestReport(envelope, { queueRef });
       await started.promise;
+      expect(ingestOptions).toEqual([{ queueRef }]);
       await expect(runtime.app.ingestReport(envelope)).rejects.toThrow(
         'REPORT_INGESTION_IN_PROGRESS',
       );
@@ -2687,6 +2693,49 @@ describe('runPromotionServiceCli', () => {
     expect(cancelled).toBe(true);
   });
 
+  test('ingest forwards only a validated queue ref to the app', async () => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'prq-')));
+    const reportPath = join(directory, 'report.json');
+    writeFileSync(reportPath, '{"value":"valid"}', { mode: 0o600 });
+    const { runtime } = fakeRuntime();
+    const queueRef = 'refs/heads/gh-readonly-queue/main/pr-42-feature';
+    const seen: Array<Parameters<PromotionServiceApp['ingestReport']>[1]> = [];
+    runtime.app.ingestReport = async (_envelope, options) => {
+      seen.push(options);
+      return { reportId: 'rpt-cli' } as PromotionReportRecord;
+    };
+    const run = (queueRefValue?: string) =>
+      runPromotionServiceCli(
+        [
+          'ingest',
+          '--config',
+          'config',
+          '--report',
+          reportPath,
+          ...(queueRefValue === undefined
+            ? []
+            : ['--queue-ref', queueRefValue]),
+        ],
+        {
+          stdout: () => {},
+          stderr: () => {},
+          loadConfig: () => runtime.config,
+          createRuntime: () => runtime,
+        },
+      );
+    try {
+      expect(await run(queueRef)).toBe(0);
+      expect(seen).toEqual([{ queueRef }]);
+      expect(await run()).toBe(0);
+      expect(seen[1]).toBeUndefined();
+      expect(await run('refs/heads/dev')).toBe(2);
+      expect(await run('refs/heads/gh-readonly-queue/dev/pr-1-dev')).toBe(2);
+      expect(seen).toHaveLength(2);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test('local handoff forwards reports to the service and fails closed on unsafe paths', async () => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), 'ph-')));
     const sqlitePath = join(directory, 'db');
@@ -2697,8 +2746,10 @@ describe('runPromotionServiceCli', () => {
     const { runtime: original } = fakeRuntime();
     const runtime = { ...original, config: { ...original.config, sqlitePath } };
     let attempts = 0;
-    runtime.app.ingestReport = async (envelope) => {
+    const seenQueueRefs: Array<string | undefined> = [];
+    runtime.app.ingestReport = async (envelope, options) => {
       attempts += 1;
+      seenQueueRefs.push(options?.queueRef);
       if (
         !envelope ||
         typeof envelope !== 'object' ||
@@ -2733,17 +2784,41 @@ describe('runPromotionServiceCli', () => {
           },
         },
       );
+    const queueRef = 'refs/heads/gh-readonly-queue/main/pr-42-feature';
+    const ingestQueue = () =>
+      runPromotionServiceCli(
+        [
+          'ingest',
+          '--config',
+          'config',
+          '--report',
+          reportPath,
+          '--queue-ref',
+          queueRef,
+        ],
+        {
+          stdout: () => {},
+          stderr: () => {},
+          loadConfig: () => runtime.config,
+          createRuntime: () => {
+            throw new Error('must not open a second writer');
+          },
+        },
+      );
     try {
       await ready.promise;
       writeFileSync(reportPath, '{"value":"valid"}', { mode: 0o600 });
       expect(await ingest()).toBe(0);
       expect(await ingest()).toBe(0);
       expect(attempts).toBe(2);
+      expect(await ingestQueue()).toBe(0);
+      expect(attempts).toBe(3);
+      expect(seenQueueRefs).toEqual([undefined, undefined, queueRef]);
       writeFileSync(reportPath, '{"value":"invalid"}');
       expect(await ingest()).toBe(2);
       writeFileSync(reportPath, '{');
       expect(await ingest()).toBe(2);
-      expect(attempts).toBe(3);
+      expect(attempts).toBe(4);
       chmodSync(reportPath, 0o644);
       expect(await ingest()).toBe(2);
       chmodSync(reportPath, 0o600);

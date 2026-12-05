@@ -401,8 +401,10 @@ succeeds only when a stored real-approval report matches that exact synthetic
 candidate/base, its production provider, fingerprint, live human approval and
 permission, and prerequisites for the group head all verify under the serialized
 writer. Missing or ambiguous reports publish failure; in-flight prerequisites
-publish `in_progress`. Synthetic report ingestion is not yet wired, so the real
-artifact path remains unavailable.
+publish `in_progress`. A synthetic report can be ingested only with an explicit
+`--queue-ref`; the service independently verifies the sole canonical PR,
+two-parent group binding, queue/main refs and signed report before storing it.
+No synthetic report has been produced against a real provider.
 
 ## Required external protections
 
