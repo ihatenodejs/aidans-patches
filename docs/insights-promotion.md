@@ -169,6 +169,20 @@ The App is a write transport, not an approver: it writes check runs, issues and
 pull request comments/branches only. Do not give it merge, release, deploy or
 protected-branch write authority.
 
+Create the App through GitHub's manifest flow without printing secrets:
+
+```bash
+bun scripts/insights/github-app-setup.ts create --repo ihatenodejs/aidans-patches
+# install the App for the single repository, then:
+bun scripts/insights/github-app-setup.ts discover
+```
+
+The script writes the App ID, private key path, webhook secret path and
+installation ID under `~/.config/insights-promotion/` at mode `0600`. It does
+not configure a webhook URL, install the App, or activate any check. A webhook
+endpoint and the remaining deployment secrets are still required before the
+service can receive events.
+
 ### Promotion app (dashboard and gate)
 
 `PromotionApp` requires:
