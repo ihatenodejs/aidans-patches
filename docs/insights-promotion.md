@@ -1,14 +1,12 @@
 # Insights promotion gate: implementation and configuration
 
-Status: **partial implementation; not ready to deploy or enforce**. The
-repository contains report and GitHub App components, authenticated build
-artifact verification, and a single-instance webhook service with local report
-ingestion and periodic reconciliation. Production report generation and
-automated ingestion remain incomplete; the production OMP adapter is blocked.
-No host, credential, workflow or webhook endpoint executes this code. The
-GitHub App is installed for the single repository with the expected
-permissions, but its webhook is not connected to a deployed service. No merge
-or approval has been performed through it.
+Status: **observe-only deployment; not ready to enforce**. The repository
+contains report and GitHub App components, authenticated build artifact
+verification, and a single-instance webhook service with local report ingestion
+and periodic reconciliation. The service is deployed on `ovh` at
+`https://gate.patch.p0ntus.com`; the GitHub App webhook is connected and a
+signed synthetic push was accepted. Production report generation remains
+blocked, no report exists, and no merge or approval has been performed.
 
 Canonical policy is in [`../insights/AGENTS.md`](../insights/AGENTS.md) and
 [`../.github/AGENTS.md`](../.github/AGENTS.md); proposed repository protections
@@ -481,15 +479,15 @@ identified these additional implementation blockers:
   credential, sandbox/OS-isolation verification or benchmark authorization
   exists, so no real-approval report can be produced. Only offline fixture and
   controlled-test paths are exercisable, and those reports are not approvable.
-- **Service execution:** the service can be run locally, but no host, public
-  webhook endpoint, secret or deployed systemd unit exists, and it has not been
-  executed against GitHub. Publication is serialized only in-process and
-  requires a deployment-enforced single instance with overlap drain. Template-only
-  units and the operator runbook are in
-  [`deploy-insights-promotion.md`](deploy-insights-promotion.md); they are not
-  installed or enabled.
-- **Live workflow:** no workflow calls these modules, no webhook endpoint is
-  publicly served, and no live GitHub Actions or runner execution has occurred.
+- **Service execution:** an observe-only systemd service is running on `ovh`
+  behind the existing reverse proxy at `https://gate.patch.p0ntus.com`. The
+  public health endpoint returns `ok`, and a signed synthetic push was accepted
+  and reconciled to `REPORT_MISSING`. No report exists and the service is not
+  enforcing. Publication remains serialized only in-process and requires a
+  deployment-enforced single instance with overlap drain.
+- **Live workflow:** the GitHub App webhook is connected, but no production
+  workflow or provider run has produced a report. A synthetic push exercised
+  signature verification and dispatch; it is not a live GitHub delivery.
 - **Repository protections:** no ruleset, required check, merge queue or
   strict-up-to-date setting is applied. No deployment environment or secret has
   been configured.
