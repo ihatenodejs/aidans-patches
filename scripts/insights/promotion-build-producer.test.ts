@@ -116,7 +116,7 @@ function fixture() {
       },
     },
   };
-  return { repo, directory, options, publicKeyPem, candidate };
+  return { repo, directory, options, publicKeyPem, candidate, base };
 }
 
 describe('operator build package producer', () => {
@@ -160,6 +160,69 @@ describe('operator build package producer', () => {
     ).toThrow();
     expect(() => producePromotionBuild(options)).toThrow();
     expect(readdirSync(options.outputDirectory)).toEqual([candidate]);
+  });
+
+  test('attests separately supplied base outputs with the existing revision binding', () => {
+    const { options, publicKeyPem, candidate, base } = fixture();
+    const path = producePromotionBuild({ ...options, mode: 'base' });
+    expect(path).toBe(join(options.outputDirectory, base));
+    const input = {
+      enrollment: { target, publicKeyPem },
+      statement: JSON.parse(readFileSync(join(path, 'statement.json'), 'utf8')),
+      signatureBase64: readFileSync(join(path, 'signature.txt'), 'utf8').trim(),
+      bundleBytes: readFileSync(join(path, 'bundle.mpp')),
+      metadataBytes: readFileSync(join(path, 'metadata.json')),
+      targetBindingBytes: readFileSync(join(path, 'binding.json')),
+      expectedTarget: target,
+      expectedCandidateRevision: base,
+    };
+    expect(verifyPromotionBuildArtifacts(input).candidateRevision).toBe(base);
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        expectedCandidateRevision: candidate,
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        expectedTarget: { ...target, repository: 'other/repo' },
+      }),
+    ).toThrow();
+    expect(() =>
+      verifyPromotionBuildArtifacts({
+        ...input,
+        targetBindingBytes: Buffer.from('{}'),
+      }),
+    ).toThrow();
+    expect(() => producePromotionBuild({ ...options, mode: 'base' })).toThrow();
+    expect(readdirSync(options.outputDirectory)).toEqual([base]);
+  });
+
+  test('rejects a mismatched pin, moved base, and binding for another target', () => {
+    const { options, repo } = fixture();
+    const baseOptions = { ...options, mode: 'base' as const };
+    expect(() =>
+      producePromotionBuild({
+        ...baseOptions,
+        derivation: {
+          ...options.derivation,
+          expectedBaseRevision: 'a'.repeat(40),
+        },
+      }),
+    ).toThrow();
+    const binding = JSON.parse(readFileSync(options.bindingFile, 'utf8'));
+    writeFileSync(
+      options.bindingFile,
+      canonicalJson({ ...binding, repository: 'other/repo' }),
+    );
+    expect(() => producePromotionBuild(baseOptions)).toThrow();
+    writeFileSync(options.bindingFile, canonicalJson(binding));
+    repo.checkout('main');
+    repo.write('patches/source.kt', 'new main');
+    repo.commit('move main');
+    expect(() => producePromotionBuild(baseOptions)).toThrow();
+    expect(readdirSync(options.outputDirectory)).toEqual([]);
   });
 
   test('rejects missing, tampered, mismatched and insecure inputs without partial output', () => {

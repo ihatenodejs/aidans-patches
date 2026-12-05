@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { createHmac, generateKeyPairSync } from 'node:crypto';
+import {
+  createHmac,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -52,10 +58,12 @@ import type { GitHubFetch, GitHubPromotionClient } from './promotion-github';
 import type { GitHubCheckRun } from './promotion-github';
 import type { SynchronousPromotionValidatorAdapter } from './promotion-inputs';
 import type { DerivedPromotionCandidateInputs } from './promotion-inputs';
+import { PROMOTION_BUILD_ATTESTATION_DOMAIN } from './promotion-inputs';
 import {
   buildPromotionReport,
   promotionReportDigest,
   type PromotionInput,
+  type PromotionTarget,
   type PromotionValidationResult,
 } from '../../tools/insights-review/src/promotion-report';
 import { sha256Hex } from '../../tools/insights-review/src/paths';
@@ -894,6 +902,59 @@ describe('PromotionService HTTP surface', () => {
     expect(response.status).toBe(202);
     expect(calls.webhook).toHaveLength(1);
     expect(calls.push).toHaveLength(0);
+  });
+
+  test('merge_group events delegate to the gate app, not push detection', async () => {
+    const { service, calls } = makeService();
+    const body = JSON.stringify({
+      action: 'checks_requested',
+      merge_group: {
+        head_ref: 'refs/heads/gh-readonly-queue/main/pr-42-feature',
+        head_sha: 'c'.repeat(40),
+        base_ref: 'refs/heads/main',
+        base_sha: 'd'.repeat(40),
+      },
+      repository: { full_name: REPOSITORY },
+    });
+    const response = await service.fetch(
+      webhookRequest(body, {}, 'merge_group'),
+    );
+    expect(response.status).toBe(202);
+    expect(calls.webhook).toHaveLength(1);
+    expect(calls.push).toHaveLength(0);
+  });
+
+  test('rejects a published success that contradicts a failed gate', async () => {
+    const { service } = makeService({
+      overrides: {
+        app: {
+          async handleWebhook() {
+            return webhookResult({
+              status: 'processed',
+              gate: gateResult({
+                gateStatus: 'failure',
+                reason: 'LEASE_LOST',
+                check: {
+                  checkRunId: 1,
+                  headSha: 'a'.repeat(40),
+                  status: 'completed',
+                  conclusion: 'success',
+                  created: false,
+                },
+              }),
+            });
+          },
+        },
+      },
+    });
+    const response = await service.fetch(
+      webhookRequest('{}', {}, 'issue_comment'),
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      status: 'error',
+      reason: 'CHECK_PUBLICATION_UNAVAILABLE',
+    });
   });
 
   test.each([
@@ -1961,6 +2022,53 @@ describe('createPromotionCurrentStateResolver', () => {
   } as unknown as DerivedPromotionCandidateInputs;
   const config = runtimeConfig();
 
+  function writeSignedBuild(
+    root: string,
+    directoryRevision: string,
+    privateKey: KeyObject,
+    statementRevision = directoryRevision,
+    statementTarget: PromotionTarget = target,
+  ) {
+    const directory = join(root, directoryRevision);
+    mkdirSync(directory, { mode: 0o700 });
+    const bundle = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x01]);
+    const metadata = Buffer.from(JSON.stringify({ version: '1.2.3' }));
+    const binding = Buffer.from(
+      JSON.stringify({
+        channel: statementTarget.channel,
+        metadataSha256: sha256Hex(metadata),
+        metadataVersion: '1.2.3',
+      }),
+    );
+    const statement = {
+      schemaVersion: 1,
+      target: statementTarget,
+      candidateRevision: statementRevision,
+      bundle: {
+        path: 'patches.mpp',
+        version: '1.2.3',
+        sha256: sha256Hex(bundle),
+      },
+      metadata: { path: 'patches-list.json', sha256: sha256Hex(metadata) },
+      targetBinding: { path: 'binding.json', sha256: sha256Hex(binding) },
+    };
+    const signature = sign(
+      null,
+      Buffer.from(
+        PROMOTION_BUILD_ATTESTATION_DOMAIN + canonicalJson(statement),
+      ),
+      privateKey,
+    ).toString('base64');
+    for (const [name, bytes] of [
+      ['statement.json', JSON.stringify(statement)],
+      ['signature.txt', signature],
+      ['bundle.mpp', bundle],
+      ['metadata.json', metadata],
+      ['binding.json', binding],
+    ] as const)
+      writeFileSync(join(directory, name), bytes, { mode: 0o600 });
+  }
+
   function reportFor(overrides: Record<string, unknown> = {}) {
     return buildPromotionReport({
       target,
@@ -2036,6 +2144,8 @@ describe('createPromotionCurrentStateResolver', () => {
     const directory = mkdtempSync(join(tmpdir(), 'promotion-artifacts-'));
     const revisionDirectory = join(directory, DEV);
     mkdirSync(revisionDirectory, { mode: 0o700 });
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    writeSignedBuild(directory, MAIN, privateKey);
     for (const [name, contents] of [
       ['statement.json', '{}'],
       ['signature.txt', 'signature'],
@@ -2049,7 +2159,10 @@ describe('createPromotionCurrentStateResolver', () => {
     const resolver = createPromotionCurrentStateResolver(
       runtimeConfig({
         buildArtifactDirectory: directory,
-        buildEnrollment: { target, publicKeyPem: 'public key' },
+        buildEnrollment: {
+          target,
+          publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }),
+        },
       }),
       {
         validator,
@@ -2082,6 +2195,135 @@ describe('createPromotionCurrentStateResolver', () => {
         join(revisionDirectory, 'binding.json'),
       );
       await expect(resolver(input)).rejects.toThrow();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects missing, mismatched, or tampered base packages', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'promotion-base-artifacts-'));
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    writeSignedBuild(directory, DEV, privateKey);
+    const record = recordFor(reportFor());
+    let derivedCalls = 0;
+    const resolver = createPromotionCurrentStateResolver(
+      runtimeConfig({
+        buildArtifactDirectory: directory,
+        buildEnrollment: {
+          target,
+          publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }),
+        },
+      }),
+      {
+        validator,
+        getReport: () => record,
+        listReports: () => [record],
+        deriveInputs: () => {
+          derivedCalls++;
+          return derived;
+        },
+      },
+    );
+    const input = {
+      repository: REPOSITORY,
+      candidateBranch: 'dev',
+      candidateRevision: DEV,
+      baseBranch: 'main',
+      baseRevision: MAIN,
+      reportId: record.reportId,
+    };
+    const replaceBase = (
+      revision: string,
+      baseTarget: PromotionTarget = target,
+    ) => {
+      rmSync(join(directory, MAIN), { recursive: true, force: true });
+      writeSignedBuild(directory, MAIN, privateKey, revision, baseTarget);
+    };
+    try {
+      await expect(resolver(input)).rejects.toThrow();
+      replaceBase(DEV);
+      await expect(resolver(input)).rejects.toThrow('revision');
+      replaceBase(MAIN, { ...target, repository: 'other/repo' });
+      await expect(resolver(input)).rejects.toThrow('target');
+      replaceBase(MAIN);
+      writeFileSync(
+        join(directory, MAIN, 'signature.txt'),
+        Buffer.alloc(64).toString('base64'),
+      );
+      await expect(resolver(input)).rejects.toThrow('signature');
+      replaceBase(MAIN);
+      writeFileSync(
+        join(directory, MAIN, 'metadata.json'),
+        '{"version":"changed"}',
+      );
+      await expect(resolver(input)).rejects.toThrow('bytes');
+      replaceBase(MAIN);
+      writeFileSync(join(directory, MAIN, 'bundle.mpp'), 'altered');
+      await expect(resolver(input)).rejects.toThrow('bytes');
+      replaceBase(MAIN);
+      writeFileSync(join(directory, MAIN, 'binding.json'), '{}');
+      await expect(resolver(input)).rejects.toThrow('bytes');
+      expect(derivedCalls).toBe(0);
+      replaceBase(MAIN);
+      await resolver(input);
+      expect(derivedCalls).toBe(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('preserves no-delta and moved-ref rejection with a signed base package', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'promotion-refs-'));
+    const checkout = join(directory, 'checkout');
+    const artifacts = join(directory, 'artifacts');
+    mkdirSync(checkout, { mode: 0o700 });
+    mkdirSync(artifacts, { mode: 0o700 });
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: checkout, stdio: 'pipe' })
+        .toString()
+        .trim();
+    try {
+      git('init', '-q', '-b', 'fixture');
+      git('config', 'user.name', 'Fixture');
+      git('config', 'user.email', 'fixture@example.invalid');
+      writeFileSync(join(checkout, 'file.txt'), 'base');
+      git('add', 'file.txt');
+      git('commit', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD');
+      git('branch', '-f', 'main', base);
+      git('branch', '-f', 'dev', base);
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      writeSignedBuild(artifacts, base, privateKey);
+      const resolver = createPromotionCurrentStateResolver(
+        runtimeConfig({
+          buildArtifactDirectory: artifacts,
+          buildEnrollment: {
+            target,
+            publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }),
+          },
+          derivation: { ...config.derivation, repositoryRoot: checkout },
+        }),
+        { validator, getReport: () => null, listReports: () => [] },
+      );
+      const input = {
+        repository: REPOSITORY,
+        candidateBranch: 'dev',
+        candidateRevision: base,
+        baseBranch: 'main',
+        baseRevision: base,
+        reportId: null,
+      };
+      await expect(resolver(input)).rejects.toMatchObject({
+        code: 'NO_CANDIDATE_DELTA',
+      });
+      writeFileSync(join(checkout, 'file.txt'), 'next');
+      git('add', 'file.txt');
+      git('commit', '-qm', 'next');
+      const next = git('rev-parse', 'HEAD');
+      git('branch', '-f', 'main', next);
+      await expect(resolver(input)).rejects.toMatchObject({
+        code: 'REF_MOVED',
+      });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

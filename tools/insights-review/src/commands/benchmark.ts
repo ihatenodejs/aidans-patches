@@ -87,6 +87,7 @@ import { assertSafeRootPath, isPlainObject, sha256Hex } from '../paths';
 import { canonicalJson } from '../publisher';
 import { SANDBOX_PROBE_LIMITATION } from '../sandbox-probe';
 import type { SandboxProbeReport, WorkerProfilePaths } from '../sandbox-probe';
+import { loadLinuxHandoffOperatorConfig } from '../provider/linux-handoff-config';
 import { buildWorkerSandboxProfile } from '../provider/sandbox-profile';
 import type {
   EvidenceIndexEntry,
@@ -2132,6 +2133,7 @@ export async function benchmarkCommand(
       '--case',
       '--role',
       '--selector',
+      '--linux-handoff-config',
     ],
     flags: ['--authorize-real-execution'],
   });
@@ -2147,6 +2149,12 @@ export async function benchmarkCommand(
     );
   }
   const mode: 'smoke' | 'collect' | 'finalize' | 'attended-smoke' = modeValue;
+  const linuxConfigPath = options.values.get('--linux-handoff-config');
+  if (linuxConfigPath !== undefined && mode !== 'attended-smoke') {
+    throw new UsageError(
+      '--linux-handoff-config is only valid for attended-smoke',
+    );
+  }
   // The benchmark command demands an explicit config: the operator approval
   // record, provider chains and budget limits must be chosen deliberately.
   const configPath = requiredValue(options, '--config');
@@ -2210,6 +2218,13 @@ export async function benchmarkCommand(
       );
     }
   }
+  if (linuxConfigPath !== undefined && config.provider.kind !== 'omp') {
+    throw new UsageError('--linux-handoff-config requires an omp provider');
+  }
+  const linuxHandoff =
+    linuxConfigPath === undefined
+      ? undefined
+      : loadLinuxHandoffOperatorConfig(linuxConfigPath);
 
   const authorized = options.flags.has('--authorize-real-execution');
   if (mode !== 'attended-smoke')
@@ -2370,10 +2385,14 @@ export async function benchmarkCommand(
     const member = members[0]!;
     const provider =
       config.provider.kind === 'omp'
-        ? await deps.createAttendedBrokerProvider(member.config, {
-            kind: 'operator-attended-benchmark',
-            authorizedAtIso: new Date(deps.nowMs()).toISOString(),
-          })
+        ? await deps.createAttendedBrokerProvider(
+            member.config,
+            {
+              kind: 'operator-attended-benchmark',
+              authorizedAtIso: new Date(deps.nowMs()).toISOString(),
+            },
+            linuxHandoff,
+          )
         : await deps.createFakeProvider();
     try {
       const execution = await runAttendedBenchmarkCase(

@@ -1,10 +1,21 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { cpSync, readFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import {
   assertPromotionReportMatchesDerivedInputs,
   createGitPromotionProducerResolver,
+  createPromotionReviewDispatchLog,
+  materializedDatasetComponents,
   createPromotionValidatorAdapter,
   derivePromotionCandidateInputs,
   derivePromotionCurrentState,
@@ -1355,5 +1366,131 @@ describe('promotion current state', () => {
     expect(changed.reviewedRelevantInputFingerprint).not.toBe(
       state.reviewedRelevantInputFingerprint,
     );
+  });
+});
+
+describe('promotion target coverage derivation', () => {
+  test('deduplicates compiled package/version targets and preserves wildcards', () => {
+    const repo = fixture('promotion-coverage-targets');
+    seed(repo);
+    devCandidate(repo);
+    const metadata = canonicalJson({
+      version: '1.2.3',
+      patches: [
+        {
+          name: 'Example',
+          category: null,
+          options: [],
+          compatiblePackages: [
+            {
+              packageName: 'com.example.app',
+              targets: [
+                { version: '1.2.3', versionCodes: null },
+                { version: null, versionCodes: null },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    repo.write(METADATA_PATH, metadata);
+    writeDataset(repo, metadata);
+    const binding = deriveTargetBindings(
+      loadDataset(join(repo.path, 'insights')),
+      parseMetadata(new TextEncoder().encode(metadata)),
+      TARGET.channel,
+      sha256Hex(metadata),
+    );
+    repo.write(
+      BINDING_PATH,
+      canonicalJson({
+        repository: REPOSITORY,
+        candidateBranch: TARGET.candidateBranch,
+        baseBranch: TARGET.baseBranch,
+        ...binding,
+      }),
+    );
+    repo.commit('declare compiled targets');
+
+    const derived = derivePromotionCandidateInputs(options(repo));
+    expect(derived.coverageTargets).toEqual([
+      { packageName: 'com.example.app', version: '1.2.3' },
+      { packageName: 'com.example.app', version: null },
+    ]);
+  });
+});
+
+describe('dataset materialization path safety', () => {
+  test('rejects escape, empty, dot and separator components before writing', () => {
+    expect(materializedDatasetComponents('apps/x/coverage.json')).toEqual([
+      'apps',
+      'x',
+      'coverage.json',
+    ]);
+    for (const unsafe of [
+      '../evil',
+      'apps/../../evil',
+      'apps//coverage.json',
+      'apps/./coverage.json',
+      'apps\\evil',
+      'apps/\0evil',
+    ])
+      expect(() => materializedDatasetComponents(unsafe)).toThrow(
+        /unsafe dataset tree path/,
+      );
+  });
+});
+
+describe('promotion dispatch log', () => {
+  test('appends canonical, owner-only dispatch records', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'insights-dispatch-'));
+    try {
+      const file = join(directory, 'dispatch.jsonl');
+      const log = createPromotionReviewDispatchLog(file);
+      const record = {
+        schemaVersion: 1 as const,
+        kind: 'insights-promotion-review-dispatch' as const,
+        taskKey: `tk-${'1'.repeat(32)}`,
+        packageName: 'com.example.app',
+        version: null,
+        wildcard: true,
+        packetDigest: sha256Hex('packet'),
+        semanticPacketDigest: sha256Hex('semantic-packet'),
+        proposalDigest: null,
+        verdictDigest: null,
+        decision: 'failed' as const,
+        reviewerModel: null,
+        reasons: ['no-target-evidence'],
+        target: { ...TARGET },
+        candidateRevision: 'a'.repeat(40),
+        baseRevision: 'b'.repeat(40),
+        coverageIdentity: sha256Hex('coverage'),
+        buildProvenance: 'controlled-test-git' as const,
+      };
+      log.append(record);
+      log.append({ ...record, taskKey: `tk-${'2'.repeat(32)}` });
+      const bytes = readFileSync(file);
+      expect(bytes.at(-1)).toBe(0x0a);
+      const lines = bytes.toString('utf8').trimEnd().split('\n');
+      expect(lines).toHaveLength(2);
+      expect(JSON.parse(lines[0]!)).toEqual(record);
+      expect(JSON.parse(lines[1]!)).toEqual({
+        ...record,
+        taskKey: `tk-${'2'.repeat(32)}`,
+      });
+
+      const insecure = join(directory, 'insecure.jsonl');
+      writeFileSync(insecure, '');
+      chmodSync(insecure, 0o644);
+      const insecureLog = createPromotionReviewDispatchLog(insecure);
+      expect(() => insecureLog.append(record)).toThrow(/not protected/);
+
+      const link = join(directory, 'link.jsonl');
+      symlinkSync(file, link);
+      const linkLog = createPromotionReviewDispatchLog(link);
+      expect(() => linkLog.append(record)).toThrow(/not protected/);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

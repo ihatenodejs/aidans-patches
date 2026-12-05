@@ -588,6 +588,101 @@ describe('REST transport', () => {
     });
   });
 
+  test('reads and deduplicates every merge-queue page', async () => {
+    let graphqlCalls = 0;
+    const h = harness((call) => {
+      if (call.method !== 'POST' || call.url !== `${GITHUB_API_ORIGIN}/graphql`)
+        return undefined;
+      graphqlCalls += 1;
+      expect(authorizationBearer(call)).toBe(validToken);
+      const body = JSON.parse(call.body ?? '{}') as {
+        variables: {
+          owner: string;
+          name: string;
+          branch: string;
+          cursor?: string;
+        };
+      };
+      expect(body.variables.owner).toBe('owner');
+      expect(body.variables.name).toBe('repo');
+      expect(body.variables.branch).toBe('main');
+      if (graphqlCalls === 1) {
+        expect(body.variables.cursor).toBeUndefined();
+        return responseJson({
+          data: {
+            repository: {
+              mergeQueue: {
+                entries: {
+                  nodes: [{ headCommit: { oid: headSha } }],
+                  pageInfo: { hasNextPage: true, endCursor: 'page-2' },
+                },
+              },
+            },
+          },
+        });
+      }
+      if (graphqlCalls === 2) {
+        expect(body.variables.cursor).toBe('page-2');
+        return responseJson({
+          data: {
+            repository: {
+              mergeQueue: {
+                entries: {
+                  nodes: [
+                    { headCommit: { oid: otherSha } },
+                    { headCommit: { oid: headSha } },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        });
+      }
+      return responseJson({
+        data: { repository: { mergeQueue: null } },
+      });
+    });
+
+    expect(await h.client.getMergeQueueEntryShas('main')).toEqual([
+      headSha,
+      otherSha,
+    ]);
+    expect(await h.client.getMergeQueueEntryShas('main')).toEqual([]);
+
+    const degraded = harness(() =>
+      responseJson({ errors: [{ message: 'unavailable' }] }),
+    );
+    const error = await rejection(
+      degraded.client.getMergeQueueEntryShas('main'),
+    );
+    if (!(error instanceof GitHubProtocolError)) throw error;
+  });
+
+  test('fails closed instead of returning a truncated merge queue', async () => {
+    let page = 0;
+    const h = harness((call) => {
+      if (call.method !== 'POST' || call.url !== `${GITHUB_API_ORIGIN}/graphql`)
+        return undefined;
+      page += 1;
+      return responseJson({
+        data: {
+          repository: {
+            mergeQueue: {
+              entries: {
+                nodes: [{ headCommit: { oid: headSha } }],
+                pageInfo: { hasNextPage: true, endCursor: `page-${page}` },
+              },
+            },
+          },
+        },
+      });
+    });
+    const error = await rejection(h.client.getMergeQueueEntryShas('main'));
+    if (!(error instanceof GitHubProtocolError)) throw error;
+    expect(page).toBe(20);
+  });
+
   test('surfaces HTTP failures without leaking the token or response body', async () => {
     const leakedBody = `${validToken} should not be logged`;
     const h = harness((call) => {
@@ -1230,6 +1325,36 @@ describe('webhook signatures and payloads', () => {
       repository,
     });
     expect(pr.payload.pullRequest.base.ref).toBe('main');
+  });
+
+  test('parses a signed merge_group delivery without trusting its SHAs', () => {
+    const body = JSON.stringify({
+      action: 'checks_requested',
+      merge_group: {
+        head_ref: 'refs/heads/gh-readonly-queue/main/pr-42-feature',
+        head_sha: headSha,
+        base_ref: 'refs/heads/main',
+        base_sha: baseSha,
+      },
+      repository: { full_name: repository },
+      sender: { id: 1, login: 'maintainer', type: 'User' },
+    });
+    const parsed = parseWebhookDelivery({
+      secret: webhookSecret,
+      headers: webhookHeaders('merge_group', body),
+      rawBody: body,
+      repository,
+    });
+    if (parsed.event !== 'merge_group')
+      throw new Error('Expected a merge_group event');
+    expect(parsed.payload.action).toBe('checks_requested');
+    expect(parsed.payload.mergeGroup).toEqual({
+      headRef: 'refs/heads/gh-readonly-queue/main/pr-42-feature',
+      headSha,
+      baseRef: 'refs/heads/main',
+      baseSha,
+    });
+    expect(parsed.payload.repository.fullName).toBe(repository);
   });
 
   test('rejects tampered signatures, secrets, and missing headers', () => {

@@ -1784,7 +1784,39 @@ static int probe_guard(struct guard_config *config) {
   return result;
 }
 
+/*
+ * Sudo may invoke this fixed entry as the worker identity. Establish
+ * no_new_privs before executing the handoff supervisor, so neither it nor a
+ * subsequently executed guard/runtime can gain privilege from file metadata.
+ * This mode is not setuid and does not choose or change identities.
+ */
+static int handoff_exec(int argc, char **argv) {
+  uid_t real_uid, effective_uid, saved_uid;
+  gid_t real_gid, effective_gid, saved_gid;
+  struct __user_cap_header_struct header = {
+      .version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
+  struct __user_cap_data_struct caps[2] = {{0}, {0}};
+  if (argc != 4 || argv[2][0] != '/' || argv[3][0] != '/' ||
+      getresuid(&real_uid, &effective_uid, &saved_uid) != 0 ||
+      getresgid(&real_gid, &effective_gid, &saved_gid) != 0 ||
+      real_uid == 0 || real_uid != effective_uid || real_uid != saved_uid ||
+      real_gid == 0 || real_gid != effective_gid || real_gid != saved_gid ||
+      syscall(SYS_capget, &header, caps) != 0 ||
+      caps[0].effective || caps[0].permitted || caps[0].inheritable ||
+      caps[1].effective || caps[1].permitted || caps[1].inheritable ||
+      prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+    guard_log("cannot establish unprivileged handoff identity");
+    return GUARD_DIE_USAGE;
+  }
+  char *const args[] = {argv[2], argv[3], "--linux-handoff-worker", NULL};
+  execv(argv[2], args);
+  guard_log("cannot execute handoff supervisor");
+  return GUARD_EXIT_INTERNAL;
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "--handoff-exec") == 0)
+    return handoff_exec(argc, argv);
   struct guard_config config;
   memset(&config, 0, sizeof(config));
   config.probe = false;

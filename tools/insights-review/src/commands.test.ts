@@ -6,6 +6,7 @@ import {
   readFileSync,
   readdirSync,
   statSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -451,6 +452,7 @@ interface OverrideOptions {
   createFakeProvider?: CommandDeps['createFakeProvider'];
   createOmpProvider?: CommandDeps['createOmpProvider'];
   createOmpBenchmarkProvider?: CommandDeps['createOmpBenchmarkProvider'];
+  createAttendedBrokerProvider?: CommandDeps['createAttendedBrokerProvider'];
   runWorkerProfileProbe?: CommandDeps['runWorkerProfileProbe'];
 }
 
@@ -481,6 +483,9 @@ function overrides(
     ...(options.createOmpBenchmarkProvider === undefined
       ? {}
       : { createOmpBenchmarkProvider: options.createOmpBenchmarkProvider }),
+    ...(options.createAttendedBrokerProvider === undefined
+      ? {}
+      : { createAttendedBrokerProvider: options.createAttendedBrokerProvider }),
     ...(options.runWorkerProfileProbe === undefined
       ? {}
       : { runWorkerProfileProbe: options.runWorkerProfileProbe }),
@@ -2157,6 +2162,86 @@ async function privateBundleFixture(): Promise<BundleFixture> {
 let sharedBundle: Promise<BundleFixture> | null = null;
 
 describe('benchmark command', () => {
+  test('attended Linux CLI loads only a protected operator file and passes provision to the provider', async () => {
+    const fixture = benchmarkFixture();
+    fixture.config.provider.kind = 'omp';
+    const root = realpathSync(fixture.root);
+    const path = join(root, 'linux-handoff.json');
+    const provision = {
+      sudoPath: '/trusted/sudo',
+      runtimePath: '/trusted/bun',
+      handoffEntryPath: '/trusted/code/handoff.js',
+      guardPath: '/trusted/guard',
+      codeRoot: '/trusted/code',
+      workerEntryPath: '/trusted/code/worker.js',
+      brokerParentDirectory: '/trusted/broker',
+      workerUid: (process.getuid?.() ?? 1000) + 1,
+      workerGid: 1301,
+    };
+    writeFileSync(path, JSON.stringify(provision), { mode: 0o600 });
+    const spy = benchmarkProviderSpy(
+      'omp',
+      null,
+      null,
+      configuredSelectors(fixture),
+    );
+    const received: unknown[] = [];
+    const args = [
+      '--mode',
+      'attended-smoke',
+      '--authorize-real-execution',
+      '--case',
+      BENCHMARK_CASE_IDS[0]!,
+      '--role',
+      'extractor',
+      '--selector',
+      fixture.config.provider.roles.extractor.selector,
+      '--linux-handoff-config',
+      path,
+    ];
+    const result = await runBenchmarkCommand(fixture, args, {
+      createAttendedBrokerProvider: async (_config, _auth, linux) => {
+        received.push(linux);
+        return await spy.deps.createFakeProvider!();
+      },
+    });
+    expect(result.code).toBe(0);
+    const { brokerParentDirectory, ...linuxHandoff } = provision;
+    expect(received).toEqual([{ brokerParentDirectory, linuxHandoff }]);
+    expect(spy.calls).toHaveLength(1);
+
+    writeFileSync(
+      path,
+      JSON.stringify({ ...provision, apiKey: 'not-permitted' }),
+    );
+    const refused = await runBenchmarkCommand(fixture, args, {
+      createAttendedBrokerProvider: async () => {
+        throw new Error('provider must not be created');
+      },
+    });
+    expect(refused.code).toBe(1);
+    expect(JSON.stringify(refused)).not.toContain('not-permitted');
+    expect(spy.calls).toHaveLength(1);
+  });
+
+  test('Linux operator config is rejected outside attended smoke before it is read', async () => {
+    const fixture = benchmarkFixture();
+    const result = await runBenchmarkCommand(fixture, [
+      '--mode',
+      'smoke',
+      '--linux-handoff-config',
+      '/does-not-exist',
+    ]);
+    const unattended = await runBenchmarkCommand(fixture, [
+      '--mode',
+      'attended-smoke',
+      '--linux-handoff-config',
+      '/does-not-exist',
+    ]);
+    expect(unattended.code).toBe(2);
+    expect(result.code).toBe(2);
+  });
+
   test('attended smoke selects one case and configured primary without a gateable collection', async () => {
     const fixture = benchmarkFixture(true);
     const spy = benchmarkProviderSpy(

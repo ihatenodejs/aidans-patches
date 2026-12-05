@@ -43,6 +43,11 @@ import { resolveMistralBrokerCredential } from './mistral-broker-credentials';
 import { startMistralBroker, type MistralBroker } from './mistral-broker';
 import { MISTRAL_PROVIDER_ID } from './omp-mistral';
 import {
+  runLinuxHandoff,
+  validateLinuxHandoffProvision,
+  type LinuxHandoffOptions,
+} from './linux-handoff';
+import {
   BROKER_ENTRY_JOB_FILE,
   BROKER_ENTRY_RESULT_FILE,
   type BrokerEntryJobFile,
@@ -108,6 +113,13 @@ export interface AttendedBrokerProviderDeps {
   readonly modelsCachePath?: string;
   /** Test seam for the local auth database path. */
   readonly authStoragePath?: string;
+  /** Explicitly provisioned Linux identities, sudo policy and immutable code. */
+  readonly linuxHandoff?: Omit<
+    LinuxHandoffOptions,
+    'brokerSocketPath' | 'job' | 'timeoutMs' | 'signal'
+  >;
+  /** Offline test seam; production uses the real identity-changing handoff. */
+  readonly runLinuxHandoff?: typeof runLinuxHandoff;
 }
 
 /**
@@ -166,6 +178,21 @@ export async function createAttendedBrokerProvider(
     throw new Error('attended broker provider requires an omp config');
   }
   validateAttendedAuthorization(auth);
+  if (deps.linuxHandoff !== undefined && deps.runLinuxHandoff === undefined) {
+    validateLinuxHandoffProvision(deps.linuxHandoff);
+    if (deps.brokerParentDirectory === undefined)
+      throw new Error('Linux handoff requires a provisioned broker parent');
+    const parent = deps.brokerParentDirectory;
+    if (resolve(parent) !== parent || realpathSync(parent) !== parent)
+      throw new Error('invalid Linux broker parent');
+    const info = lstatSync(parent);
+    if (
+      !info.isDirectory() ||
+      info.uid !== process.getuid?.() ||
+      (info.mode & 0o022) !== 0
+    )
+      throw new Error('invalid Linux broker parent');
+  }
 
   const workspaceRoot =
     deps.workspaceRoot ?? realpathSync(join(import.meta.dir, '..', '..'));
@@ -258,11 +285,14 @@ export async function createAttendedBrokerProvider(
         ) {
           throw new Error('selected Mistral credential is empty');
         }
-        mkdirSync(requestedParent, { recursive: true, mode: 0o700 });
-        // Seatbelt and the broker's secure-parent check both compare real
-        // paths; resolve symlinked ancestors (for example macOS /var).
+        if (deps.linuxHandoff === undefined) {
+          mkdirSync(requestedParent, { recursive: true, mode: 0o700 });
+        }
+        // Linux requires an existing broker parent traversable by the worker.
         const brokerParentDirectory = realpathSync(requestedParent);
-        jobDir = mkdtempSync(join(brokerParentDirectory, 'job-'));
+        if (deps.linuxHandoff === undefined) {
+          jobDir = mkdtempSync(join(brokerParentDirectory, 'job-'));
+        }
         broker = await startBroker({
           model: model.id,
           apiKey: credential.apiKey,
@@ -270,6 +300,9 @@ export async function createAttendedBrokerProvider(
           parentDirectory: brokerParentDirectory,
           upstreamIdleTimeoutMs: null,
           signal: controller.signal,
+          ...(deps.linuxHandoff === undefined
+            ? {}
+            : { workerGroup: { gid: deps.linuxHandoff.workerGid } }),
         });
         // The broker closure owns the key now; close the credential database
         // before any worker exists.
@@ -281,6 +314,67 @@ export async function createAttendedBrokerProvider(
         credential = undefined;
 
         const socketPath = broker.socketPath;
+        if (deps.linuxHandoff !== undefined) {
+          const job: BrokerEntryJobFile = {
+            socketPath,
+            model: modelForWorkerJob(model),
+            selector,
+            request,
+            attended: true,
+          };
+          const running = (deps.runLinuxHandoff ?? runLinuxHandoff)({
+            ...deps.linuxHandoff,
+            brokerSocketPath: socketPath,
+            timeoutMs: wallTimeMs,
+            signal: controller.signal,
+            job,
+          });
+          let termination: WorkerTermination;
+          try {
+            const raced = await runWithinWallTime(
+              running,
+              wallTimeMs,
+              controller,
+            );
+            if (raced.kind === 'timeout') {
+              await awaitCleanup(running);
+              termination = { kind: 'timeout' };
+            } else if (
+              raced.result.termination.timedOut ||
+              raced.result.termination.cancelled
+            ) {
+              termination = { kind: 'timeout' };
+            } else if (
+              raced.result.termination.error !== null ||
+              raced.result.termination.code !== 0
+            ) {
+              termination = {
+                kind: 'exit',
+                exitCode: raced.result.termination.code,
+              };
+            } else if (raced.result.result === null) {
+              termination = { kind: 'missing-result' };
+            } else {
+              termination = { kind: 'payload', payload: raced.result.result };
+            }
+          } catch {
+            return failedResult(
+              request,
+              'Linux worker handoff failed',
+              selector,
+              1,
+              true,
+            );
+          }
+          return interpretWorkerTermination(termination, {
+            role: request.role,
+            selector,
+            wallTimeMs,
+            maxRequests,
+          });
+        }
+        if (jobDir === undefined)
+          throw new Error('missing attended job directory');
         const profile = buildBrokerSandboxProfile({
           jobDir,
           workspaceRoot,
@@ -514,23 +608,22 @@ async function loadLocalMistralCredential(
   }
 }
 
-type WallTimeRace =
-  { kind: 'result'; result: BrokerSandboxWorkerResult } | { kind: 'timeout' };
+type WallTimeRace<T> = { kind: 'result'; result: T } | { kind: 'timeout' };
 
 /**
  * Races one worker run against its wall time. On timeout the shared
  * cancellation controller is aborted and the runner gets a bounded cleanup
  * window; this is not a model or token deadline.
  */
-async function runWithinWallTime(
-  running: Promise<BrokerSandboxWorkerResult>,
+async function runWithinWallTime<T>(
+  running: Promise<T>,
   wallTimeMs: number,
   controller: AbortController,
-): Promise<WallTimeRace> {
-  const { promise, resolve } = Promise.withResolvers<WallTimeRace>();
+): Promise<WallTimeRace<T>> {
+  const { promise, resolve } = Promise.withResolvers<WallTimeRace<T>>();
   const timer = setTimeout(() => {
-    controller.abort();
     resolve({ kind: 'timeout' });
+    controller.abort();
   }, wallTimeMs);
   if (typeof timer.unref === 'function') timer.unref();
   try {

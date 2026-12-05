@@ -92,8 +92,9 @@ jobs:
                 [[ ! "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
                 [ "$GROUP_HEAD_SHA" = "0000000000000000000000000000000000000000" ] ||
                 [ "$GROUP_HEAD_SHA" != "$GITHUB_SHA" ] ||
-                [[ "$GROUP_HEAD_REF" != refs/heads/?* ]] ||
-                [ "$GROUP_HEAD_REF" != "$GITHUB_REF" ]; then
+                [[ "$GROUP_HEAD_REF" != refs/heads/gh-readonly-queue/main/?* ]] ||
+                [ "$GROUP_HEAD_REF" != "$GITHUB_REF" ] ||
+                ! git check-ref-format "$GROUP_HEAD_REF"; then
                 echo "Merge group candidate or main target identity is missing or inconsistent; failing closed." >&2
                 exit 1
               fi
@@ -109,11 +110,14 @@ jobs:
             exit 1
           fi
           if [ "$EVENT_NAME" = "merge_group" ]; then
+            # The checkout's fetched main ref is only a snapshot, not a live
+            # queue membership or merge-time authorization check.
             if [ "$base" = "$GROUP_HEAD_SHA" ] ||
               [ "$(git rev-parse HEAD)" != "$GROUP_HEAD_SHA" ] ||
               [ "$(git rev-parse --verify "${base}^{commit}")" != "$base" ] ||
+              [ "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" != "$base" ] ||
               ! git merge-base --is-ancestor "$base" "$GROUP_HEAD_SHA"; then
-              echo "Merge group checkout or base ancestry does not match the event; failing closed." >&2
+              echo "Merge group checkout, fetched main, or base ancestry does not match the event; failing closed." >&2
               exit 1
             fi
           fi

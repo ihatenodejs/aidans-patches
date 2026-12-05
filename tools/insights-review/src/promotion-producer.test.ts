@@ -12,7 +12,9 @@ import type {
   PromotionReport,
   PromotionValidationResult,
 } from './promotion-report';
+import type { ReviewProvider } from './types';
 import {
+  createPromotionReviewEngineAdapter,
   producePromotionReportEnvelope,
   PromotionProducerError,
 } from './promotion-producer';
@@ -21,9 +23,11 @@ import type {
   PromotionProducerOptions,
   PromotionProducerResolver,
   PromotionReviewEngineAdapter,
+  PromotionReviewDispatchRecord,
   PromotionValidatorAdapter,
 } from './promotion-producer';
 import { OMP_EXECUTION_BLOCKED } from './provider/omp';
+import { createFakeProvider } from './provider/fake';
 
 const CANDIDATE = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -51,7 +55,8 @@ const SOURCE_B = 'patches/src/main/kotlin/Util.kt';
 const BINDING_PATH = 'tools/insights-review/target-binding.json';
 
 const CONTENT: Record<string, string> = {
-  [METADATA_PATH]: '{"version":"2026.12.1","patches":[]}\n',
+  [METADATA_PATH]:
+    '{"version":"2026.12.1","patches":[{"name":"Example","category":null,"options":[],"compatiblePackages":[{"packageName":"com.example.app","targets":[{"version":"1.0","versionCodes":null}]}]}]}\n',
   [BUNDLE_PATH]: '{"bundle":"2026.12.1"}\n',
   [PROMPT_PATH]: 'prompt-policy-v1\n',
   [SCHEMA_PATH]: '{"schema":"insights"}\n',
@@ -223,6 +228,52 @@ const SIGNING_KEYS = (() => {
   };
 })();
 
+function fakeOmpProvider(): ReviewProvider {
+  const fake = createFakeProvider();
+  return {
+    kind: 'omp',
+    run: (request) => fake.run(request),
+    dispose: () => fake.dispose(),
+  };
+}
+
+function substantiveOmpProvider(): ReviewProvider {
+  const fake = createFakeProvider();
+  return {
+    kind: 'omp',
+    async run(request) {
+      const result = await fake.run(request);
+      if (request.role === 'reviewer') return result;
+      const packet = JSON.parse(request.envelope.packetJson) as {
+        evidenceIndex?: { id?: string }[];
+      };
+      const evidenceId = packet.evidenceIndex?.[0]?.id ?? 'ev-001';
+      return {
+        ...result,
+        rawOutput: JSON.stringify({
+          kind: 'coverage-proposal',
+          proposals: [
+            {
+              documentKind: 'coverage-candidate',
+              document: {
+                documentType: 'coverage-candidate',
+                candidates: [{ id: 'fixture-candidate' }],
+              },
+              evidenceIds: [evidenceId],
+            },
+          ],
+          evidenceIds: [evidenceId],
+          requestedEvidence: [],
+          uncertainty: { level: 'low', reasons: ['fixture'] },
+          noImpactReason: null,
+          notes: null,
+        }),
+      };
+    },
+    dispose: () => fake.dispose(),
+  };
+}
+
 function options(
   overrides: Partial<PromotionProducerOptions> = {},
 ): PromotionProducerOptions {
@@ -270,6 +321,11 @@ function currentState(report: PromotionReport): PromotionCurrentState {
     targetFingerprint: report.targetFingerprint,
     sourceClosureFingerprint: report.sourceClosure.fingerprint,
   };
+}
+
+/** Test-only unsound cast so a fixture can prove clone isolation. */
+function writable<T>(value: T): { -readonly [K in keyof T]: T[K] } {
+  return value;
 }
 
 async function producerError(
@@ -360,6 +416,64 @@ describe('trusted promotion producer', () => {
       }),
     );
     expect(called).toBe(true);
+  });
+
+  test('isolates validated inputs and report bindings from adapter mutation', async () => {
+    const originalValidator = validator();
+    const originalEngine = reviewEngine();
+    const pin = {
+      path: SOURCE_A,
+      baseRevision: BASE,
+      base: {
+        status: 'present' as const,
+        sha256: sha256Hex(CONTENT[SOURCE_A]!),
+      },
+      candidateRevision: CANDIDATE,
+      candidateSha256: sha256Hex(CONTENT[SOURCE_A]!),
+    };
+    const envelope = await producePromotionReportEnvelope(
+      options({
+        reviewEvidence: [pin],
+        validator: {
+          ...originalValidator,
+          validate(input) {
+            const result = originalValidator.validate(input);
+            writable(input.relevantInputs[0]!).sha256 = sha256Hex('changed');
+            input.metadata.bytes.fill(0);
+            input.bundle.bytes.fill(0);
+            return result;
+          },
+        },
+        reviewEngine: {
+          ...originalEngine,
+          review(input) {
+            expect(input.evidence[0]!.candidate.sha256).toBe(
+              pin.candidateSha256,
+            );
+            expect(sha256Hex(input.evidence[0]!.candidate.bytes)).toBe(
+              pin.candidateSha256,
+            );
+            writable(input.target).repository = 'other/repo';
+            writable(input.relevantInputs[0]!).sha256 =
+              sha256Hex('changed again');
+            writable(input.validation).resultDigest =
+              sha256Hex('changed validation');
+            writable(input.metadata).sha256 = sha256Hex('changed metadata');
+            return originalEngine.review(input);
+          },
+        },
+      }),
+    );
+    expect(envelope.report.target).toEqual(TARGET);
+    expect(envelope.report.relevantInputFingerprint).toBe(
+      promotionRelevantInputFingerprint(INPUTS),
+    );
+    expect(envelope.report.metadata.sha256).toBe(
+      sha256Hex(CONTENT[METADATA_PATH]!),
+    );
+    expect(envelope.report.validation.resultDigest).toBe(
+      sha256Hex(`validation:${CANDIDATE}`),
+    );
   });
 
   test('bounds selected candidate and base bytes, including trusted resolver returns', async () => {
@@ -800,44 +914,49 @@ describe('trusted promotion producer', () => {
       }),
     );
     const bundlePath = 'build/patches.mpp';
-    const statement = {
-      schemaVersion: 1 as const,
-      target: TARGET,
-      candidateRevision: CANDIDATE,
-      bundle: {
-        path: bundlePath,
-        version: '2026.12.1',
-        sha256: sha256Hex(bundleBytes),
-      },
-      metadata: { path: METADATA_PATH, sha256: sha256Hex(metadataBytes) },
-      targetBinding: {
-        path: BINDING_PATH,
-        sha256: sha256Hex(targetBindingBytes),
-      },
-    };
-    const build = {
-      enrollment: {
+    const signedBuild = (revision: string) => {
+      const statement = {
+        schemaVersion: 1 as const,
         target: TARGET,
-        publicKeyPem: publicKey
-          .export({ type: 'spki', format: 'pem' })
-          .toString(),
-      },
-      statement,
-      signatureBase64: sign(
-        null,
-        Buffer.from(
-          PROMOTION_BUILD_ATTESTATION_DOMAIN + canonicalJson(statement),
-        ),
-        privateKey,
-      ).toString('base64'),
-      bundleBytes,
-      metadataBytes,
-      targetBindingBytes,
+        candidateRevision: revision,
+        bundle: {
+          path: bundlePath,
+          version: '2026.12.1',
+          sha256: sha256Hex(bundleBytes),
+        },
+        metadata: { path: METADATA_PATH, sha256: sha256Hex(metadataBytes) },
+        targetBinding: {
+          path: BINDING_PATH,
+          sha256: sha256Hex(targetBindingBytes),
+        },
+      };
+      return {
+        enrollment: {
+          target: TARGET,
+          publicKeyPem: publicKey
+            .export({ type: 'spki', format: 'pem' })
+            .toString(),
+        },
+        statement,
+        signatureBase64: sign(
+          null,
+          Buffer.from(
+            PROMOTION_BUILD_ATTESTATION_DOMAIN + canonicalJson(statement),
+          ),
+          privateKey,
+        ).toString('base64'),
+        bundleBytes,
+        metadataBytes,
+        targetBindingBytes,
+      };
     };
+    const build = signedBuild(CANDIDATE);
+    const baseBuild = signedBuild(BASE);
     const fallback = makeResolver();
     const resolver: PromotionProducerResolver = {
       ...fallback,
       readBuildArtifacts: () => build,
+      readBaseBuildArtifacts: () => baseBuild,
       readBlob(revision, file) {
         if (file === bundlePath) return bundleBytes;
         if (file === METADATA_PATH) return metadataBytes;
@@ -850,25 +969,85 @@ describe('trusted promotion producer', () => {
         ? { ...entry, path: bundlePath, sha256: sha256Hex(bundleBytes) }
         : entry,
     );
+    const records: PromotionReviewDispatchRecord[] = [];
+    const engine = createPromotionReviewEngineAdapter({
+      provider: substantiveOmpProvider(),
+      version: 'review-engine-test',
+      digest: sha256Hex('review-engine-test'),
+      limits: {
+        maxRequests: 2,
+        maxToolCalls: 0,
+        maxOutputTokens: 1000,
+        wallTimeMs: 1000,
+      },
+    });
     const request = options({
       intendedUse: 'real-approval',
       resolver,
       candidateInputs: inputs,
+      reviewEvidence: [
+        {
+          path: SOURCE_A,
+          baseRevision: BASE,
+          base: {
+            status: 'present',
+            sha256: sha256Hex(CONTENT[SOURCE_A]!),
+          },
+          candidateRevision: CANDIDATE,
+          candidateSha256: sha256Hex(CONTENT[SOURCE_A]!),
+        },
+      ],
       bundle: { path: bundlePath, version: '2026.12.1' },
       targetBinding: {
         path: BINDING_PATH,
         sha256: sha256Hex(targetBindingBytes),
       },
-      reviewEngine: reviewEngine({
-        provider: {
-          kind: 'omp',
-          production: true,
-          identityDigest: sha256Hex('omp'),
-        },
-      }),
+      coverage: {
+        targets: [{ packageName: 'com.example.app', version: '1.0' }],
+        provenance: 'trusted-compiled-metadata',
+      },
+      reviewDispatchLog: { append: (record) => records.push(record) },
+      reviewEngine: engine,
     });
     const envelope = await producePromotionReportEnvelope(request);
     expect(envelope.report.bundle.sha256).toBe(sha256Hex(bundleBytes));
+    expect(envelope.report.reviewProvider.production).toBe(true);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.decision).toBe('accept');
+    expect(records[0]!.packetDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(records[0]!.semanticPacketDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(records[0]!.packetDigest).not.toBe(records[0]!.semanticPacketDigest);
+    expect(records[0]!.verdictDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(envelope.report.evidenceDigest).not.toBe(
+      sha256Hex('evidence-packet'),
+    );
+    const insufficient = await producerError(
+      producePromotionReportEnvelope({ ...request, reviewEvidence: [] }),
+    );
+    expect(insufficient.code).toBe('REVIEW_FAILED');
+    expect(records).toHaveLength(2);
+    expect(records[1]!.decision).toBe('failed');
+    expect(records[1]!.reasons).toEqual(['no-target-evidence']);
+    const vacuous = await producerError(
+      producePromotionReportEnvelope({
+        ...request,
+        reviewEngine: createPromotionReviewEngineAdapter({
+          provider: fakeOmpProvider(),
+          version: 'review-engine-vacuous',
+          digest: sha256Hex('review-engine-vacuous'),
+          limits: {
+            maxRequests: 2,
+            maxToolCalls: 0,
+            maxOutputTokens: 1000,
+            wallTimeMs: 1000,
+          },
+        }),
+      }),
+    );
+    expect(vacuous.code).toBe('REVIEW_FAILED');
+    expect(records).toHaveLength(3);
+    expect(records[2]!.decision).toBe('failed');
+    expect(records[2]!.reasons.join(' ')).toMatch(/vacuous-proposal/);
     const fake = await producerError(
       producePromotionReportEnvelope({
         ...request,
@@ -889,6 +1068,108 @@ describe('trusted promotion producer', () => {
       }),
     );
     expect(forged.code).toBe('BUILD_IDENTITY_UNAVAILABLE');
+  });
+
+  test('persists explicit failures and never fabricates coverage without evidence', async () => {
+    const records: PromotionReviewDispatchRecord[] = [];
+    const engine = createPromotionReviewEngineAdapter({
+      provider: createFakeProvider(),
+      version: 'review-engine-test',
+      digest: sha256Hex('review-engine-test'),
+      limits: {
+        maxRequests: 2,
+        maxToolCalls: 0,
+        maxOutputTokens: 1000,
+        wallTimeMs: 1000,
+      },
+    });
+    const envelope = await producePromotionReportEnvelope(
+      options({
+        intendedUse: 'controlled-test',
+        coverage: {
+          targets: [{ packageName: 'com.example.app', version: '1.0' }],
+          provenance: 'trusted-compiled-metadata',
+        },
+        reviewDispatchLog: { append: (record) => records.push(record) },
+        reviewEngine: engine,
+      }),
+    );
+    expect(records).toHaveLength(1);
+    expect(records[0]!.decision).toBe('failed');
+    expect(records[0]!.reasons).toEqual(['no-target-evidence']);
+    expect(records[0]!.verdictDigest).toBeNull();
+    expect(envelope.report.research.status).toBe('completed');
+    expect(envelope.report.intendedUse).toBe('controlled-test');
+  });
+
+  test('keeps wildcard coverage non-enumerable and rejects undeclared targets', async () => {
+    const wildcardMetadata =
+      '{"version":"2026.12.1","patches":[{"name":"Example","category":null,"options":[],"compatiblePackages":[{"packageName":"com.example.app","targets":[{"version":null,"versionCodes":null}]}]}]}\n';
+    const fallback = makeResolver();
+    const resolver: PromotionProducerResolver = {
+      ...fallback,
+      readBlob(revision, file) {
+        if (file === METADATA_PATH)
+          return new TextEncoder().encode(wildcardMetadata);
+        return fallback.readBlob(revision, file);
+      },
+    };
+    const inputs = INPUTS.map((entry) =>
+      entry.path === METADATA_PATH
+        ? { ...entry, sha256: sha256Hex(wildcardMetadata) }
+        : entry,
+    );
+    const records: PromotionReviewDispatchRecord[] = [];
+    const engine = createPromotionReviewEngineAdapter({
+      provider: createFakeProvider(),
+      version: 'review-engine-test',
+      digest: sha256Hex('review-engine-test'),
+      limits: {
+        maxRequests: 2,
+        maxToolCalls: 0,
+        maxOutputTokens: 1000,
+        wallTimeMs: 1000,
+      },
+    });
+    const request = options({
+      resolver,
+      candidateInputs: inputs,
+      coverage: {
+        targets: [{ packageName: 'com.example.app', version: null }],
+        provenance: 'trusted-compiled-metadata',
+      },
+      reviewEvidence: [
+        {
+          path: SOURCE_A,
+          baseRevision: BASE,
+          base: {
+            status: 'present',
+            sha256: sha256Hex(CONTENT[SOURCE_A]!),
+          },
+          candidateRevision: CANDIDATE,
+          candidateSha256: sha256Hex(CONTENT[SOURCE_A]!),
+        },
+      ],
+      reviewDispatchLog: { append: (record) => records.push(record) },
+      reviewEngine: engine,
+    });
+    const envelope = await producePromotionReportEnvelope(request);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.wildcard).toBe(true);
+    expect(records[0]!.version).toBeNull();
+    expect(envelope.report.intendedUse).toBe('controlled-test');
+    const undeclared = await producerError(
+      producePromotionReportEnvelope({
+        ...request,
+        coverage: {
+          targets: [{ packageName: 'com.example.other', version: null }],
+          provenance: 'trusted-compiled-metadata',
+        },
+        reviewDispatchLog: { append: () => undefined },
+      }),
+    );
+    expect(undeclared.code).toBe('COVERAGE_INCOMPLETE');
+    expect(undeclared.message).toMatch(/compiled metadata declarations/);
   });
 
   test('keeps an adapter-declared OMP identity non-approvable under controlled use', async () => {
@@ -1090,5 +1371,174 @@ describe('trusted promotion producer', () => {
       producePromotionReportEnvelope(options({ signer: undefined })),
     );
     expect(error.code).toBe('SIGNER_UNAVAILABLE');
+  });
+});
+
+describe('promotion coverage review boundaries', () => {
+  const sourcePin = {
+    path: SOURCE_A,
+    baseRevision: BASE,
+    base: { status: 'present' as const, sha256: sha256Hex(CONTENT[SOURCE_A]!) },
+    candidateRevision: CANDIDATE,
+    candidateSha256: sha256Hex(CONTENT[SOURCE_A]!),
+  };
+  const coverage = {
+    targets: [{ packageName: 'com.example.app', version: '1.0' }],
+    provenance: 'trusted-compiled-metadata' as const,
+  };
+  const limits = {
+    maxRequests: 2,
+    maxToolCalls: 0,
+    maxOutputTokens: 1000,
+    wallTimeMs: 1000,
+  };
+
+  test('allows a new candidate target that is absent from the base', async () => {
+    const candidateMetadata =
+      '{"version":"2026.12.1","patches":[{"name":"Example","category":null,"options":[],"compatiblePackages":[{"packageName":"com.example.app","targets":[{"version":"2.0","versionCodes":null}]}]}]}\n';
+    const baseMetadata =
+      '{"version":"2026.12.1","patches":[{"name":"Example","category":null,"options":[],"compatiblePackages":[{"packageName":"com.example.app","targets":[{"version":"1.0","versionCodes":null}]}]}]}\n';
+    const fallback = makeResolver();
+    const resolver: PromotionProducerResolver = {
+      ...fallback,
+      readBlob(revision, file) {
+        if (file === METADATA_PATH)
+          return new TextEncoder().encode(
+            revision === BASE ? baseMetadata : candidateMetadata,
+          );
+        return fallback.readBlob(revision, file);
+      },
+    };
+    const records: PromotionReviewDispatchRecord[] = [];
+    const envelope = await producePromotionReportEnvelope(
+      options({
+        resolver,
+        candidateInputs: INPUTS.map((entry) =>
+          entry.path === METADATA_PATH
+            ? { ...entry, sha256: sha256Hex(candidateMetadata) }
+            : entry,
+        ),
+        coverage: {
+          targets: [{ packageName: 'com.example.app', version: '2.0' }],
+          provenance: 'trusted-compiled-metadata',
+        },
+        reviewEvidence: [sourcePin],
+        reviewDispatchLog: { append: (record) => records.push(record) },
+        reviewEngine: createPromotionReviewEngineAdapter({
+          provider: substantiveOmpProvider(),
+          version: 'review-engine-test',
+          digest: sha256Hex('review-engine-test'),
+          limits,
+        }),
+      }),
+    );
+    expect(records).toHaveLength(1);
+    expect(records[0]!.decision).toBe('accept');
+    expect(envelope.report.intendedUse).toBe('controlled-test');
+  });
+
+  test('rejects a literal wildcard version and an over-budget target set', async () => {
+    const literal = await producerError(
+      producePromotionReportEnvelope(
+        options({
+          coverage: {
+            targets: [{ packageName: 'com.example.app', version: '*' }],
+            provenance: 'trusted-compiled-metadata',
+          },
+        }),
+      ),
+    );
+    expect(literal.code).toBe('INVALID_OPTIONS');
+    expect(literal.message).toContain("must use null, not '*'");
+
+    const budget = await producerError(
+      producePromotionReportEnvelope(
+        options({
+          coverage,
+          reviewEvidence: [sourcePin],
+          reviewEngine: createPromotionReviewEngineAdapter({
+            provider: substantiveOmpProvider(),
+            version: 'review-engine-test',
+            digest: sha256Hex('review-engine-test'),
+            limits: { ...limits, maxRequests: 1 },
+          }),
+        }),
+      ),
+    );
+    expect(budget.code).toBe('COVERAGE_INCOMPLETE');
+    expect(budget.message).toMatch(/provider requests/);
+  });
+
+  test('propagates OMP_EXECUTION_BLOCKED from provider errors', async () => {
+    const engine = createPromotionReviewEngineAdapter({
+      provider: {
+        kind: 'fake',
+        run() {
+          throw new Error(OMP_EXECUTION_BLOCKED);
+        },
+        dispose: async () => undefined,
+      },
+      version: 'review-engine-test',
+      digest: sha256Hex('review-engine-test'),
+      limits,
+    });
+    const error = await producerError(
+      producePromotionReportEnvelope(
+        options({
+          coverage,
+          reviewEvidence: [sourcePin],
+          reviewEngine: engine,
+        }),
+      ),
+    );
+    expect(error.code).toBe('OMP_EXECUTION_BLOCKED');
+    expect(error.message).toBe(OMP_EXECUTION_BLOCKED);
+  });
+
+  test('rejects unsupported binary evidence early with an explicit error', async () => {
+    const binary = new Uint8Array([0xff, 0xfe, 0x00]);
+    const candidateInputs = INPUTS.map((entry) =>
+      entry.path === SOURCE_A ? { ...entry, sha256: sha256Hex(binary) } : entry,
+    );
+    const sourceInputs = candidateInputs.filter(
+      (entry) => entry.kind === 'source',
+    );
+    const fallback = makeResolver();
+    const resolver: PromotionProducerResolver = {
+      ...fallback,
+      readBlob(revision, file) {
+        if (file === SOURCE_A) return binary;
+        return fallback.readBlob(revision, file);
+      },
+    };
+    const error = await producerError(
+      producePromotionReportEnvelope(
+        options({
+          resolver,
+          candidateInputs,
+          sourceClosure: {
+            paths: [SOURCE_A, SOURCE_B],
+            fingerprint: promotionRelevantInputFingerprint(sourceInputs),
+            provenance: 'trusted-read-only-resolver',
+          },
+          coverage,
+          reviewEvidence: [
+            {
+              ...sourcePin,
+              base: { status: 'present', sha256: sha256Hex(binary) },
+              candidateSha256: sha256Hex(binary),
+            },
+          ],
+          reviewEngine: createPromotionReviewEngineAdapter({
+            provider: substantiveOmpProvider(),
+            version: 'review-engine-test',
+            digest: sha256Hex('review-engine-test'),
+            limits,
+          }),
+        }),
+      ),
+    );
+    expect(error.code).toBe('UNSUPPORTED_EVIDENCE_BINARY');
+    expect(error.message).toMatch(/not UTF-8 text/);
   });
 });

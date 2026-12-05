@@ -22,6 +22,7 @@ import type { KeyObject } from 'node:crypto';
 export const GITHUB_API_ORIGIN = 'https://api.github.com';
 export const GITHUB_API_VERSION = '2022-11-28';
 export const PROMOTION_CHECK_NAME = 'Insights Promotion Gate';
+const MERGE_QUEUE_MAX_PAGES = 20;
 export const PROMOTION_CANDIDATE_BRANCH = 'dev';
 export const PROMOTION_BASE_BRANCH = 'main';
 
@@ -449,7 +450,25 @@ export interface PullRequestWebhookPayload {
   sender: GitHubActor | null;
 }
 
-export type WebhookEventName = 'push' | 'issue_comment' | 'pull_request';
+/**
+ * A GitHub merge-queue group. `headRef` is the ephemeral read-only queue ref
+ * and `headSha` is the synthetic group commit; neither may be treated as the
+ * `dev` candidate or resolved from a branch name alone.
+ */
+export interface MergeGroupWebhookPayload {
+  action: string;
+  mergeGroup: {
+    headRef: string;
+    headSha: string;
+    baseRef: string;
+    baseSha: string;
+  };
+  repository: WebhookRepository;
+  sender: GitHubActor | null;
+}
+
+export type WebhookEventName =
+  'push' | 'issue_comment' | 'pull_request' | 'merge_group';
 
 export type ParsedWebhookDelivery =
   | { deliveryId: string; event: 'push'; payload: PushWebhookPayload }
@@ -462,12 +481,18 @@ export type ParsedWebhookDelivery =
       deliveryId: string;
       event: 'pull_request';
       payload: PullRequestWebhookPayload;
+    }
+  | {
+      deliveryId: string;
+      event: 'merge_group';
+      payload: MergeGroupWebhookPayload;
     };
 
 const supportedWebhookEvents: readonly WebhookEventName[] = [
   'push',
   'issue_comment',
   'pull_request',
+  'merge_group',
 ];
 
 export interface ParseWebhookOptions {
@@ -743,6 +768,24 @@ function parsePullRequestPayload(
   };
 }
 
+function parseMergeGroupPayload(
+  payload: Record<string, unknown>,
+  repository: WebhookRepository,
+): MergeGroupWebhookPayload {
+  const mergeGroup = webhookRecord(payload.merge_group, 'merge group');
+  return {
+    action: webhookString(payload, 'action', 'merge group'),
+    mergeGroup: {
+      headRef: webhookRef(webhookString(mergeGroup, 'head_ref', 'merge group')),
+      headSha: webhookSha(mergeGroup, 'head_sha', 'merge group'),
+      baseRef: webhookRef(webhookString(mergeGroup, 'base_ref', 'merge group')),
+      baseSha: webhookSha(mergeGroup, 'base_sha', 'merge group'),
+    },
+    repository,
+    sender: webhookActor(payload, 'sender', 'merge group sender'),
+  };
+}
+
 /**
  * Verify and parse one GitHub webhook delivery.
  *
@@ -818,6 +861,12 @@ export function parseWebhookDelivery(
       deliveryId,
       event: 'pull_request',
       payload: parsePullRequestPayload(payload, repository),
+    };
+  if (event === 'merge_group')
+    return {
+      deliveryId,
+      event: 'merge_group',
+      payload: parseMergeGroupPayload(payload, repository),
     };
   throw new WebhookVerificationError(
     'unsupported-event',
@@ -998,6 +1047,9 @@ export interface GitHubRef {
     sha: string;
   };
 }
+
+/** Branch/queue refs share the exact Git ref response shape. */
+export type GitHubBranchRef = GitHubRef;
 
 function parseRef(value: unknown): GitHubRef {
   const ref = record(value, 'git reference');
@@ -1572,6 +1624,41 @@ export class GitHubPromotionClient {
     return `/repos/${this.owner}/${this.name}${suffix}`;
   }
 
+  private async graphqlRequest(
+    query: string,
+    variables: Record<string, string>,
+  ): Promise<unknown> {
+    const url = new URL('/graphql', GITHUB_API_ORIGIN);
+    if (url.origin !== GITHUB_API_ORIGIN)
+      throw new GitHubConfigurationError('Rejected unsafe GitHub API path');
+    const token = await this.installationToken();
+    let response: GitHubFetchResponse;
+    try {
+      response = await this.fetchImpl(url.toString(), {
+        method: 'POST',
+        headers: {
+          accept: 'application/vnd.github+json',
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'user-agent': 'aidans-patches-insights-promotion',
+          'x-github-api-version': GITHUB_API_VERSION,
+        },
+        body: JSON.stringify({ query, variables }),
+      });
+    } catch {
+      throw new GitHubTransportError('POST', url.pathname);
+    }
+    if (response.status < 200 || response.status >= 300)
+      this.fail('POST', url, response);
+    const envelope = record(
+      await this.parseJson(response, 'graphql response'),
+      'graphql response',
+    );
+    if (envelope.errors !== undefined)
+      throw new GitHubProtocolError('graphql response');
+    return envelope.data;
+  }
+
   private repositoryApiUrl(path: string): URL {
     let url: URL;
     try {
@@ -1743,6 +1830,67 @@ export class GitHubPromotionClient {
 
   async getBranchHead(branch: string): Promise<GitHubRef> {
     return this.getRef(`heads/${normalizeBranch(branch, 'Branch')}`);
+  }
+
+  /**
+   * Exact synthetic commit SHAs currently enqueued for a base branch.
+   *
+   * Merge-group membership is not available from the REST ref endpoint: a
+   * stale queue ref or a webhook payload alone is not proof of membership.
+   */
+  async getMergeQueueEntryShas(branch: string): Promise<readonly string[]> {
+    const base = normalizeBranch(branch, 'Merge queue branch');
+    const shas = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < MERGE_QUEUE_MAX_PAGES; page += 1) {
+      const data = record(
+        await this.graphqlRequest(
+          `query($owner: String!, $name: String!, $branch: String!, $cursor: String) {
+            repository(owner: $owner, name: $name) {
+              mergeQueue(branch: $branch) {
+                entries(first: 100, after: $cursor) {
+                  nodes { headCommit { oid } }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }
+          }`,
+          {
+            owner: this.owner,
+            name: this.name,
+            branch: base,
+            ...(cursor === null ? {} : { cursor }),
+          },
+        ),
+        'graphql data',
+      );
+      const repository = record(data.repository, 'graphql repository');
+      const mergeQueue = repository.mergeQueue;
+      if (mergeQueue === undefined || mergeQueue === null) return [...shas];
+      const entries = record(
+        record(mergeQueue, 'merge queue').entries,
+        'merge queue entries',
+      );
+      const nodes = arrayField(entries, 'nodes', 'merge queue entries');
+      for (const node of nodes) {
+        const entry = record(node, 'merge queue entry');
+        const commit = record(entry.headCommit, 'merge queue head commit');
+        shas.add(shaField(commit, 'oid', 'merge queue head commit'));
+      }
+      const pageInfo = record(entries.pageInfo, 'merge queue page info');
+      if (pageInfo.hasNextPage !== true) return [...shas];
+      const endCursor = pageInfo.endCursor;
+      if (
+        typeof endCursor !== 'string' ||
+        endCursor.length === 0 ||
+        endCursor === cursor
+      )
+        throw new GitHubProtocolError('merge queue pagination');
+      cursor = endCursor;
+    }
+    // A queue beyond the cap is not fully verified; never under-report
+    // membership by silently returning a partial prefix.
+    throw new GitHubProtocolError('merge queue pagination');
   }
 
   async getCommit(sha: string): Promise<GitHubCommitInfo> {

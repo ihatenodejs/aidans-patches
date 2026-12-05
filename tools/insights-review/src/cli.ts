@@ -107,14 +107,20 @@ const COMMANDS: Record<string, CommandEntry> = {
     handler: benchmarkCommand,
     help: commandHelp(
       'benchmark',
-      '--config <path> --mode collect|smoke|finalize --out <dir> [--authorize-real-execution]\n' +
-        '              [--collection <dir>] [--adjudications <file>]\n\n' +
+      '--config <path> --mode collect|smoke|attended-smoke|finalize --out <dir> [--authorize-real-execution]\n' +
+        '              [--collection <dir>] [--adjudications <file>]\n' +
+        '              [--case <id> --role <role> --selector <selector>]\n' +
+        '              [--linux-handoff-config <protected-absolute-file>]\n\n' +
         'Runs the plan-08 benchmark collection. --mode collect executes the full configured\n' +
         '(role, selector) matrix; --mode smoke runs the three fixed cases once with the first\n' +
         'member (primary extractor selector). Without --authorize-real-execution only\n' +
         '--mode smoke with the fake provider is allowed; real execution additionally requires\n' +
-        "provider.kind === 'omp', the worker-profile sandbox probe to pass, and\n" +
+        "provider.kind === 'omp', the applicable sandbox checks to pass, and\n" +
         'config.benchmarkGate. Budget stops at the $30 approved ceiling (BENCHMARK_BUDGET_STOP).\n' +
+        'Linux attended smoke accepts a broker-owned 0600 JSON file with exactly these keys:\n' +
+        'sudoPath, runtimePath, handoffEntryPath, guardPath, codeRoot, workerEntryPath,\n' +
+        'brokerParentDirectory, workerUid and workerGid. Paths must be canonical and absolute;\n' +
+        'the worker identity/group, protected code and exact sudo rule must be provisioned first.\n' +
         'Collection artifacts (private-unredacted model output) are written with mode 0600 and\n' +
         'digest-bound filenames under --out, which must not sit inside the dataset, storage, or\n' +
         'insights/ roots. The stdout summary carries no raw model output.',
@@ -205,8 +211,8 @@ async function resolveDeps(
     const { probeWorkerProfile } = await import('./sandbox-probe');
     base.createOmpBenchmarkProvider = (config, auth) =>
       createOmpBenchmarkProvider(config, auth);
-    base.createAttendedBrokerProvider = (config, auth) =>
-      createAttendedBrokerProvider(config, auth);
+    base.createAttendedBrokerProvider = (config, auth, linux) =>
+      createAttendedBrokerProvider(config, auth, linux);
     base.runWorkerProfileProbe = (profile, paths, probeOptions) =>
       probeWorkerProfile(profile, paths, probeOptions);
   }

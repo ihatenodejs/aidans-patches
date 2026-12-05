@@ -42,6 +42,7 @@ const base = git('rev-parse', 'HEAD');
 fs.writeFileSync(path.join(directory, 'tracked'), 'candidate\n');
 git('commit', '-qam', 'candidate');
 const candidate = git('rev-parse', 'HEAD');
+git('update-ref', 'refs/remotes/origin/main', base);
 const queueRef = 'refs/heads/gh-readonly-queue/main/pr-1-test';
 const zero = '0'.repeat(40);
 
@@ -98,12 +99,46 @@ describe('verification gate merge-group workflow', () => {
       { GROUP_HEAD_REF: 'refs/heads/other' },
       { GROUP_BASE_REF: '' },
       { GROUP_BASE_REF: 'refs/heads/dev' },
+      { GROUP_HEAD_REF: 'refs/heads/other', GITHUB_REF: 'refs/heads/other' },
+      {
+        GROUP_HEAD_REF: 'refs/heads/gh-readonly-queue/dev/pr-1-test',
+        GITHUB_REF: 'refs/heads/gh-readonly-queue/dev/pr-1-test',
+      },
+      {
+        GROUP_HEAD_REF: 'refs/heads/gh-readonly-queue/main/invalid..ref',
+        GITHUB_REF: 'refs/heads/gh-readonly-queue/main/invalid..ref',
+      },
       { GITHUB_SHA: base },
       { GITHUB_REF: 'refs/heads/other' },
     ] as Record<string, string>[]) {
       expect(runBase(overrides).status).not.toBe(0);
     }
-    expect(runBase({ GROUP_BASE_SHA: unrelated }).status).not.toBe(0);
+    try {
+      git('update-ref', 'refs/remotes/origin/main', unrelated);
+      expect(runBase({ GROUP_BASE_SHA: unrelated }).status).not.toBe(0);
+    } finally {
+      git('update-ref', 'refs/remotes/origin/main', base);
+    }
+  });
+
+  test('rejects a missing or moved fetched main snapshot', () => {
+    try {
+      git('update-ref', 'refs/remotes/origin/main', candidate);
+      expect(runBase({}).status).not.toBe(0);
+      git('update-ref', '-d', 'refs/remotes/origin/main');
+      expect(runBase({}).status).not.toBe(0);
+    } finally {
+      git('update-ref', 'refs/remotes/origin/main', base);
+    }
+  });
+
+  test('rejects a checkout that differs from the event head', () => {
+    try {
+      git('checkout', '--detach', '-q', base);
+      expect(runBase({}).status).not.toBe(0);
+    } finally {
+      git('checkout', '--detach', '-q', candidate);
+    }
   });
 
   test('preserves PR, push, new-branch push, and manual base semantics', () => {

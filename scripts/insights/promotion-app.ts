@@ -40,6 +40,7 @@ import type {
   GitHubBranchRef,
   GitHubCheckRun,
   GitHubCheckRunInput,
+  GitHubComparison,
   GitHubIssueComment,
   GitHubPullRequest,
   GitHubRepositoryPermission,
@@ -95,6 +96,41 @@ type PromotionEvaluation = Omit<PromotionGateResult, 'dashboard' | 'check'>;
 const REVISION = /^[0-9a-f]{40}$/;
 const APPROVAL_COMMAND =
   /^\/insights-approve report=(rpt-[0-9a-f]{64}) fingerprint=([0-9a-f]{64})$/;
+const MERGE_GROUP_REF_PREFIX = 'refs/heads/gh-readonly-queue/main/pr-';
+const MERGE_GROUP_BASE_REF = `refs/heads/${PROMOTION_BASE_BRANCH}`;
+
+/**
+ * An exact merge-queue head ref, never a normal branch. The payload's head
+ * SHA is still unverified until GitHub resolves this ref to it.
+ */
+function hasUnsafeRefCharacter(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x20 || code === 0x7f) return true;
+    if ('~^:?*[\\'.includes(character)) return true;
+  }
+  return false;
+}
+
+function isMergeGroupHeadRef(ref: string): boolean {
+  if (!ref.startsWith(MERGE_GROUP_REF_PREFIX)) return false;
+  const rest = ref.slice(MERGE_GROUP_REF_PREFIX.length);
+  const separator = rest.indexOf('-');
+  if (separator <= 0) return false;
+  const prNumber = rest.slice(0, separator);
+  const branch = rest.slice(separator + 1);
+  if (!/^[1-9][0-9]{0,19}$/.test(prNumber)) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,240}$/.test(branch)) return false;
+  return (
+    !branch.includes('..') &&
+    !branch.includes('//') &&
+    !branch.includes('@{') &&
+    !branch.endsWith('/') &&
+    !branch.endsWith('.') &&
+    !branch.endsWith('.lock') &&
+    !hasUnsafeRefCharacter(branch)
+  );
+}
 
 export interface PromotionApprovalCommand {
   reportId: string;
@@ -170,6 +206,11 @@ export type PromotionCurrentStateResolver = (
 /** The GitHub transport operations this controller needs. */
 export interface PromotionGitHub {
   getBranchHead(branch: string): Promise<GitHubBranchRef>;
+  /** Resolve one fully qualified ref; queue refs are not branches. */
+  getRef(ref: string): Promise<GitHubBranchRef>;
+  compareCommits(base: string, head: string): Promise<GitHubComparison>;
+  /** Exact synthetic commit SHAs currently enqueued for a base branch. */
+  getMergeQueueEntryShas(branch: string): Promise<readonly string[]>;
   listPullRequests(query: {
     state?: 'open' | 'closed' | 'all';
     head?: string;
@@ -867,16 +908,16 @@ export class PromotionApp {
 
   private checkSummary(
     result: Omit<PromotionGateResult, 'dashboard' | 'check'>,
+    candidateLabel = PROMOTION_CANDIDATE_BRANCH,
+    baseLabel = PROMOTION_BASE_BRANCH,
   ): { title: string; summary: string; text: string } {
     const title =
       result.gateStatus === 'success'
         ? `Promotion gate passed for ${result.candidateRevision ?? 'candidate'}`
         : `Promotion gate ${result.gateStatus}: ${result.reason}`;
     const lines = [
-      `Candidate: ${PROMOTION_CANDIDATE_BRANCH}@${
-        result.candidateRevision ?? 'unknown'
-      }`,
-      `Base: ${PROMOTION_BASE_BRANCH}@${result.baseRevision ?? 'unknown'}`,
+      `Candidate: ${candidateLabel}@${result.candidateRevision ?? 'unknown'}`,
+      `Base: ${baseLabel}@${result.baseRevision ?? 'unknown'}`,
       `Report: ${result.report?.reportId ?? 'none'}`,
       `Report digest: ${result.report?.reportDigest ?? 'none'}`,
       `Reviewed-input fingerprint: ${
@@ -902,6 +943,8 @@ export class PromotionApp {
 
   private async publishCheck(
     result: Omit<PromotionGateResult, 'dashboard' | 'check'>,
+    candidateLabel = PROMOTION_CANDIDATE_BRANCH,
+    baseLabel = PROMOTION_BASE_BRANCH,
   ): Promise<PromotionGateCheckPublication> {
     if (!result.candidateRevision)
       throw new Error('Cannot publish a promotion check without a candidate');
@@ -913,7 +956,7 @@ export class PromotionApp {
           ? 'success'
           : 'failure'
         : undefined;
-    const output = this.checkSummary(result);
+    const output = this.checkSummary(result, candidateLabel, baseLabel);
     const { checkRun, created } = await this.github.upsertCheckRun({
       name: PROMOTION_CHECK_NAME,
       headSha: result.candidateRevision,
@@ -1584,8 +1627,17 @@ export class PromotionApp {
             'CHECK_PUBLICATION_FAILED',
           );
         }
-        if (!this.renewLease(lease))
+        if (!this.renewLease(lease)) {
+          // The success check may already be remote. The lease is gone, so do
+          // not claim success: overwrite it with a failure best-effort and
+          // null the publication if compensation cannot be observed.
           effective = this.downgradeEvaluation(effective, 'LEASE_LOST');
+          try {
+            check = await this.publishCheck(effective);
+          } catch {
+            check = null;
+          }
+        }
         return effective;
       });
     } catch {
@@ -1823,6 +1875,352 @@ export class PromotionApp {
     return { approvalId, created: true, reason: null };
   }
 
+  private mergeGroupFailure(
+    group: {
+      headRef: string;
+      headSha: string;
+      baseRef: string;
+      baseSha: string;
+    },
+    nowMs: number,
+    reason: string,
+    extraReasons: readonly string[] = [],
+  ): PromotionEvaluation {
+    return {
+      ok: false,
+      reason,
+      reasons: uniqueReasons([...extraReasons, reason]),
+      nowMs,
+      candidateRevision: group.headSha,
+      baseRevision: group.baseSha,
+      report: null,
+      verificationStatus: null,
+      decision: null,
+      actor: null,
+      prerequisites: [],
+      gateStatus: 'failure',
+      publicationSerialization: this.publicationWriter
+        ? 'enforced'
+        : 'unresolved',
+    };
+  }
+
+  /**
+   * Publish a fail-closed merge-group check on the independently resolved
+   * group head. No report, approval or dev build is reused: exact group
+   * candidate derivation does not exist, so this path can never publish
+   * success, and it overwrites any older success owned by this App on the
+   * exact group SHA.
+   */
+  private async publishMergeGroupFailure(
+    group: {
+      headRef: string;
+      headSha: string;
+      baseRef: string;
+      baseSha: string;
+    },
+    nowMs: number,
+    reason: string,
+    extraReasons: readonly string[] = [],
+  ): Promise<PromotionGateResult> {
+    const evaluation = this.mergeGroupFailure(
+      group,
+      nowMs,
+      reason,
+      extraReasons,
+    );
+    const serialization: PromotionPublicationSerialization = this
+      .publicationWriter
+      ? 'enforced'
+      : 'unresolved';
+    if (!this.leaseHolderId || !this.publicationWriter) {
+      const refused = this.downgradeEvaluation(
+        evaluation,
+        'PUBLICATION_RACE_UNRESOLVED',
+      );
+      return {
+        ...refused,
+        dashboard: null,
+        check: null,
+        publicationSerialization: 'unresolved',
+      };
+    }
+    let lease: PromotionTargetLease;
+    try {
+      lease = this.store.acquireTargetLease({
+        target: this.target(),
+        holderId: this.leaseHolderId,
+        leaseMs: PROMOTION_LEASE_TTL_MS,
+        nowMs,
+      });
+    } catch {
+      const refused = this.downgradeEvaluation(evaluation, 'LEASE_UNAVAILABLE');
+      return {
+        ...refused,
+        dashboard: null,
+        check: null,
+        publicationSerialization: serialization,
+      };
+    }
+    let published: {
+      evaluation: PromotionEvaluation;
+      check: PromotionGateCheckPublication | null;
+    } | null = null;
+    let serializationFailed = false;
+    try {
+      published = await this.publicationWriter.serialize(async () => {
+        if (!this.renewLease(lease)) return null;
+        let effective = evaluation;
+        try {
+          const head = await this.github.getRef(group.headRef);
+          if (
+            head.object.type !== 'commit' ||
+            head.object.sha !== group.headSha
+          ) {
+            effective = this.downgradeEvaluation(
+              effective,
+              'MERGE_GROUP_STATE_CHANGED',
+            );
+          } else {
+            const entries = await this.github.getMergeQueueEntryShas(
+              PROMOTION_BASE_BRANCH,
+            );
+            if (!entries.includes(group.headSha)) {
+              effective = this.downgradeEvaluation(
+                effective,
+                'MERGE_GROUP_STATE_CHANGED',
+              );
+            }
+          }
+        } catch {
+          effective = this.downgradeEvaluation(
+            effective,
+            'MERGE_GROUP_REVALIDATION_UNAVAILABLE',
+          );
+        }
+        if (!this.renewLease(lease))
+          effective = this.downgradeEvaluation(effective, 'LEASE_LOST');
+        let check: PromotionGateCheckPublication | null = null;
+        try {
+          check = await this.publishCheck(
+            effective,
+            group.headRef,
+            PROMOTION_BASE_BRANCH,
+          );
+        } catch {
+          effective = this.downgradeEvaluation(
+            effective,
+            'CHECK_PUBLICATION_FAILED',
+          );
+        }
+        if (!this.renewLease(lease))
+          effective = this.downgradeEvaluation(effective, 'LEASE_LOST');
+        return { evaluation: effective, check };
+      });
+    } catch {
+      serializationFailed = true;
+    } finally {
+      try {
+        this.store.releaseTargetLease({
+          target: this.target(),
+          holderId: this.leaseHolderId,
+          fencingToken: lease.fencingToken,
+          nowMs: this.now(),
+        });
+      } catch {
+        // A stale token must never delete a successor's lease.
+      }
+    }
+    if (serializationFailed)
+      return {
+        ...evaluation,
+        reason: 'PUBLICATION_SERIALIZATION_FAILED',
+        reasons: uniqueReasons([
+          ...evaluation.reasons,
+          'PUBLICATION_SERIALIZATION_FAILED',
+        ]),
+        dashboard: null,
+        check: null,
+        publicationSerialization: 'enforced',
+      };
+    if (!published)
+      return {
+        ...evaluation,
+        reason: 'LEASE_LOST',
+        reasons: uniqueReasons([...evaluation.reasons, 'LEASE_LOST']),
+        dashboard: null,
+        check: null,
+        publicationSerialization: 'enforced',
+      };
+    return {
+      ...published.evaluation,
+      ok: false,
+      gateStatus: 'failure',
+      dashboard: null,
+      check: published.check,
+      publicationSerialization: 'enforced',
+    };
+  }
+
+  private async handleMergeGroup(
+    delivery: Extract<ParsedWebhookDelivery, { event: 'merge_group' }>,
+    rawBody: string | Uint8Array | ArrayBuffer,
+  ): Promise<PromotionWebhookResult> {
+    const payload = delivery.payload;
+    const group = payload.mergeGroup;
+    if (payload.action !== 'checks_requested')
+      return {
+        status: 'ignored',
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        reason: 'UNSUPPORTED_MERGE_GROUP_ACTION',
+        approval: null,
+        gate: null,
+      };
+    if (
+      group.baseRef !== MERGE_GROUP_BASE_REF ||
+      !isMergeGroupHeadRef(group.headRef) ||
+      !REVISION.test(group.headSha) ||
+      !REVISION.test(group.baseSha) ||
+      group.headSha === group.baseSha
+    )
+      return {
+        status: 'rejected',
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        reason: 'WEBHOOK_MERGE_GROUP_IDENTITY_INVALID',
+        approval: null,
+        gate: null,
+      };
+
+    // The signed payload is not trusted for SHAs. Resolve the ephemeral queue
+    // ref independently and require the exact head before any store or check
+    // write. A moved ref means this event no longer describes the live group.
+    let head: GitHubBranchRef;
+    try {
+      head = await this.github.getRef(group.headRef);
+    } catch {
+      return {
+        status: 'rejected',
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        reason: 'MERGE_GROUP_REF_UNAVAILABLE',
+        approval: null,
+        gate: null,
+      };
+    }
+    if (head.object.type !== 'commit' || head.object.sha !== group.headSha)
+      return {
+        status: 'rejected',
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        reason: 'WEBHOOK_MERGE_GROUP_REF_MOVED',
+        approval: null,
+        gate: null,
+      };
+
+    const nowMs = this.now();
+    const payloadDigest = sha256Hex(rawBodyBuffer(rawBody));
+    let recorded;
+    try {
+      recorded = this.store.recordEventDelivery({
+        deliveryId: delivery.deliveryId,
+        source: 'webhook',
+        eventKind: 'merge_group',
+        repository: this.repository,
+        ref: group.headRef,
+        resolvedRevision: group.headSha,
+        payloadDigest,
+        coalescingKey: sha256Hex(
+          [
+            this.repository,
+            group.headRef,
+            group.baseRef,
+            group.baseSha,
+            group.headSha,
+          ].join('\n'),
+        ),
+        mergeGroup: { baseRef: group.baseRef, baseSha: group.baseSha },
+        authentication: {
+          authenticated: true,
+          method: 'hmac',
+          evidenceDigest: payloadDigest,
+        },
+        receivedAtMs: nowMs,
+      });
+    } catch (error) {
+      return {
+        status: 'rejected',
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        reason: storeErrorReason(error).reason,
+        approval: null,
+        gate: null,
+      };
+    }
+
+    // Independently prove the exact group base is on the current base
+    // history and that the group head descends from it, then require the
+    // exact synthetic commit to still be enqueued.
+    let stateReason: string | null = null;
+    try {
+      const baseHead = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+      if (!REVISION.test(baseHead.object.sha)) {
+        stateReason = 'MERGE_GROUP_BASE_INVALID';
+      } else {
+        const baseOnMain = await this.github.compareCommits(
+          group.baseSha,
+          baseHead.object.sha,
+        );
+        if (
+          baseOnMain.status !== 'ahead' &&
+          baseOnMain.status !== 'identical'
+        ) {
+          stateReason = 'MERGE_GROUP_BASE_NOT_CURRENT';
+        } else {
+          const candidateOnBase = await this.github.compareCommits(
+            group.baseSha,
+            group.headSha,
+          );
+          if (candidateOnBase.status !== 'ahead')
+            stateReason = 'MERGE_GROUP_CANDIDATE_NOT_DESCENDANT';
+        }
+      }
+    } catch {
+      stateReason = 'MERGE_GROUP_STATE_UNAVAILABLE';
+    }
+    if (stateReason === null) {
+      try {
+        const entries = await this.github.getMergeQueueEntryShas(
+          PROMOTION_BASE_BRANCH,
+        );
+        if (!entries.includes(group.headSha))
+          stateReason = 'MERGE_GROUP_NOT_QUEUED';
+      } catch {
+        stateReason = 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE';
+      }
+    }
+
+    const gate = await this.publishMergeGroupFailure(
+      group,
+      nowMs,
+      stateReason ?? 'MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE',
+      stateReason === null
+        ? []
+        : ['MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE'],
+    );
+    return {
+      status: recorded.recorded ? 'processed' : 'duplicate',
+      deliveryId: delivery.deliveryId,
+      event: delivery.event,
+      reason: recorded.recorded
+        ? null
+        : (recorded.deduplicatedBy ?? 'DELIVERY_REPLAY'),
+      approval: null,
+      gate,
+    };
+  }
+
   /**
    * Verify and dispatch one signed GitHub webhook. Duplicate deliveries are
    * recorded separately and never republish checks or comments.
@@ -1896,50 +2294,84 @@ export class PromotionApp {
           gate: null,
         };
       const payloadDigest = sha256Hex(rawBodyBuffer(request.rawBody));
-      let recorded;
-      try {
-        recorded = this.store.recordEventDelivery({
-          deliveryId: delivery.deliveryId,
-          source: 'webhook',
-          eventKind: 'push',
-          repository: this.repository,
-          ref: delivery.payload.ref,
-          resolvedRevision,
-          payloadDigest,
-          coalescingKey: sha256Hex(
-            `${this.repository}\n${delivery.payload.ref}\n${resolvedRevision}`,
-          ),
-          authentication: {
-            authenticated: true,
-            method: 'hmac',
-            evidenceDigest: payloadDigest,
-          },
-          receivedAtMs: this.now(),
-        });
-      } catch (error) {
-        return {
-          status: 'rejected',
-          deliveryId: delivery.deliveryId,
-          event: delivery.event,
-          reason: storeErrorReason(error).reason,
-          approval: null,
-          gate: null,
-        };
+      // Replays are authenticated by the same delivery bytes even when `dev`
+      // has since moved. Reusing the existing record instead of attempting a
+      // conflicting insert keeps the replay able to reconcile the new head.
+      const existing = this.store.getEventDelivery(delivery.deliveryId);
+      let recordedNow = false;
+      let deduplicatedBy: string | null = null;
+      let headMoved = false;
+      if (existing) {
+        if (
+          existing.source !== 'webhook' ||
+          existing.eventKind !== 'push' ||
+          existing.ref !== delivery.payload.ref ||
+          existing.repository.toLowerCase() !== this.repository.toLowerCase() ||
+          existing.payloadDigest !== payloadDigest
+        )
+          return {
+            status: 'rejected',
+            deliveryId: delivery.deliveryId,
+            event: delivery.event,
+            reason: 'DELIVERY_CONFLICT',
+            approval: null,
+            gate: null,
+          };
+        deduplicatedBy = 'delivery-id';
+        headMoved = existing.resolvedRevision !== resolvedRevision;
+      } else {
+        try {
+          const recorded = this.store.recordEventDelivery({
+            deliveryId: delivery.deliveryId,
+            source: 'webhook',
+            eventKind: 'push',
+            repository: this.repository,
+            ref: delivery.payload.ref,
+            resolvedRevision,
+            payloadDigest,
+            coalescingKey: sha256Hex(
+              `${this.repository}\n${delivery.payload.ref}\n${resolvedRevision}`,
+            ),
+            authentication: {
+              authenticated: true,
+              method: 'hmac',
+              evidenceDigest: payloadDigest,
+            },
+            receivedAtMs: this.now(),
+          });
+          recordedNow = recorded.recorded;
+          deduplicatedBy = recorded.deduplicatedBy;
+        } catch (error) {
+          return {
+            status: 'rejected',
+            deliveryId: delivery.deliveryId,
+            event: delivery.event,
+            reason: storeErrorReason(error).reason,
+            approval: null,
+            gate: null,
+          };
+        }
       }
       // A recorded delivery is not proof that publication completed. Always
-      // reconcile so a failed publication is retried on replay.
+      // reconcile so a failed publication is retried on replay, including a
+      // replay whose current candidate head has moved past the stored one.
       const gate = await this.reconcile();
       return {
-        status: recorded.recorded ? 'processed' : 'duplicate',
+        status: recordedNow ? 'processed' : 'duplicate',
         deliveryId: delivery.deliveryId,
         event: delivery.event,
-        reason: recorded.recorded
+        reason: recordedNow
           ? null
-          : (recorded.deduplicatedBy ?? 'DELIVERY_REPLAY'),
+          : headMoved
+            ? 'DELIVERY_HEAD_MOVED'
+            : (deduplicatedBy ?? 'DELIVERY_REPLAY'),
         approval: null,
         gate,
       };
     }
+
+    if (delivery.event === 'merge_group')
+      return this.handleMergeGroup(delivery, request.rawBody);
 
     if (delivery.event === 'issue_comment') {
       if (!delivery.payload.issue.pullRequest)

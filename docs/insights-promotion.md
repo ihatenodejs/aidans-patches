@@ -5,8 +5,10 @@ repository contains report and GitHub App components, authenticated build
 artifact verification, and a single-instance webhook service with local report
 ingestion and periodic reconciliation. Production report generation and
 automated ingestion remain incomplete; the production OMP adapter is blocked.
-No host, credential, workflow or GitHub App installation executes this code,
-and no merge or approval has been performed through it.
+No host, credential, workflow or webhook endpoint executes this code. The
+GitHub App is installed for the single repository with the expected
+permissions, but its webhook is not connected to a deployed service. No merge
+or approval has been performed through it.
 
 Canonical policy is in [`../insights/AGENTS.md`](../insights/AGENTS.md) and
 [`../.github/AGENTS.md`](../.github/AGENTS.md); proposed repository protections
@@ -138,11 +140,13 @@ the main-loop request cap. An offline transport test exercises the real SDK
 request path with an injected fetch and checks the URL, exact `User-Agent` and
 `metadata.call_source` together; it makes no network request. That proves the
 adapter emits both markers for that request, not that Mistral bills the Vibe
-Code balance. Production OMP execution remains blocked. A separate macOS-only
-`benchmark --mode attended-smoke` path uses a credential-holding broker and a
-default-deny worker profile whose only outbound destination is the broker's
-Unix socket (no TCP, UDP or DNS). The Linux guard exists but is not wired into
-that attended provider. Live billing remains operator-verified.
+Code balance. Production OMP execution remains blocked. The attended
+`benchmark --mode attended-smoke` path uses a credential-holding broker; its
+macOS worker runs under a default-deny profile with only the broker Unix socket.
+Linux handoff is wired for separately provisioned identities. A synthetic
+provider-level host test exercised the transition and pinned SDK, not the CLI
+or a least-privilege sudoers policy. Verify deployment policy separately.
+Live billing remains operator-verified.
 
 The first authorized experiment is one attended review with no preset token
 limit. Record its usage and outcome before choosing settings for subsequent
@@ -178,10 +182,10 @@ bun scripts/insights/github-app-setup.ts discover
 ```
 
 The script writes the App ID, private key path, webhook secret path and
-installation ID under `~/.config/insights-promotion/` at mode `0600`. It does
-not configure a webhook URL, install the App, or activate any check. A webhook
-endpoint and the remaining deployment secrets are still required before the
-service can receive events.
+installation ID under `~/.config/insights-promotion/` at mode `0600`. It
+creates an inactive webhook with a placeholder URL; it does not install the
+App or activate any check. Configure and verify the webhook endpoint and
+remaining deployment secrets before the service can receive events.
 
 ### Promotion app (dashboard and gate)
 
@@ -257,10 +261,11 @@ until the service is restarted with the updated protected configuration.
 The separate build authority uses a different Ed25519 key from every report
 signer. Configure `buildEnrollmentPath` as a protected JSON file containing
 only `{"publicKeyPem":"..."}` and `buildArtifactDirectory` as a protected
-directory outside the checkout. For each candidate revision, the service reads:
+directory outside the checkout. The service requires packages for both the
+current candidate and exact current base revision. For each revision, it reads:
 
 ```text
-<buildArtifactDirectory>/<candidate-sha>/
+<buildArtifactDirectory>/<revision-sha>/
   statement.json
   signature.txt
   bundle.mpp
@@ -272,6 +277,32 @@ The builder signs the exact target, candidate revision and output digests.
 Verification rejects missing or altered bytes and a reused signer key. The
 signature authenticates the builder's assertion; operators must establish the
 build environment and provenance separately.
+
+The operator-only build producer accepts `"mode": "base"` in its protected
+config to attest already-built base outputs; its default mode is `"candidate"`.
+Base mode checks the pinned base ref but does not independently recompute the
+base dataset binding. Existing installations must supply a base package before
+production report ingestion or current-state revalidation can succeed.
+
+### Promotion coverage and review dispatch
+
+The producer can bind one advisory review to an exact target set enumerated
+from the candidate compiled metadata. Real-approval reports require both signed
+build packages, a non-empty exact target mapping, and a durable append-only
+dispatch log. For each target it freezes a packet, runs the configured proposer,
+then runs a separate reviewer over only the frozen packet and proposal. The
+dispatch log records the exact packet digest, semantic packet identity, proposal
+and verdict digests, reviewer model, and explicit failure reasons.
+
+A proposal with no evidence citations, an empty proposal set, or an unexplained
+no-change result is rejected. Binary evidence is rejected rather than decoded.
+Coverage targets are bounded and each target requires two provider attempts.
+
+Provider kind and model attribution are adapter assertions, not authenticated
+proof that a provider ran. Production OMP execution remains blocked; a report
+produced through a fake or controlled-test provider is not approvable. The
+report still carries the fixed advisory, human-authorization provenance. No
+production entrypoint currently invokes this coverage path.
 
 ### SQLite store
 
@@ -359,10 +390,14 @@ carry-forward comparison are required after expiry.
 These are **not applied** by this code and cannot be verified from a checkout:
 
 - A strict up-to-date branch protection rule or ruleset on `main` that requires
-  the exact check `Insights Promotion Gate`, including merge-queue/merge-group
-  SHAs where used. The dashboard renders this requirement because periodic
+  the exact check `Insights Promotion Gate` for direct branch updates. Do **not**
+  require it for merge-group SHAs yet: authenticated merge-group deliveries
+  currently fail closed because exact synthetic-candidate derivation is
+  unavailable. The dashboard renders the requirement because periodic
   revalidation and the controller do not replace it.
 - The App permissions above and an installation limited to the one repository.
+  This App is installed with those permissions; the webhook is inactive and is
+  not connected to a deployed endpoint.
 - Secret custody for the App private key, webhook secret, producer private key
   and enrollment file; environment protection with required reviewers for any
   deployment that could publish or deploy.
@@ -425,15 +460,18 @@ identified these additional implementation blockers:
   credential, sandbox/OS-isolation verification or benchmark authorization
   exists, so no real-approval report can be produced. Only offline fixture and
   controlled-test paths are exercisable, and those reports are not approvable.
-- **Service execution:** the service can be run locally, but no host, webhook
-  URL, App installation, secret or systemd unit is configured, and it has not
-  been executed against GitHub. Publication is serialized only in-process and
-  requires a deployment-enforced single instance with overlap drain.
+- **Service execution:** the service can be run locally, but no host, public
+  webhook endpoint, secret or deployed systemd unit exists, and it has not been
+  executed against GitHub. Publication is serialized only in-process and
+  requires a deployment-enforced single instance with overlap drain. Template-only
+  units and the operator runbook are in
+  [`deploy-insights-promotion.md`](deploy-insights-promotion.md); they are not
+  installed or enabled.
 - **Live workflow:** no workflow calls these modules, no webhook endpoint is
   publicly served, and no live GitHub Actions or runner execution has occurred.
-- **Repository protections:** no ruleset, required check, merge queue,
-  strict-up-to-date setting, App installation, environment or secret has been
-  applied by this work.
+- **Repository protections:** no ruleset, required check, merge queue or
+  strict-up-to-date setting is applied. No deployment environment or secret has
+  been configured.
 - **Merge/approval:** no merge, approval or promotion has been performed.
 - **Stable publication and deployment:** unimplemented and separately gated;
   a successful promotion would not release, publish or deploy anything.

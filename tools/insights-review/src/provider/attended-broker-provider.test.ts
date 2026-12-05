@@ -41,6 +41,7 @@ import {
   type AttendedBrokerProviderDeps,
 } from './attended-broker-provider';
 import { BROKER_ENTRY_RESULT_FILE, runBrokerEntry } from './omp-broker-entry';
+import type { LinuxHandoffOptions } from './linux-handoff';
 import type {
   BrokerSandboxProbeOptions,
   BrokerSandboxWorkerPlan,
@@ -302,6 +303,123 @@ afterEach(() => {
 });
 
 describe('attended broker provider', () => {
+  test('Linux handoff receives a credential-free attended job and dedicated broker group', async () => {
+    const credentialState = { closed: 0 };
+    let closed = false;
+    let group: number | undefined;
+    const captured: LinuxHandoffOptions[] = [];
+    const provider = await createAttendedBrokerProvider(
+      config(),
+      AUTHORIZATION,
+      {
+        brokerParentDirectory: root,
+        resolveModel: () => ({
+          ...getBundledModel('mistral', MODEL_ID),
+          headers: { Authorization: `Bearer ${SYNTHETIC_KEY}` },
+        }),
+        resolveCredential: fakeCredential(credentialState),
+        startBroker: async (options) => {
+          group = options.workerGroup?.gid;
+          return {
+            socketPath: '/synthetic/broker.sock',
+            async close() {
+              closed = true;
+            },
+          };
+        },
+        linuxHandoff: {
+          sudoPath: '/trusted/sudo',
+          runtimePath: '/trusted/bun',
+          handoffEntryPath: '/trusted/handoff.ts',
+          guardPath: '/trusted/guard',
+          codeRoot: '/trusted/code',
+          workerEntryPath: '/trusted/code/entry.ts',
+          workerUid: 1201,
+          workerGid: 1301,
+        },
+        runLinuxHandoff: async (options) => {
+          captured.push(options);
+          expect(credentialState.closed).toBe(1);
+          return {
+            termination: {
+              code: 0,
+              signal: null,
+              stdout: '',
+              stderr: '',
+              timedOut: false,
+              cancelled: false,
+              error: null,
+            },
+            result: {
+              status: 'completed',
+              terminal: true,
+              rawOutput: JSON.stringify(output),
+              usage: { requests: 1 },
+            },
+          };
+        },
+      },
+    );
+    const result = await provider.run(request());
+    await provider.dispose();
+    expect(group).toBe(1301);
+    expect(captured[0]?.brokerSocketPath).toBe('/synthetic/broker.sock');
+    expect(captured[0]?.job.attended).toBe(true);
+    expect(JSON.stringify(captured[0]?.job)).not.toContain(SYNTHETIC_KEY);
+    expect(result.status).toBe('completed');
+    expect(JSON.parse(result.rawOutput!)).toEqual(output);
+    expect(closed).toBe(true);
+  });
+
+  test('Linux deadline aborts the handoff and closes its broker', async () => {
+    let aborted = false;
+    let closed = false;
+    const provider = await createAttendedBrokerProvider(
+      config(),
+      AUTHORIZATION,
+      {
+        brokerParentDirectory: root,
+        resolveModel: () => getBundledModel('mistral', MODEL_ID),
+        resolveCredential: fakeCredential({ closed: 0 }),
+        startBroker: async () => ({
+          socketPath: '/synthetic/broker.sock',
+          async close() {
+            closed = true;
+          },
+        }),
+        linuxHandoff: {
+          sudoPath: '/trusted/sudo',
+          runtimePath: '/trusted/bun',
+          handoffEntryPath: '/trusted/handoff.ts',
+          guardPath: '/trusted/guard',
+          codeRoot: '/trusted/code',
+          workerEntryPath: '/trusted/code/entry.ts',
+          workerUid: 1201,
+          workerGid: 1301,
+        },
+        runLinuxHandoff: (options) => {
+          const { promise, reject } = Promise.withResolvers<never>();
+          options.signal!.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              reject(new Error('cancelled'));
+            },
+            { once: true },
+          );
+          return promise;
+        },
+      },
+    );
+    const job = request();
+    job.limits.wallTimeMs = 10;
+    const result = await provider.run(job);
+    await provider.dispose();
+    expect(result.status).toBe('cancelled');
+    expect(aborted).toBe(true);
+    expect(closed).toBe(true);
+  });
+
   test('actual SDK reaches only the broker socket and completes one smoke job', async () => {
     const upstream = fakeUpstream();
     const credentialState = { closed: 0 };

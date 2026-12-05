@@ -204,20 +204,33 @@ cited header lines.
   production path remains intentionally disabled**: it returns
   `OMP_EXECUTION_BLOCKED` before spawning a worker or touching auth state, and
   no caller-supplied worker path bypasses that refusal.
-- Attended OMP execution is available only through
-  `benchmark --mode attended-smoke` and only on macOS with `/usr/bin/sandbox-exec`.
-  The worker runs under a default-deny broker profile: its sole outbound
-  destination is the broker's private Unix socket (no TCP, UDP or DNS). The
-  broker holds the selected Mistral credential and pins the Vibe request
-  markers; the worker receives no credential or OMP home. Production `omp`
-  execution remains blocked.
+- Attended OMP execution is available through `benchmark --mode attended-smoke`
+  with a credential-holding broker. On macOS the worker uses a default-deny
+  `/usr/bin/sandbox-exec` profile; its sole outbound destination is the broker's
+  private Unix socket. A Linux handoff path accepts an explicit protected
+  operator configuration and requires separately provisioned identities and
+  sudo policy. A synthetic provider-level run has exercised the identity
+  transition, broker and pinned SDK on Linux; it did not verify a least-privilege
+  sudoers policy or a production installation. Production `omp` remains blocked.
 
 `benchmark --mode attended-smoke` selects exactly one `--case`, `--role` and
 configured primary `--selector`; it requires `--authorize-real-execution`.
 It emits a private, non-gateable result and does not impose a preset output
-token ceiling. A smoke result is not a benchmark-gate approval. Only this
-macOS attended path uses the brokered sandbox; the Linux guard exists but is
-not wired into the attended provider.
+token ceiling. A smoke result is not a benchmark-gate approval. On Linux,
+`--linux-handoff-config <absolute-path>` selects the separately provisioned
+handoff; verify the actual host identity, socket and sudo boundaries before use.
+
+The Linux handoff configuration is a broker-owned, mode-`0600` JSON file with
+absolute canonical paths for `sudoPath`, `runtimePath`, `handoffEntryPath`,
+`guardPath`, `codeRoot`, `workerEntryPath`, and `brokerParentDirectory`, plus
+numeric `workerUid` and `workerGid`. It contains no credentials. The worker
+identity and group must be dedicated; the broker must be able to create the
+group-restricted socket. Provision an exact-command sudo policy and protect
+the runtime, code, dependencies, paths, and ACLs from the worker and other
+untrusted users. Mode checks alone do not prove those deployment properties.
+An interrupted or forcibly killed worker supervisor can leave private job data
+in its temporary directory. Operators must account for cleanup under the
+dedicated worker identity before reusing or removing that identity.
 
 No magic keyword in prompt text selects a model or changes behavior. Instructions
 live in `prompts/` and are hashed into task identity, so changing them changes

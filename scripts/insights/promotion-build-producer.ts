@@ -1,5 +1,6 @@
 // Operator-only attestation of already-built outputs. This does not build code or
 // establish how the outputs were built; isolate the builder from the signer.
+import { spawnSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import {
@@ -27,6 +28,11 @@ import {
 import { canonicalJson } from '../../tools/insights-review/src/publisher';
 import { sha256Hex } from '../../tools/insights-review/src/paths';
 import {
+  assertFullCommit,
+  gitEnvironment,
+  resolveBranch,
+} from '../../tools/insights-review/src/git';
+import {
   PROMOTION_BUILD_ATTESTATION_DOMAIN,
   verifyPromotionBuildArtifacts,
 } from '../../tools/insights-review/src/promotion-build';
@@ -35,6 +41,8 @@ import { derivePromotionCandidateInputs } from './promotion-inputs';
 import type { PromotionInputDerivationOptions } from './promotion-inputs';
 
 export interface PromotionBuildProducerOptions {
+  /** Defaults to candidate; base attests an independently built main revision. */
+  readonly mode?: 'candidate' | 'base';
   readonly derivation: Omit<
     PromotionInputDerivationOptions,
     'buildArtifacts' | 'controlledTestOnlyGitBuild'
@@ -143,6 +151,43 @@ export function producePromotionBuild(
     );
   const checkout = realpathSync(derivation.repositoryRoot);
   const output = protectedDirectory(options.outputDirectory);
+  if (
+    options.mode !== undefined &&
+    options.mode !== 'candidate' &&
+    options.mode !== 'base'
+  )
+    throw new Error('Invalid build package mode');
+  const baseMode = options.mode === 'base';
+  let revision = derivation.expectedCandidateRevision;
+  if (baseMode) {
+    const probe = spawnSync(
+      'git',
+      [
+        '--no-pager',
+        '--no-replace-objects',
+        '-c',
+        'core.fsmonitor=false',
+        'rev-parse',
+        '--show-toplevel',
+      ],
+      {
+        cwd: checkout,
+        shell: false,
+        env: gitEnvironment(),
+        maxBuffer: 1024 * 1024,
+      },
+    );
+    if (
+      probe.status !== 0 ||
+      realpathSync(probe.stdout.toString('utf8').trim()) !== checkout
+    )
+      throw new Error('repositoryRoot must be the Git top-level directory');
+    revision = assertFullCommit(derivation.expectedBaseRevision);
+    if (resolveBranch(checkout, derivation.target.baseBranch) !== revision)
+      throw new Error(
+        'Base revision moved or does not match the configured pin',
+      );
+  }
   outside(output, checkout);
   const bundleBytes = protectedRead(
     options.bundleFile,
@@ -204,7 +249,7 @@ export function producePromotionBuild(
   const statement: PromotionBuildArtifactStatement = {
     schemaVersion: 1,
     target: derivation.target,
-    candidateRevision: derivation.expectedCandidateRevision,
+    candidateRevision: revision,
     bundle: {
       path: derivation.bundlePath,
       version: derivation.bundleVersion,
@@ -235,11 +280,17 @@ export function producePromotionBuild(
   verifyPromotionBuildArtifacts({
     ...buildArtifacts,
     expectedTarget: derivation.target,
-    expectedCandidateRevision: derivation.expectedCandidateRevision,
+    expectedCandidateRevision: revision,
   });
-  // This also recomputes binding from candidate research, validates metadata,
-  // repository root, candidate/base pins and ancestry, and rechecks both refs.
-  derivePromotionCandidateInputs({ ...derivation, buildArtifacts });
+  if (baseMode) {
+    // The v1 statement authenticates the operator's build assertion, not its
+    // isolation or completeness. Check the exact main ref again after reads.
+    if (resolveBranch(checkout, derivation.target.baseBranch) !== revision)
+      throw new Error('Base revision moved while preparing the package');
+  } else {
+    // Recompute candidate binding and validate both pinned refs and ancestry.
+    derivePromotionCandidateInputs({ ...derivation, buildArtifacts });
+  }
   const destination = join(output, statement.candidateRevision);
   const staging = mkdtempSync(join(output, '.promotion-build-'));
   try {
@@ -261,6 +312,11 @@ export function producePromotionBuild(
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
+      if (
+        baseMode &&
+        resolveBranch(checkout, derivation.target.baseBranch) !== revision
+      )
+        throw new Error('Base revision moved before package publication');
       renameSync(staging, destination);
     } finally {
       rmSync(lock, { recursive: true });
@@ -271,7 +327,7 @@ export function producePromotionBuild(
   return destination;
 }
 
-const usage = `Usage: bun scripts/insights/promotion-build-producer.ts --config <absolute-path>\n\nThe owner-only JSON config contains derivation, bundleFile, metadataFile, bindingFile, privateKeyFile, enrollmentFile and outputDirectory. Paths to outputs, keys, enrollment and package directory must be protected and outside the checkout. The enrolled Ed25519 key must be dedicated to build attestations. The independent trusted build and transfer must happen before running this command, without access to the signing key. Repository identity, source and build provenance are operator-trusted assertions: a signature authenticates the assertion, not the build process.\n`;
+const usage = `Usage: bun scripts/insights/promotion-build-producer.ts --config <absolute-path>\n\nThe owner-only JSON config contains derivation, bundleFile, metadataFile, bindingFile, privateKeyFile, enrollmentFile and outputDirectory. Optional mode is "candidate" (default) or "base". Base mode attests independently built outputs for derivation.expectedBaseRevision, which must match the configured local base branch; the v1 statement's candidateRevision identifies that base revision. Paths to outputs, keys, enrollment and package directory must be protected and outside the checkout. The enrolled Ed25519 key must be dedicated to build attestations. The independent trusted build and transfer must happen before running this command, without access to the signing key. Repository identity, source and build provenance are operator-trusted assertions: a signature authenticates the assertion, not the build process or its completeness.\n`;
 if (import.meta.main) {
   if (process.argv.length === 3 && process.argv[2] === '--help')
     console.log(usage);

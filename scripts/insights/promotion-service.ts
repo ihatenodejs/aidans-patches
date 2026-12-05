@@ -76,6 +76,7 @@ import {
   type PromotionCurrentStateDerivationInput,
   type PromotionInputDerivationOptions,
   type SynchronousPromotionValidatorAdapter,
+  verifyPromotionBuildArtifacts,
 } from './promotion-inputs';
 import { canonicalJson } from '../../tools/insights-review/src/publisher';
 import { promotionReportDigest } from '../../tools/insights-review/src/promotion-report';
@@ -1349,6 +1350,19 @@ export function createPromotionCurrentStateResolver(
       dependencies.deriveInputs
         ? undefined
         : loadBuildArtifacts(config, input.candidateRevision);
+    // Authenticate the independently supplied base package before resolving
+    // refs. Candidate derivation checks both branch heads again after its
+    // reads, so a moved base cannot be substituted for this exact revision.
+    // This authenticates the builder's assertion, not build isolation or
+    // completeness, and does not itself classify impact.
+    if (buildArtifacts !== undefined) {
+      const baseArtifacts = loadBuildArtifacts(config, input.baseRevision);
+      verifyPromotionBuildArtifacts({
+        ...baseArtifacts,
+        expectedTarget: target,
+        expectedCandidateRevision: input.baseRevision,
+      });
+    }
     const validator =
       dependencies.validator ??
       createPromotionValidatorAdapter({
@@ -1856,6 +1870,18 @@ function appRejectionStatus(reason: string | null): number {
   return 500;
 }
 
+/** A gate result may not claim a published conclusion its status contradicts. */
+function gateCheckContradicts(gate: PromotionGateResult): boolean {
+  if (!gate.check) return false;
+  const expected =
+    gate.gateStatus === 'success'
+      ? 'success'
+      : gate.gateStatus === 'failure'
+        ? 'failure'
+        : null;
+  return gate.check.conclusion !== expected;
+}
+
 export class PromotionService {
   readonly port: number;
   readonly maxBodyBytes: number;
@@ -2099,11 +2125,12 @@ export class PromotionService {
     try {
       const result = await this.app.handleWebhook(request);
       // A missing check can leave an earlier remote success untouched. A
-      // no-delta result deliberately has no candidate check to publish.
+      // no-delta result deliberately has no candidate check to publish. A
+      // published conclusion must also agree with the gate status.
       if (
         result.gate &&
-        !result.gate.check &&
-        result.gate.reason !== 'NO_PROMOTION_DELTA'
+        result.gate.reason !== 'NO_PROMOTION_DELTA' &&
+        (!result.gate.check || gateCheckContradicts(result.gate))
       )
         return jsonResponse(503, {
           status: 'error',

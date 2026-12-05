@@ -213,7 +213,6 @@ async function verify(dir: string): Promise<void> {
       installationId: saved.installationId,
       repository: saved.repository,
       permissions: installation.permissions,
-      webhookConfigured: false,
     }),
   );
 }
@@ -253,7 +252,7 @@ async function create(dir: string, repository: string): Promise<void> {
           `<!doctype html><meta charset="utf-8"><title>Create ${APP_NAME}</title>
 <body style="font-family:system-ui;max-width:42rem;margin:4rem auto;line-height:1.5">
 <h1>Create ${APP_NAME}</h1>
-<p>This submits a GitHub App manifest for <code>${repository}</code>. It grants checks/issues/PR write and contents/metadata read for that repository only. No webhook is configured yet.</p>
+<p>This submits a GitHub App manifest for <code>${repository}</code>. It requests checks/issues/PR write and contents/metadata read. The webhook uses an inactive placeholder URL and must be configured before use.</p>
 <form method="post" action="https://github.com/settings/apps/new?state=${state}">
 <input type="hidden" name="manifest" value="${escaped}">
 <button type="submit" style="font-size:1rem;padding:.6rem 1rem">Create GitHub App</button>

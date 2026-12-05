@@ -19,15 +19,22 @@
 
 import { spawnSync } from 'node:child_process';
 import {
-  readFileSync,
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readFileSync,
   realpathSync,
   rmSync,
+  writeSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import type { TargetBindingReport } from './binding';
 import { deriveTargetBindings } from './binding';
 import { canonicalJson } from './canonical';
@@ -95,7 +102,10 @@ import { isPromotionReviewEvidencePath } from '../../tools/insights-review/src/p
 import type {
   PromotionCandidateFile,
   PromotionCandidateInput,
+  PromotionCoverageTarget,
   PromotionProducerResolver,
+  PromotionReviewDispatchRecord,
+  PromotionReviewDispatchSink,
   PromotionReviewEvidencePin,
   PromotionValidatorAdapter,
   PromotionValidatorInput,
@@ -169,6 +179,26 @@ function errorMessage(error: unknown): string {
 
 function comparePaths(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+/** Deduplicate the compiled target set; a null version stays a wildcard. */
+function coverageTargets(
+  inventory: MetadataInventory,
+): PromotionCoverageTarget[] {
+  const unique = new Map<string, PromotionCoverageTarget>();
+  for (const target of inventory.targets) {
+    const key = JSON.stringify([target.packageName, target.version]);
+    if (!unique.has(key))
+      unique.set(key, {
+        packageName: target.packageName,
+        version: target.version,
+      });
+  }
+  return [...unique.values()].sort((a, b) => {
+    const packageOrder = comparePaths(a.packageName, b.packageName);
+    if (packageOrder !== 0) return packageOrder;
+    return comparePaths(JSON.stringify(a.version), JSON.stringify(b.version));
+  });
 }
 
 function path(value: unknown, label: string): string {
@@ -353,6 +383,8 @@ export interface DerivedPromotionCandidateInputs {
   };
   readonly targetBindings: TargetBindingReport;
   readonly inventory: MetadataInventory;
+  /** Deduplicated compiled package/version targets; null is a wildcard. */
+  readonly coverageTargets: readonly PromotionCoverageTarget[];
 }
 
 interface GitTreeBlob {
@@ -458,6 +490,28 @@ function listTreeBlobs(
  * directory so the canonical loader sees exact candidate bytes rather than the
  * working tree. The caller owns the returned directory and must remove it.
  */
+/**
+ * Reject any dataset tree path that could escape the materialization root
+ * before a single directory or file is created. Git tree entries are regular
+ * files today, but this boundary does not rely on that.
+ */
+export function materializedDatasetComponents(relativePath: string): string[] {
+  const components = relativePath.split('/');
+  if (
+    components.length === 0 ||
+    components.some(
+      (component) =>
+        component.length === 0 ||
+        component === '.' ||
+        component === '..' ||
+        component.includes('\\') ||
+        component.includes('\0'),
+    )
+  )
+    throw new Error(`unsafe dataset tree path: ${relativePath}`);
+  return components;
+}
+
 function materializeCandidateDataset(
   root: string,
   revision: string,
@@ -471,15 +525,23 @@ function materializeCandidateDataset(
     for (const blob of blobs) {
       if (!blob.path.startsWith(prefix))
         throw new Error(`unexpected dataset path: ${blob.path}`);
-      const relative = blob.path.slice(prefix.length);
-      if (relative.length === 0)
+      const relativePath = blob.path.slice(prefix.length);
+      if (relativePath.length === 0)
         throw new Error(`unexpected dataset path: ${blob.path}`);
-      const target = join(directory, ...relative.split('/'));
+      const components = materializedDatasetComponents(relativePath);
+      const target = join(directory, ...components);
+      const contained = relative(directory, target);
+      if (
+        contained.length === 0 ||
+        contained.startsWith('..') ||
+        isAbsolute(contained)
+      )
+        throw new Error(`dataset tree path escapes its root: ${blob.path}`);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, readBlobAt(root, revision, blob.path), {
         mode: 0o600,
       });
-      files.push(relative);
+      files.push(relativePath);
     }
     if (files.length === 0)
       throw new Error(`dataset tree is empty: ${datasetPath}`);
@@ -610,7 +672,6 @@ function classify(
   if (Object.hasOwn(SOURCE_FILES, file)) return 'source';
   if (SOURCE_DIRECTORIES.some((directory) => file.startsWith(directory)))
     return 'source';
-  if (file.startsWith('insights/')) return 'research-delta';
   if (file.startsWith(`${options.datasetPath}/`)) return 'research-delta';
   if (file.startsWith('prompts/')) return 'research-delta';
   if (
@@ -1160,6 +1221,7 @@ export function derivePromotionCandidateInputs(
     }),
     targetBindings,
     inventory,
+    coverageTargets: Object.freeze(coverageTargets(inventory)),
   });
 }
 
@@ -1822,5 +1884,114 @@ export function derivePromotionCurrentState(
     bundleSha256: report.bundle.sha256,
     targetFingerprint: report.targetFingerprint,
     sourceClosureFingerprint: report.sourceClosure.fingerprint,
+  };
+}
+
+/** Single-line canonical JSON for an append-only record stream. */
+function compactCanonicalJson(value: unknown): string {
+  if (Array.isArray(value))
+    return `[${value.map((entry) => compactCanonicalJson(entry)).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(
+        ([key, entry]) =>
+          `${JSON.stringify(key)}:${compactCanonicalJson(entry)}`,
+      )
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * Append-only per-task dispatch log for one promotion run. Each line is the
+ * canonical JSON of an already-verified record, written with O_NOFOLLOW and
+ * owner-only mode. Persistence failure is surfaced to the producer, which then
+ * refuses to build a report.
+ */
+export function createPromotionReviewDispatchLog(
+  file: string,
+): PromotionReviewDispatchSink {
+  if (!isAbsolute(file))
+    fail('INVALID_OPTIONS', 'dispatch log path must be absolute');
+  const directory = dirname(file);
+  let realDirectory: string;
+  try {
+    realDirectory = realpathSync(directory);
+  } catch (error) {
+    return fail(
+      'INVALID_OPTIONS',
+      `dispatch log directory is unavailable: ${errorMessage(error)}`,
+    );
+  }
+  const target = join(realDirectory, basename(file));
+  const owner = typeof process.getuid === 'function' ? process.getuid() : null;
+  const assertOwnerOnly = (fd: number): void => {
+    const stat = fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      (stat.mode & 0o077) !== 0 ||
+      (owner !== null && stat.uid !== owner)
+    )
+      throw new Error('dispatch log is not an owner-only regular file');
+  };
+  let initialized = false;
+  const ensureProtectedFile = (): void => {
+    if (initialized) return;
+    let exists = false;
+    try {
+      const stat = lstatSync(target);
+      if (
+        stat.isSymbolicLink() ||
+        !stat.isFile() ||
+        stat.nlink !== 1 ||
+        (stat.mode & 0o077) !== 0 ||
+        (owner !== null && stat.uid !== owner)
+      )
+        throw new Error('not an owner-only regular file');
+      exists = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        fail(
+          'INVALID_OPTIONS',
+          `dispatch log is not protected: ${errorMessage(error)}`,
+        );
+    }
+    const fd = openSync(
+      target,
+      constants.O_WRONLY |
+        constants.O_APPEND |
+        constants.O_NOFOLLOW |
+        (exists ? 0 : constants.O_CREAT | constants.O_EXCL),
+      0o600,
+    );
+    try {
+      assertOwnerOnly(fd);
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
+    closeSync(fd);
+    initialized = true;
+  };
+  return {
+    append(record: PromotionReviewDispatchRecord): void {
+      ensureProtectedFile();
+      const bytes = Buffer.from(compactCanonicalJson(record) + '\n', 'utf8');
+      const fd = openSync(
+        target,
+        constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW,
+      );
+      try {
+        assertOwnerOnly(fd);
+        let offset = 0;
+        while (offset < bytes.length)
+          offset += writeSync(fd, bytes, offset, bytes.length - offset);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    },
   };
 }

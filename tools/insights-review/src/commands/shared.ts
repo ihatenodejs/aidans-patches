@@ -1,6 +1,7 @@
 // Shared command plumbing: option parsing, dependency seams, discovery request
 // construction, and the zero-model provider used by dry runs.
 
+import type { LinuxHandoffOperatorConfig } from '../provider/linux-handoff-config';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertFullCommit } from '../git';
@@ -81,6 +82,7 @@ export interface CommandDeps {
   createAttendedBrokerProvider(
     config: ReviewConfig,
     auth: OmpBenchmarkAuthorization,
+    linux?: LinuxHandoffOperatorConfig,
   ): Promise<ReviewProvider>;
   /** Applies the exact worker-profile SBPL text; wired only for benchmark. */
   runWorkerProfileProbe(

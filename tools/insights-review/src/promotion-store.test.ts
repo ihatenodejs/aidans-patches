@@ -505,18 +505,18 @@ describe('promotion store: signed report envelopes', () => {
     });
   });
 
-  test('rejects an incompatible old schema instead of using it', () => {
+  test('rejects an incompatible current-version schema instead of using it', () => {
     const path = databasePath();
     const old = new Database(path);
     try {
       old.run(
         'CREATE TABLE promotion_schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL)',
       );
-      old.run('INSERT INTO promotion_schema_migrations VALUES (1, 0)');
+      old.run('INSERT INTO promotion_schema_migrations VALUES (2, 0)');
       old.run(
         'CREATE TABLE promotion_schema_version (version INTEGER NOT NULL)',
       );
-      old.run('INSERT INTO promotion_schema_version VALUES (1)');
+      old.run('INSERT INTO promotion_schema_version VALUES (2)');
       old.run(
         'CREATE TABLE promotion_reports (report_id TEXT PRIMARY KEY, report_digest TEXT NOT NULL, reviewed_relevant_input_fingerprint TEXT NOT NULL, report_json TEXT NOT NULL)',
       );
@@ -527,6 +527,223 @@ describe('promotion store: signed report envelopes', () => {
       () => createPromotionStore(path, storeOptions()),
       'INCOMPATIBLE_SCHEMA',
     );
+  });
+
+  test('migrates a populated v1 delivery table and preserves replay state', () => {
+    const path = databasePath();
+    const original = createPromotionStore(path, storeOptions());
+    let originalDelivery;
+    try {
+      originalDelivery = original.recordEventDelivery(deliveryInput());
+      const lease = original.acquireTargetLease({
+        target: TARGET,
+        holderId: 'holder-a',
+        leaseMs: 5_000,
+        nowMs: T0 + 2_000,
+      });
+      original.completeEventDelivery({
+        deliveryId: originalDelivery.record.deliveryId,
+        completionId: 'completion-v1',
+        completedAtMs: T0 + 2_100,
+        resultDigest: digest('work-result'),
+        target: TARGET,
+        holderId: 'holder-a',
+        fencingToken: lease.fencingToken,
+      });
+    } finally {
+      original.close();
+    }
+
+    const deliveryColumns = [
+      'delivery_id',
+      'delivery_digest',
+      'source',
+      'event_kind',
+      'repository',
+      'ref',
+      'resolved_revision',
+      'payload_digest',
+      'coalescing_key',
+      'coalesce_digest',
+      'authentication_method',
+      'authentication_digest',
+      'authenticated',
+      'received_at_ms',
+      'delivery_json',
+    ];
+    const completionColumns = [
+      'completion_id',
+      'completion_digest',
+      'work_key',
+      'delivery_id',
+      'coalescing_key',
+      'repository',
+      'candidate_branch',
+      'base_branch',
+      'channel',
+      'holder_id',
+      'fencing_token',
+      'completed_at_ms',
+      'result_digest',
+      'completion_json',
+    ];
+    const raw = new Database(path);
+    try {
+      raw.run('PRAGMA foreign_keys = OFF');
+      const schemaSql = (type: string, name: string): string => {
+        const row = raw
+          .query<{ sql: string | null }, [string, string]>(
+            'SELECT sql FROM sqlite_master WHERE type = ? AND name = ?',
+          )
+          .get(type, name);
+        if (!row || typeof row.sql !== 'string')
+          throw new Error(`missing schema SQL for ${type} ${name}`);
+        return row.sql;
+      };
+      const deliverySql = schemaSql('table', 'promotion_event_deliveries');
+      const completionSql = schemaSql(
+        'table',
+        'promotion_event_delivery_completions',
+      );
+      const indexSql = schemaSql(
+        'index',
+        'promotion_event_deliveries_coalescing',
+      );
+      const triggerSql = raw
+        .query<{ sql: string }, []>(
+          "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name IN ('promotion_deliveries_append_only_update', 'promotion_deliveries_append_only_delete', 'promotion_completions_append_only_update', 'promotion_completions_append_only_delete')",
+        )
+        .all()
+        .map((row) => row.sql);
+      expect(deliverySql).toContain("'merge_group'");
+      const v1DeliverySql = deliverySql.replace(/,\s*'merge_group'/, '');
+      expect(v1DeliverySql).not.toContain('merge_group');
+
+      raw.run(
+        'ALTER TABLE promotion_event_deliveries RENAME TO promotion_event_deliveries_v2_old',
+      );
+      raw.run(
+        'ALTER TABLE promotion_event_delivery_completions RENAME TO promotion_event_delivery_completions_v2_old',
+      );
+      for (const name of [
+        'promotion_deliveries_append_only_update',
+        'promotion_deliveries_append_only_delete',
+        'promotion_completions_append_only_update',
+        'promotion_completions_append_only_delete',
+      ])
+        raw.run(`DROP TRIGGER ${name}`);
+      raw.run('DROP INDEX promotion_event_deliveries_coalescing');
+      raw.run(v1DeliverySql);
+      raw.run(completionSql);
+      const deliveryList = deliveryColumns.join(', ');
+      const completionList = completionColumns.join(', ');
+      raw.run(
+        `INSERT INTO promotion_event_deliveries (${deliveryList})
+         SELECT ${deliveryList} FROM promotion_event_deliveries_v2_old`,
+      );
+      raw.run(
+        `INSERT INTO promotion_event_delivery_completions (${completionList})
+         SELECT ${completionList} FROM promotion_event_delivery_completions_v2_old`,
+      );
+      raw.run('DROP TABLE promotion_event_delivery_completions_v2_old');
+      raw.run('DROP TABLE promotion_event_deliveries_v2_old');
+      raw.run(indexSql);
+      for (const sql of triggerSql) raw.run(sql);
+      raw.run('DELETE FROM promotion_schema_migrations WHERE version = 2');
+      raw.run('UPDATE promotion_schema_version SET version = 1');
+    } finally {
+      raw.close();
+    }
+
+    const migrated = createPromotionStore(path, storeOptions());
+    try {
+      const deliveries = migrated.listEventDeliveries();
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]!.deliveryDigest).toBe(
+        originalDelivery!.record.deliveryDigest,
+      );
+      expect(deliveries[0]!.mergeGroup).toBeUndefined();
+      expect(
+        migrated.isEventDeliveryCompleted(originalDelivery!.record.deliveryId),
+      ).toBe(true);
+      const replay = migrated.recordEventDelivery(
+        deliveryInput({ receivedAtMs: T0 + 9_000 }),
+      );
+      expect(replay.deduplicatedBy).toBe('delivery-id');
+      expect(replay.record.deliveryDigest).toBe(
+        originalDelivery!.record.deliveryDigest,
+      );
+
+      const group = migrated.recordEventDelivery({
+        deliveryId: 'merge-group-after-migration',
+        source: 'webhook',
+        eventKind: 'merge_group',
+        repository: TARGET.repository,
+        ref: 'refs/heads/gh-readonly-queue/main/pr-7-feature',
+        resolvedRevision: C,
+        payloadDigest: digest('group-payload'),
+        coalescingKey: 'group-after-migration',
+        mergeGroup: { baseRef: 'refs/heads/main', baseSha: B },
+        authentication: {
+          authenticated: true,
+          method: 'hmac',
+          evidenceDigest: digest('group-evidence'),
+        },
+        receivedAtMs: T0 + 10_000,
+      });
+      expect(group.record.eventKind).toBe('merge_group');
+      expect(group.record.mergeGroup).toEqual({
+        baseRef: 'refs/heads/main',
+        baseSha: B,
+      });
+    } finally {
+      migrated.close();
+    }
+
+    const check = new Database(path);
+    try {
+      expect(
+        check
+          .query<{ version: number }, []>(
+            'SELECT version FROM promotion_schema_version',
+          )
+          .get()?.version,
+      ).toBe(2);
+      expect(
+        check
+          .query<{ version: number }, []>(
+            'SELECT version FROM promotion_schema_migrations ORDER BY version',
+          )
+          .all()
+          .map((row) => row.version),
+      ).toEqual([1, 2]);
+      expect(
+        check
+          .query<{ name: string }, []>(
+            'PRAGMA table_info(promotion_event_deliveries)',
+          )
+          .all()
+          .map((row) => row.name),
+      ).toEqual(deliveryColumns);
+      expect(
+        check
+          .query<{ name: string }, []>(
+            'PRAGMA table_info(promotion_event_delivery_completions)',
+          )
+          .all()
+          .map((row) => row.name),
+      ).toEqual(completionColumns);
+      expect(check.query('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(
+        check
+          .query<{ sql: string }, []>(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'promotion_event_deliveries'",
+          )
+          .get()?.sql,
+      ).toContain("'merge_group'");
+    } finally {
+      check.close();
+    }
   });
 
   test('records are append-only even through a separate connection', () => {
@@ -1108,14 +1325,18 @@ describe('promotion store: durable target leases', () => {
       expect(first.fencingToken).toBe(1);
       expect(store.getTargetLease(TARGET)).toEqual(first);
 
-      expect(
-        store.acquireTargetLease({
-          target: TARGET,
-          holderId: 'holder-a',
-          leaseMs: 1_000,
-          nowMs: T0 + 100,
-        }),
-      ).toEqual(first);
+      const refreshed = store.acquireTargetLease({
+        target: TARGET,
+        holderId: 'holder-a',
+        leaseMs: 1_000,
+        nowMs: T0 + 100,
+      });
+      expect(refreshed.holderId).toBe(first.holderId);
+      expect(refreshed.fencingToken).toBe(first.fencingToken);
+      expect(refreshed.acquiredAtMs).toBe(first.acquiredAtMs);
+      expect(refreshed.updatedAtMs).toBe(T0 + 100);
+      expect(refreshed.expiresAtMs).toBe(T0 + 1_100);
+      expect(store.getTargetLease(TARGET)).toEqual(refreshed);
       expectPromotionError(
         () =>
           store.acquireTargetLease({
@@ -1534,6 +1755,127 @@ describe('promotion store: authenticated event delivery replay records', () => {
           ),
         'CONFLICTING_DELIVERY',
       );
+    });
+  });
+});
+
+describe('promotion store: merge-group deliveries', () => {
+  const groupRef = 'refs/heads/gh-readonly-queue/main/pr-42-feature';
+
+  function mergeGroupInput(
+    overrides: Partial<PromotionEventDeliveryInput> = {},
+  ): PromotionEventDeliveryInput {
+    return deliveryInput({
+      deliveryId: 'merge-group-1',
+      eventKind: 'merge_group',
+      ref: groupRef,
+      resolvedRevision: C,
+      mergeGroup: { baseRef: 'refs/heads/main', baseSha: B },
+      coalescingKey: `g${sha256Hex(`${groupRef}|${C}|${B}`)}`,
+      ...overrides,
+    });
+  }
+
+  test('records the exact group base and replays only identical metadata', () => {
+    withStore((store) => {
+      const first = store.recordEventDelivery(mergeGroupInput());
+      expect(first.recorded).toBe(true);
+      expect(first.record.eventKind).toBe('merge_group');
+      expect(first.record.ref).toBe(groupRef);
+      expect(first.record.resolvedRevision).toBe(C);
+      expect(first.record.mergeGroup).toEqual({
+        baseRef: 'refs/heads/main',
+        baseSha: B,
+      });
+
+      const replay = store.recordEventDelivery(
+        mergeGroupInput({ receivedAtMs: T0 + 9_000 }),
+      );
+      expect(replay.deduplicatedBy).toBe('delivery-id');
+      expect(replay.record.deliveryDigest).toBe(first.record.deliveryDigest);
+
+      const coalesced = store.recordEventDelivery(
+        mergeGroupInput({ deliveryId: 'merge-group-2' }),
+      );
+      expect(coalesced.deduplicatedBy).toBe('coalescing-key');
+      expect(coalesced.record.deliveryId).toBe('merge-group-1');
+      expectPromotionError(
+        () =>
+          store.recordEventDelivery(
+            mergeGroupInput({
+              deliveryId: 'merge-group-3',
+              mergeGroup: { baseRef: 'refs/heads/main', baseSha: A },
+            }),
+          ),
+        'CONFLICTING_DELIVERY',
+      );
+    });
+  });
+
+  test('rejects untrusted refs, bases, methods and non-merge metadata', () => {
+    withStore((store) => {
+      for (const ref of [
+        'refs/heads/dev',
+        'refs/heads/gh-readonly-queue/dev/pr-42-feature',
+        'refs/heads/gh-readonly-queue/main/pr-0-feature',
+        'refs/heads/gh-readonly-queue/main/pr-42-',
+        'refs/heads/gh-readonly-queue/main/pr-42-feature..x',
+      ]) {
+        expectPromotionError(
+          () =>
+            store.recordEventDelivery(
+              mergeGroupInput({ ref, coalescingKey: `k${sha256Hex(ref)}` }),
+            ),
+          'UNTRUSTED_DELIVERY',
+        );
+      }
+      expectPromotionError(
+        () =>
+          store.recordEventDelivery(
+            mergeGroupInput({
+              mergeGroup: { baseRef: 'refs/heads/dev', baseSha: B },
+            }),
+          ),
+        'UNTRUSTED_DELIVERY',
+      );
+      expectPromotionError(
+        () =>
+          store.recordEventDelivery(
+            mergeGroupInput({
+              mergeGroup: { baseRef: 'refs/heads/main', baseSha: C },
+            }),
+          ),
+        'INVALID_INPUT',
+      );
+      expectPromotionError(
+        () =>
+          store.recordEventDelivery(
+            mergeGroupInput({
+              source: 'operator',
+              authentication: {
+                authenticated: true,
+                method: 'operator-dispatch',
+                evidenceDigest: sha256Hex('operator-evidence'),
+              },
+            }),
+          ),
+        'UNTRUSTED_DELIVERY',
+      );
+      expectPromotionError(
+        () =>
+          store.recordEventDelivery(mergeGroupInput({ mergeGroup: undefined })),
+        'INVALID_INPUT',
+      );
+      expectPromotionError(
+        () =>
+          store.recordEventDelivery(
+            deliveryInput({
+              mergeGroup: { baseRef: 'refs/heads/main', baseSha: B },
+            }),
+          ),
+        'INVALID_INPUT',
+      );
+      expect(store.listEventDeliveries()).toHaveLength(0);
     });
   });
 });

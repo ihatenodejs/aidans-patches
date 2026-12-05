@@ -234,6 +234,11 @@ class FakeGitHub {
     [PROMOTION_CANDIDATE_BRANCH]: CANDIDATE_A,
     [PROMOTION_BASE_BRANCH]: BASE_A,
   };
+  queueHeads: Record<string, string> = {};
+  mergeQueueShas: string[] = [];
+  compareFailuresRemaining = 0;
+  queueFailure = false;
+  refCalls: string[] = [];
   permissions = new Map<string, GitHubRepositoryPermission | Error>();
   reviewComments = new Map<number, GitHubIssueComment>();
   pullRequest: GitHubPullRequest | null = null;
@@ -266,6 +271,39 @@ class FakeGitHub {
       nodeId: null,
       object: { type: 'commit', sha },
     };
+  }
+
+  async getRef(ref: string) {
+    this.refCalls.push(ref);
+    if (ref.startsWith('refs/heads/gh-readonly-queue/')) {
+      const sha = this.queueHeads[ref];
+      if (!sha) throw new Error(`unknown ref ${ref}`);
+      return {
+        ref,
+        nodeId: null,
+        object: { type: 'commit', sha },
+      };
+    }
+    if (ref.startsWith('refs/heads/')) {
+      const branch = ref.slice('refs/heads/'.length);
+      return this.getBranchHead(branch);
+    }
+    throw new Error(`unsupported ref ${ref}`);
+  }
+
+  async compareCommits(base: string, head: string) {
+    if (this.compareFailuresRemaining > 0) {
+      this.compareFailuresRemaining -= 1;
+      throw new Error('compare unavailable');
+    }
+    if (base === head)
+      return { status: 'identical', aheadBy: 0, behindBy: 0, totalCommits: 0 };
+    return { status: 'ahead', aheadBy: 1, behindBy: 0, totalCommits: 1 };
+  }
+
+  async getMergeQueueEntryShas(_branch: string) {
+    if (this.queueFailure) throw new Error('merge queue unavailable');
+    return [...this.mergeQueueShas];
   }
 
   async listPullRequests(query: {
@@ -563,6 +601,31 @@ function issueCommentBody(options: {
   };
 }
 
+const MERGE_GROUP_REF =
+  'refs/heads/gh-readonly-queue/main/pr-42-feature-branch';
+
+function mergeGroupBody(
+  options: {
+    action?: string;
+    headRef?: string;
+    headSha?: string;
+    baseRef?: string;
+    baseSha?: string;
+  } = {},
+) {
+  return {
+    action: options.action ?? 'checks_requested',
+    merge_group: {
+      head_ref: options.headRef ?? MERGE_GROUP_REF,
+      head_sha: options.headSha ?? CANDIDATE_B,
+      base_ref: options.baseRef ?? 'refs/heads/main',
+      base_sha: options.baseSha ?? BASE_B,
+    },
+    repository: { full_name: REPOSITORY },
+    sender: { id: 1, login: 'sender', type: 'User' },
+  };
+}
+
 function pushBody(after: string, ref = 'refs/heads/dev') {
   return {
     ref,
@@ -727,6 +790,36 @@ describe('promotion webhook authentication', () => {
     expect(h.github.checks).toHaveLength(1);
   });
 
+  test('reconciles the same authenticated delivery after dev moved', async () => {
+    const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const h = harness({ current: fixture.report });
+    await h.app.reconcile({ reportEnvelope: fixture.envelope });
+    await approve(h, fixture.report);
+    const body = signedBody(pushBody(CANDIDATE_A));
+    const deliveryId = '55555555-2222-4333-8444-555555555555';
+    const first = await h.app.handleWebhook({
+      headers: webhookHeaders('push', body, deliveryId),
+      rawBody: body,
+    });
+    expect(first.status).toBe('processed');
+    expect(h.store.listEventDeliveries()).toHaveLength(1);
+
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    const replay = await h.app.handleWebhook({
+      headers: webhookHeaders('push', body, deliveryId),
+      rawBody: body,
+    });
+    expect(replay.status).toBe('duplicate');
+    expect(replay.reason).toBe('DELIVERY_HEAD_MOVED');
+    expect(replay.gate?.candidateRevision).toBe(CANDIDATE_B);
+    expect(replay.gate?.gateStatus).toBe('failure');
+    expect(h.store.listEventDeliveries()).toHaveLength(1);
+    expect(
+      h.github.checks.find((check) => check.headSha === CANDIDATE_B)
+        ?.conclusion,
+    ).toBe('failure');
+  });
+
   test('ignores pushes to refs other than the trusted dev branch', async () => {
     const h = harness();
     const body = signedBody(pushBody('e'.repeat(40), 'refs/heads/feature'));
@@ -741,6 +834,184 @@ describe('promotion webhook authentication', () => {
     expect(result.status).toBe('ignored');
     expect(result.reason).toBe('UNTRUSTED_PUSH_REF');
     expect(h.store.listEventDeliveries()).toEqual([]);
+  });
+});
+
+describe('promotion merge-group handling', () => {
+  function groupHarness() {
+    const h = harness();
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
+    h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_B;
+    h.github.mergeQueueShas = [CANDIDATE_B];
+    return h;
+  }
+
+  async function deliver(
+    h: Harness,
+    body: unknown,
+    deliveryId = '33333333-2222-4333-8444-555555555555',
+  ) {
+    const text = signedBody(body);
+    return h.app.handleWebhook({
+      headers: webhookHeaders('merge_group', text, deliveryId),
+      rawBody: text,
+    });
+  }
+
+  test('records the exact group and publishes only failure on the queue head', async () => {
+    const h = groupHarness();
+    const result = await deliver(h, mergeGroupBody());
+
+    expect(result.status).toBe('processed');
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.gateStatus).toBe('failure');
+    expect(result.gate?.reason).toBe(
+      'MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE',
+    );
+    expect(result.gate?.candidateRevision).toBe(CANDIDATE_B);
+    expect(result.gate?.baseRevision).toBe(BASE_B);
+    expect(result.gate?.report).toBeNull();
+    expect(result.gate?.dashboard).toBeNull();
+    expect(result.gate?.check).toMatchObject({
+      headSha: CANDIDATE_B,
+      conclusion: 'failure',
+    });
+    expect(h.github.checks).toHaveLength(1);
+    expect(h.github.checks[0]!.conclusion).toBe('failure');
+    expect(h.github.checkInputs[0]!.headSha).toBe(CANDIDATE_B);
+    expect(h.github.checkInputs[0]!.output?.text).toContain(
+      `Candidate: ${MERGE_GROUP_REF}@${CANDIDATE_B}`,
+    );
+    expect(h.github.dashboardWrites).toBe(0);
+    expect(h.github.comments).toEqual([]);
+    expect(h.github.refCalls).toContain(MERGE_GROUP_REF);
+
+    const delivery = h.store.listEventDeliveries()[0]!;
+    expect(delivery).toMatchObject({
+      source: 'webhook',
+      eventKind: 'merge_group',
+      ref: MERGE_GROUP_REF,
+      resolvedRevision: CANDIDATE_B,
+      mergeGroup: { baseRef: 'refs/heads/main', baseSha: BASE_B },
+    });
+
+    const replay = await deliver(h, mergeGroupBody());
+    expect(replay.status).toBe('duplicate');
+    expect(replay.gate?.check?.headSha).toBe(CANDIDATE_B);
+    expect(h.github.checks).toHaveLength(1);
+  });
+
+  test('overwrites an older success on the exact group head with failure', async () => {
+    const h = groupHarness();
+    h.github.checks.push({
+      id: 999,
+      name: PROMOTION_CHECK_NAME,
+      headSha: CANDIDATE_B,
+      status: 'completed',
+      conclusion: 'success',
+      htmlUrl: `https://github.com/${REPOSITORY}/runs/999`,
+      appId: 42,
+      output: null,
+    });
+
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.gateStatus).toBe('failure');
+    expect(result.gate?.check?.created).toBe(false);
+    expect(h.github.checks[0]!.conclusion).toBe('failure');
+    expect(h.github.checks).toHaveLength(1);
+  });
+
+  test('rejects identities that the event alone cannot prove', async () => {
+    const h = groupHarness();
+    for (const body of [
+      mergeGroupBody({ action: 'destroyed' }),
+      mergeGroupBody({ baseRef: 'refs/heads/dev' }),
+      mergeGroupBody({
+        headRef: 'refs/heads/gh-readonly-queue/dev/pr-42-feature',
+      }),
+      mergeGroupBody({ headSha: BASE_B }),
+      mergeGroupBody({ headRef: 'refs/heads/dev' }),
+    ]) {
+      const result = await deliver(h, body);
+      expect(result.gate).toBeNull();
+    }
+    expect(h.github.checks).toEqual([]);
+    expect(h.store.listEventDeliveries()).toEqual([]);
+  });
+
+  test('rejects a moved queue ref before any store or check write', async () => {
+    const h = groupHarness();
+    h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_A;
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.status).toBe('rejected');
+    expect(result.reason).toBe('WEBHOOK_MERGE_GROUP_REF_MOVED');
+    expect(result.gate).toBeNull();
+    expect(h.github.checks).toEqual([]);
+    expect(h.store.listEventDeliveries()).toEqual([]);
+  });
+
+  test('fails closed without exact queue membership but still publishes failure', async () => {
+    const h = groupHarness();
+    h.github.mergeQueueShas = [];
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.status).toBe('processed');
+    expect(result.gate?.gateStatus).toBe('failure');
+    expect(result.gate?.reason).toBe('MERGE_GROUP_STATE_CHANGED');
+    expect(result.gate?.reasons).toContain('MERGE_GROUP_NOT_QUEUED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+    expect(h.store.listEventDeliveries()).toHaveLength(1);
+  });
+
+  test('does not trust the event when base or membership lookups fail', async () => {
+    const h = groupHarness();
+    h.github.compareFailuresRemaining = 1;
+    const moved = await deliver(
+      h,
+      mergeGroupBody(),
+      '44444444-2222-4333-8444-555555555555',
+    );
+    expect(moved.gate?.gateStatus).toBe('failure');
+    expect(moved.gate?.reason).toBe('MERGE_GROUP_STATE_UNAVAILABLE');
+    expect(moved.gate?.check?.conclusion).toBe('failure');
+
+    const h2 = groupHarness();
+    h2.github.queueFailure = true;
+    const unavailable = await deliver(h2, mergeGroupBody());
+    expect(unavailable.gate?.gateStatus).toBe('failure');
+    expect(unavailable.gate?.reason).toBe(
+      'MERGE_GROUP_REVALIDATION_UNAVAILABLE',
+    );
+    expect(unavailable.gate?.reasons).toContain(
+      'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
+    );
+    expect(unavailable.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('never reuses a dev report or approval for a group candidate', async () => {
+    const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const h = harness({ current: fixture.report });
+    await h.app.reconcile({ reportEnvelope: fixture.envelope });
+    await approve(h, fixture.report);
+    const devCheck = h.github.checks.find(
+      (check) => check.headSha === CANDIDATE_A,
+    )!;
+    expect(devCheck.conclusion).toBe('success');
+
+    h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_B;
+    h.github.mergeQueueShas = [CANDIDATE_B];
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe(
+      'MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE',
+    );
+    expect(
+      h.github.checks.find((check) => check.headSha === CANDIDATE_B)
+        ?.conclusion,
+    ).toBe('failure');
+    expect(
+      h.github.checks.find((check) => check.headSha === CANDIDATE_A)
+        ?.conclusion,
+    ).toBe('success');
   });
 });
 
@@ -1576,6 +1847,8 @@ describe('promotion publication safety boundary', () => {
 
     expect(firstResult.gateStatus).toBe('failure');
     expect(firstResult.reason).toBe('LEASE_LOST');
+    expect(firstResult.check?.conclusion).not.toBe('success');
+    expect(firstResult.check?.conclusion).toBe('failure');
     expect(secondResult.ok).toBe(false);
     expect(secondResult.reason).toBe('APPROVAL_REVOKED');
     expect(h.writer.maxActive).toBe(1);

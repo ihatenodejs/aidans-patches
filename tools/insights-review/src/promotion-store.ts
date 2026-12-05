@@ -37,9 +37,10 @@
 //     fingerprint, target, evidence and policy before authorization uses it,
 //   * revocations and expiry are checked whenever an approval is used,
 //   * event deliveries accept only trusted dev push/dispatch/recovery source,
-//     event-kind, authentication-method and ref combinations; delivery
-//     identity excludes the receipt clock and cross-ID dedup requires an
-//     explicit deterministic coalescing key,
+//     event-kind, authentication-method and ref combinations, plus an
+//     authenticated merge_group delivery bound to the exact ephemeral queue
+//     head ref and base SHA; delivery identity excludes the receipt clock and
+//     cross-ID dedup requires an explicit deterministic coalescing key,
 //   * per-target leases are acquired/renewed/released atomically under
 //     BEGIN IMMEDIATE, carry a durable monotonic fencing token and expire so a
 //     crashed holder can be replaced; stale holders are rejected,
@@ -327,10 +328,17 @@ export interface PromotionCarryForwardResult {
 export type PromotionEventSource =
   'webhook' | 'workflow' | 'operator' | 'recovery';
 
-export type PromotionEventKind = 'push' | 'dispatch' | 'recovery' | 'schedule';
+export type PromotionEventKind =
+  'push' | 'dispatch' | 'recovery' | 'schedule' | 'merge_group';
 
 export type PromotionEventAuthenticationMethod =
   'hmac' | 'workflow-identity' | 'operator-dispatch' | 'recovery';
+
+/** Exact merge-queue group base carried by an authenticated delivery. */
+export interface PromotionMergeGroupMetadata {
+  readonly baseRef: string;
+  readonly baseSha: string;
+}
 
 export interface PromotionEventDeliveryInput {
   /** Authenticated delivery ID (for example GitHub's `X-GitHub-Delivery`). */
@@ -351,6 +359,12 @@ export interface PromotionEventDeliveryInput {
    * event; a matching key with different authenticated bytes is rejected.
    */
   coalescingKey?: string | null;
+  /**
+   * Required for `merge_group` and rejected for every other event kind.
+   * Present only on merge-queue deliveries so push replay identities and
+   * digests remain byte-for-byte unchanged.
+   */
+  mergeGroup?: PromotionMergeGroupMetadata;
   authentication: {
     /** Must be exactly true; unauthenticated events are rejected. */
     authenticated: boolean;
@@ -370,6 +384,7 @@ export interface PromotionEventDeliveryPayload {
   resolvedRevision: string;
   payloadDigest: string;
   coalescingKey: string | null;
+  mergeGroup?: PromotionMergeGroupMetadata;
   authentication: {
     authenticated: true;
     method: PromotionEventAuthenticationMethod;
@@ -493,6 +508,8 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const COALESCING_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const TRUSTED_CANDIDATE_REF = 'refs/heads/dev';
+const TRUSTED_MERGE_GROUP_BASE_REF = 'refs/heads/main';
+const MERGE_GROUP_REF_PREFIX = 'refs/heads/gh-readonly-queue/main/pr-';
 
 const REPORT_STATUSES: readonly PromotionReportStatus[] = [
   'current',
@@ -513,6 +530,7 @@ const EVENT_KINDS: readonly PromotionEventKind[] = [
   'dispatch',
   'recovery',
   'schedule',
+  'merge_group',
 ];
 
 const AUTH_METHODS: readonly PromotionEventAuthenticationMethod[] = [
@@ -686,6 +704,96 @@ const MIGRATIONS: readonly string[] = [
   CREATE TRIGGER promotion_comparisons_append_only_delete
     BEFORE DELETE ON promotion_carry_forward_comparisons
     BEGIN SELECT RAISE(ABORT, 'promotion comparisons are append-only'); END;
+
+  CREATE TRIGGER promotion_deliveries_append_only_update
+    BEFORE UPDATE ON promotion_event_deliveries
+    BEGIN SELECT RAISE(ABORT, 'promotion event deliveries are append-only'); END;
+  CREATE TRIGGER promotion_deliveries_append_only_delete
+    BEFORE DELETE ON promotion_event_deliveries
+    BEGIN SELECT RAISE(ABORT, 'promotion event deliveries are append-only'); END;
+
+  CREATE TRIGGER promotion_completions_append_only_update
+    BEFORE UPDATE ON promotion_event_delivery_completions
+    BEGIN SELECT RAISE(ABORT, 'promotion delivery completions are append-only'); END;
+  CREATE TRIGGER promotion_completions_append_only_delete
+    BEFORE DELETE ON promotion_event_delivery_completions
+    BEGIN SELECT RAISE(ABORT, 'promotion delivery completions are append-only'); END;
+  `,
+  `
+  CREATE TABLE promotion_event_deliveries_v2 (
+    delivery_id TEXT PRIMARY KEY,
+    delivery_digest TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL CHECK (source IN ('webhook', 'workflow', 'operator', 'recovery')),
+    event_kind TEXT NOT NULL CHECK (event_kind IN ('push', 'dispatch', 'recovery', 'schedule', 'merge_group')),
+    repository TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    resolved_revision TEXT NOT NULL,
+    payload_digest TEXT NOT NULL,
+    coalescing_key TEXT,
+    coalesce_digest TEXT NOT NULL,
+    authentication_method TEXT NOT NULL CHECK
+      (authentication_method IN ('hmac', 'workflow-identity', 'operator-dispatch', 'recovery')),
+    authentication_digest TEXT NOT NULL,
+    authenticated INTEGER NOT NULL CHECK (authenticated = 1),
+    received_at_ms INTEGER NOT NULL,
+    delivery_json TEXT NOT NULL
+  );
+
+  CREATE TABLE promotion_event_delivery_completions_v2 (
+    completion_id TEXT PRIMARY KEY,
+    completion_digest TEXT NOT NULL UNIQUE,
+    work_key TEXT NOT NULL UNIQUE,
+    delivery_id TEXT NOT NULL
+      REFERENCES promotion_event_deliveries_v2 (delivery_id) ON DELETE RESTRICT,
+    coalescing_key TEXT,
+    repository TEXT NOT NULL,
+    candidate_branch TEXT NOT NULL,
+    base_branch TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    holder_id TEXT NOT NULL,
+    fencing_token INTEGER NOT NULL CHECK (fencing_token > 0),
+    completed_at_ms INTEGER NOT NULL,
+    result_digest TEXT NOT NULL,
+    completion_json TEXT NOT NULL
+  );
+
+  INSERT INTO promotion_event_deliveries_v2 (
+    delivery_id, delivery_digest, source, event_kind, repository, ref,
+    resolved_revision, payload_digest, coalescing_key, coalesce_digest,
+    authentication_method, authentication_digest, authenticated,
+    received_at_ms, delivery_json
+  )
+  SELECT
+    delivery_id, delivery_digest, source, event_kind, repository, ref,
+    resolved_revision, payload_digest, coalescing_key, coalesce_digest,
+    authentication_method, authentication_digest, authenticated,
+    received_at_ms, delivery_json
+  FROM promotion_event_deliveries;
+
+  INSERT INTO promotion_event_delivery_completions_v2 (
+    completion_id, completion_digest, work_key, delivery_id, coalescing_key,
+    repository, candidate_branch, base_branch, channel, holder_id,
+    fencing_token, completed_at_ms, result_digest, completion_json
+  )
+  SELECT
+    completion_id, completion_digest, work_key, delivery_id, coalescing_key,
+    repository, candidate_branch, base_branch, channel, holder_id,
+    fencing_token, completed_at_ms, result_digest, completion_json
+  FROM promotion_event_delivery_completions;
+
+  DROP TRIGGER promotion_deliveries_append_only_update;
+  DROP TRIGGER promotion_deliveries_append_only_delete;
+  DROP TRIGGER promotion_completions_append_only_update;
+  DROP TRIGGER promotion_completions_append_only_delete;
+  DROP INDEX promotion_event_deliveries_coalescing;
+  DROP TABLE promotion_event_delivery_completions;
+  DROP TABLE promotion_event_deliveries;
+  ALTER TABLE promotion_event_deliveries_v2 RENAME TO promotion_event_deliveries;
+  ALTER TABLE promotion_event_delivery_completions_v2 RENAME TO promotion_event_delivery_completions;
+
+  CREATE UNIQUE INDEX promotion_event_deliveries_coalescing
+    ON promotion_event_deliveries (coalescing_key)
+    WHERE coalescing_key IS NOT NULL;
 
   CREATE TRIGGER promotion_deliveries_append_only_update
     BEFORE UPDATE ON promotion_event_deliveries
@@ -888,6 +996,39 @@ function assertRef(value: unknown, label: string): string {
   if (!ref.startsWith('refs/'))
     invalid(`${label} must be a fully qualified ref`);
   return ref;
+}
+
+/**
+ * A merge-queue head ref is the ephemeral `gh-readonly-queue/main/pr-<n>-<...>`
+ * ref, never a normal branch. Exact ref identity is part of replay identity.
+ */
+function hasUnsafeRefCharacter(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x20 || code === 0x7f) return true;
+    if ('~^:?*[\\'.includes(character)) return true;
+  }
+  return false;
+}
+
+function isTrustedMergeGroupRef(ref: string): boolean {
+  if (!ref.startsWith(MERGE_GROUP_REF_PREFIX)) return false;
+  const rest = ref.slice(MERGE_GROUP_REF_PREFIX.length);
+  const separator = rest.indexOf('-');
+  if (separator <= 0) return false;
+  const prNumber = rest.slice(0, separator);
+  const branch = rest.slice(separator + 1);
+  if (!/^[1-9][0-9]{0,19}$/.test(prNumber)) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,240}$/.test(branch)) return false;
+  return (
+    !branch.includes('..') &&
+    !branch.includes('//') &&
+    !branch.includes('@{') &&
+    !branch.endsWith('/') &&
+    !branch.endsWith('.') &&
+    !branch.endsWith('.lock') &&
+    !hasUnsafeRefCharacter(branch)
+  );
 }
 
 function assertClock(value: unknown, label: string): number {
@@ -2402,7 +2543,15 @@ class SqlitePromotionStore {
       'delivery.repository',
     );
     const ref = assertRef(input.ref, 'delivery.ref');
-    if (ref !== TRUSTED_CANDIDATE_REF) {
+    const mergeGroupEvent = input.eventKind === 'merge_group';
+    if (mergeGroupEvent) {
+      if (!isTrustedMergeGroupRef(ref)) {
+        throw new PromotionStoreError(
+          'UNTRUSTED_DELIVERY',
+          `delivery ref ${ref} is not a trusted merge-queue head ref`,
+        );
+      }
+    } else if (ref !== TRUSTED_CANDIDATE_REF) {
       throw new PromotionStoreError(
         'UNTRUSTED_DELIVERY',
         `delivery ref ${ref} is not the trusted candidate ref ${TRUSTED_CANDIDATE_REF}`,
@@ -2412,6 +2561,27 @@ class SqlitePromotionStore {
       input.resolvedRevision,
       'delivery.resolvedRevision',
     );
+    let mergeGroup: PromotionMergeGroupMetadata | undefined;
+    if (mergeGroupEvent) {
+      assertRecord(input.mergeGroup, 'delivery.mergeGroup');
+      const metadata = input.mergeGroup;
+      if (metadata.baseRef !== TRUSTED_MERGE_GROUP_BASE_REF) {
+        throw new PromotionStoreError(
+          'UNTRUSTED_DELIVERY',
+          `merge-group base ref ${String(metadata.baseRef)} is not ${TRUSTED_MERGE_GROUP_BASE_REF}`,
+        );
+      }
+      const baseSha = assertRevision(
+        metadata.baseSha,
+        'delivery.mergeGroup.baseSha',
+      );
+      if (baseSha === resolvedRevision) {
+        invalid('merge-group base and head revisions must differ');
+      }
+      mergeGroup = { baseRef: TRUSTED_MERGE_GROUP_BASE_REF, baseSha };
+    } else if (input.mergeGroup !== undefined) {
+      invalid('delivery.mergeGroup is allowed only for merge_group events');
+    }
     const payloadDigest = assertDigest(
       input.payloadDigest,
       'delivery.payloadDigest',
@@ -2434,6 +2604,9 @@ class SqlitePromotionStore {
     const trustedCombination =
       (input.source === 'webhook' &&
         input.eventKind === 'push' &&
+        method === 'hmac') ||
+      (input.source === 'webhook' &&
+        input.eventKind === 'merge_group' &&
         method === 'hmac') ||
       (input.source === 'workflow' &&
         input.eventKind === 'push' &&
@@ -2486,6 +2659,7 @@ class SqlitePromotionStore {
       resolvedRevision,
       payloadDigest,
       coalescingKey,
+      ...(mergeGroup === undefined ? {} : { mergeGroup }),
       authentication,
     };
     const payload: PromotionEventDeliveryPayload = {
@@ -2502,6 +2676,7 @@ class SqlitePromotionStore {
         resolvedRevision: identity.resolvedRevision,
         payloadDigest: identity.payloadDigest,
         coalescingKey: identity.coalescingKey,
+        ...(mergeGroup === undefined ? {} : { mergeGroup }),
         authentication: identity.authentication,
       }),
     );
@@ -2638,7 +2813,43 @@ class SqlitePromotionStore {
           target.channel,
         );
       if (existing && existing.expires_at_ms > nowMs) {
-        if (existing.holder_id === holderId) return leaseRecord(existing);
+        if (existing.holder_id === holderId) {
+          this.db.run(
+            `UPDATE promotion_target_leases
+             SET updated_at_ms = ?, expires_at_ms = ?
+             WHERE repository = ? AND candidate_branch = ? AND base_branch = ?
+               AND channel = ? AND holder_id = ? AND fencing_token = ?
+               AND expires_at_ms > ?`,
+            [
+              nowMs,
+              expiresAtMs,
+              target.repository,
+              target.candidateBranch,
+              target.baseBranch,
+              target.channel,
+              holderId,
+              existing.fencing_token,
+              nowMs,
+            ],
+          );
+          const refreshed = this.db
+            .query<LeaseRow, [string, string, string, string]>(
+              `SELECT * FROM promotion_target_leases
+               WHERE repository = ? AND candidate_branch = ? AND base_branch = ? AND channel = ?`,
+            )
+            .get(
+              target.repository,
+              target.candidateBranch,
+              target.baseBranch,
+              target.channel,
+            );
+          if (!refreshed || refreshed.holder_id !== holderId)
+            throw new PromotionStoreError(
+              'STALE_LEASE',
+              'same-holder lease refresh lost its fencing identity',
+            );
+          return leaseRecord(refreshed);
+        }
         throw new PromotionStoreError(
           'LEASE_HELD',
           `target lease is held by ${existing.holder_id} until ${existing.expires_at_ms}`,
