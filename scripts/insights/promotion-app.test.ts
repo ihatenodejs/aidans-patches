@@ -18,6 +18,7 @@ import {
 import type {
   GitHubCheckRun,
   GitHubCheckRunInput,
+  GitHubCommitInfo,
   GitHubIssueComment,
   GitHubMergeQueueEntry,
   GitHubPullRequest,
@@ -237,6 +238,9 @@ class FakeGitHub {
   };
   queueHeads: Record<string, string> = {};
   mergeQueueEntries: GitHubMergeQueueEntry[] = [];
+  commits = new Map<string, GitHubCommitInfo>();
+  commitFailure = false;
+  commitCalls: string[] = [];
   compareFailuresRemaining = 0;
   queueFailure = false;
   queueCallHook: ((call: number) => void) | null = null;
@@ -308,6 +312,14 @@ class FakeGitHub {
     this.queueCallHook?.(++this.queueCalls);
     if (this.queueFailure) throw new Error('merge queue unavailable');
     return [...this.mergeQueueEntries];
+  }
+
+  async getCommit(sha: string) {
+    this.commitCalls.push(sha);
+    if (this.commitFailure) throw new Error('commit unavailable');
+    const commit = this.commits.get(sha);
+    if (!commit) throw new Error(`unknown commit ${sha}`);
+    return commit;
   }
 
   async listPullRequests(query: {
@@ -864,6 +876,12 @@ describe('promotion merge-group handling', () => {
         repository: REPOSITORY,
       },
     ];
+    h.github.commits.set(CANDIDATE_B, {
+      sha: CANDIDATE_B,
+      message: 'merge group',
+      treeSha: CANDIDATE_A,
+      parents: [BASE_B, CANDIDATE_A],
+    });
     return h;
   }
 
@@ -886,7 +904,12 @@ describe('promotion merge-group handling', () => {
     expect(result.status).toBe('processed');
     expect(result.gate?.ok).toBe(false);
     expect(result.gate?.gateStatus).toBe('failure');
-    expect(result.gate?.reason).toBe('MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE');
+    expect(result.gate?.reason).toBe(
+      'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
+    );
+    expect(result.gate?.reasons).toContain(
+      'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
+    );
     expect(result.gate?.candidateRevision).toBe(CANDIDATE_B);
     expect(result.gate?.baseRevision).toBe(BASE_B);
     expect(result.gate?.report).toBeNull();
@@ -1004,7 +1027,7 @@ describe('promotion merge-group handling', () => {
       if (call === 2) h.github.mergeQueueEntries = [];
     };
     const result = await deliver(h, mergeGroupBody());
-    expect(result.gate?.reason).toBe('MERGE_GROUP_STATE_CHANGED');
+    expect(result.gate?.reason).toBe('MERGE_GROUP_NOT_QUEUED');
     expect(result.gate?.check?.headSha).toBe(CANDIDATE_B);
     expect(result.gate?.check?.conclusion).toBe('failure');
   });
@@ -1015,7 +1038,7 @@ describe('promotion merge-group handling', () => {
     const result = await deliver(h, mergeGroupBody());
     expect(result.status).toBe('processed');
     expect(result.gate?.gateStatus).toBe('failure');
-    expect(result.gate?.reason).toBe('MERGE_GROUP_STATE_CHANGED');
+    expect(result.gate?.reason).toBe('MERGE_GROUP_NOT_QUEUED');
     expect(result.gate?.reasons).toContain('MERGE_GROUP_NOT_QUEUED');
     expect(result.gate?.check?.conclusion).toBe('failure');
     expect(h.store.listEventDeliveries()).toHaveLength(1);
@@ -1051,9 +1074,78 @@ describe('promotion merge-group handling', () => {
         h.github.heads.dev = CANDIDATE_B;
     };
     const result = await deliver(h, mergeGroupBody());
-    expect(result.gate?.reason).toBe('MERGE_GROUP_STATE_CHANGED');
+    expect(result.gate?.reason).toBe('MERGE_GROUP_NOT_QUEUED');
+    expect(result.gate?.reasons).toContain('MERGE_GROUP_NOT_QUEUED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('binds the group head to the exact two-parent synthetic merge', async () => {
+    const h = groupHarness();
+    h.github.commits.set(CANDIDATE_B, {
+      sha: CANDIDATE_B,
+      message: 'merge group',
+      treeSha: CANDIDATE_A,
+      parents: [CANDIDATE_A, BASE_B],
+    });
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.reason).toBe(
+      'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
+    );
+    expect(result.gate?.gateStatus).toBe('failure');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+    expect(h.github.commitCalls).toContain(CANDIDATE_B);
+  });
+
+  test('rejects missing, extra, foreign, or mismatched parents', async () => {
+    for (const parents of [
+      [BASE_B],
+      [BASE_B, CANDIDATE_A, 'e'.repeat(40)],
+      [BASE_B, 'f'.repeat(40)],
+      [BASE_B, CANDIDATE_B],
+    ]) {
+      const h = groupHarness();
+      h.github.commits.set(CANDIDATE_B, {
+        sha: CANDIDATE_B,
+        message: 'merge group',
+        treeSha: CANDIDATE_A,
+        parents,
+      });
+      const result = await deliver(h, mergeGroupBody());
+      expect(result.gate?.reason).toBe('MERGE_GROUP_SYNTHETIC_BINDING_INVALID');
+      expect(result.gate?.check?.conclusion).toBe('failure');
+    }
+  });
+
+  test('rejects a commit whose SHA or tree is not exact', async () => {
+    for (const commit of [
+      {
+        sha: CANDIDATE_A,
+        message: 'merge group',
+        treeSha: CANDIDATE_A,
+        parents: [BASE_B, CANDIDATE_A],
+      },
+      {
+        sha: CANDIDATE_B,
+        message: 'merge group',
+        treeSha: 'not-an-object-id',
+        parents: [BASE_B, CANDIDATE_A],
+      },
+    ]) {
+      const h = groupHarness();
+      h.github.commits.set(CANDIDATE_B, commit);
+      const result = await deliver(h, mergeGroupBody());
+      expect(result.gate?.reason).toBe('MERGE_GROUP_SYNTHETIC_BINDING_INVALID');
+      expect(result.gate?.check?.conclusion).toBe('failure');
+    }
+  });
+
+  test('fails closed when the group commit cannot be read', async () => {
+    const h = groupHarness();
+    h.github.commitFailure = true;
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.reason).toBe('MERGE_GROUP_REVALIDATION_UNAVAILABLE');
     expect(result.gate?.reasons).toContain(
-      'MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE',
+      'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
     );
     expect(result.gate?.check?.conclusion).toBe('failure');
   });
@@ -1120,9 +1212,17 @@ describe('promotion merge-group handling', () => {
         repository: REPOSITORY,
       },
     ];
+    h.github.commits.set(CANDIDATE_B, {
+      sha: CANDIDATE_B,
+      message: 'merge group',
+      treeSha: CANDIDATE_A,
+      parents: [BASE_B, CANDIDATE_A],
+    });
     const result = await deliver(h, mergeGroupBody());
     expect(result.gate?.ok).toBe(false);
-    expect(result.gate?.reason).toBe('MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE');
+    expect(result.gate?.reason).toBe(
+      'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
+    );
     expect(
       h.github.checks.find((check) => check.headSha === CANDIDATE_B)
         ?.conclusion,

@@ -21,6 +21,7 @@ import type {
   GitHubBranchRef,
   GitHubCheckRun,
   GitHubCheckRunInput,
+  GitHubCommitInfo,
   GitHubComparison,
   GitHubIssueComment,
   GitHubMergeQueueEntry,
@@ -182,6 +183,7 @@ class InMemoryPromotionGitHub implements PromotionGitHub {
   ]);
   readonly queueHeads = new Map<string, string>();
   mergeQueueEntries: GitHubMergeQueueEntry[] = [];
+  readonly commits = new Map<string, GitHubCommitInfo>();
   readonly permissions = new Map<string, GitHubRepositoryPermission>([
     [MAINTAINER_LOGIN, MAINTAINER_PERMISSION],
   ]);
@@ -228,6 +230,12 @@ class InMemoryPromotionGitHub implements PromotionGitHub {
 
   async getMergeQueueEntries(): Promise<readonly GitHubMergeQueueEntry[]> {
     return [...this.mergeQueueEntries];
+  }
+
+  async getCommit(sha: string): Promise<GitHubCommitInfo> {
+    const commit = this.commits.get(sha);
+    if (!commit) throw new Error(`unknown commit ${sha}`);
+    return commit;
   }
 
   async listPullRequests(query: {
@@ -825,12 +833,20 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
         repository: REPOSITORY,
       },
     ];
+    h.github.commits.set(groupSha, {
+      sha: groupSha,
+      message: 'merge group',
+      treeSha: CANDIDATE,
+      parents: [BASE, CANDIDATE],
+    });
 
     const result = await deliverMergeGroup(h, groupSha, BASE);
     expect(result.status).toBe('processed');
     expect(result.gate?.ok).toBe(false);
     expect(result.gate?.gateStatus).toBe('failure');
-    expect(result.gate?.reason).toBe('MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE');
+    expect(result.gate?.reason).toBe(
+      'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
+    );
     expect(result.gate?.candidateRevision).toBe(groupSha);
     expect(result.gate?.report).toBeNull();
     expect(result.gate?.decision).toBeNull();

@@ -394,10 +394,13 @@ carry-forward comparison are required after expiry.
 Controlled merge-group derivation can pin a synthetic queue ref and exact
 candidate, `main` base and `dev` source revisions. It rechecks the refs after
 reading and signing and requires a build attested to the synthetic candidate.
-The controller can verify a sole canonical `dev` → `main` pull request in the
-queue, but it cannot independently bind that entry to the synthetic group.
-Real-approval production therefore refuses with `QUEUE_MEMBERSHIP_UNVERIFIED`,
-and the webhook controller publishes failure for merge groups.
+The controller can bind a sole canonical `dev` → `main` queued pull request to
+the exact synthetic group head by requiring the group commit to have exactly
+two parents, the exact `main` base and the live `dev` head. Membership is then
+verified, but the controller still publishes failure with
+`MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE` because no signed
+synthetic build/report exists. Real-approval merge-group production remains
+blocked until that artifact path and approval evaluation exist.
 
 ## Required external protections
 
@@ -406,9 +409,9 @@ These are **not applied** by this code and cannot be verified from a checkout:
 - A strict up-to-date branch protection rule or ruleset on `main` that requires
   the exact check `Insights Promotion Gate` for direct branch updates. Do **not**
   require it for merge-group SHAs yet: authenticated merge-group deliveries
-  currently fail closed because canonical PR-to-group binding and exact
-  approval-eligible report derivation are unavailable. Periodic revalidation
-  and the controller do not replace the required check.
+  currently fail closed because an approval-eligible signed synthetic
+  build/report path is unavailable. Periodic revalidation and the controller
+  do not replace the required check.
 - The App permissions above and an installation limited to the one repository.
   The App is installed with those permissions. Its webhook is not connected to
   a deployed endpoint; its current active status has not been verified.

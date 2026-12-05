@@ -40,6 +40,7 @@ import type {
   GitHubBranchRef,
   GitHubCheckRun,
   GitHubCheckRunInput,
+  GitHubCommitInfo,
   GitHubComparison,
   GitHubIssueComment,
   GitHubMergeQueueEntry,
@@ -95,6 +96,7 @@ export type PromotionPublicationSerialization = 'enforced' | 'unresolved';
 type PromotionEvaluation = Omit<PromotionGateResult, 'dashboard' | 'check'>;
 
 const REVISION = /^[0-9a-f]{40}$/;
+const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const APPROVAL_COMMAND =
   /^\/insights-approve report=(rpt-[0-9a-f]{64}) fingerprint=([0-9a-f]{64})$/;
 const MERGE_GROUP_REF_PREFIX = 'refs/heads/gh-readonly-queue/main/pr-';
@@ -214,6 +216,8 @@ export interface PromotionGitHub {
   getMergeQueueEntries?(
     branch: string,
   ): Promise<readonly GitHubMergeQueueEntry[]>;
+  /** Missing capability means synthetic-group binding cannot be verified. */
+  getCommit?(sha: string): Promise<GitHubCommitInfo>;
   listPullRequests(query: {
     state?: 'open' | 'closed' | 'all';
     head?: string;
@@ -1879,12 +1883,20 @@ export class PromotionApp {
   }
 
   /**
-   * Verify the sole queued PR against the canonical dashboard and live dev.
-   * GitHub's queue entry identifies a PR, not which synthetic group ref
-   * contains it, so even a matching entry leaves group membership unverified.
+   * Verify the sole queued PR is the exact canonical dashboard at the live
+   * `dev` head, and that the group head is the two-parent synthetic merge of
+   * the live base and that same `dev` head. A queue entry alone only names a
+   * PR, so the parent set — never ancestry — binds it to the group.
+   *
+   * Returns `null` only when every check holds; otherwise a fail-closed
+   * reason. The commit SHA must equal the exact resolved group head and the
+   * tree SHA must be a complete object id.
    */
-  private async mergeGroupMembership(): Promise<string> {
-    if (!this.github.getMergeQueueEntries)
+  private async mergeGroupMembership(group: {
+    headSha: string;
+    baseSha: string;
+  }): Promise<string | null> {
+    if (!this.github.getMergeQueueEntries || !this.github.getCommit)
       return 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE';
     try {
       const entries = await this.github.getMergeQueueEntries(
@@ -1913,11 +1925,23 @@ export class PromotionApp {
         dashboard.head.ref !== PROMOTION_CANDIDATE_BRANCH ||
         dashboard.base.ref !== PROMOTION_BASE_BRANCH ||
         dev.object.type !== 'commit' ||
+        !REVISION.test(dev.object.sha) ||
         entry.headSha !== dev.object.sha ||
         dashboard.head.sha !== dev.object.sha
       )
         return 'MERGE_GROUP_NOT_QUEUED';
-      return 'MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE';
+      const commit = await this.github.getCommit(group.headSha);
+      const parents = new Set(commit.parents);
+      if (
+        commit.sha !== group.headSha ||
+        !OBJECT_ID.test(commit.treeSha) ||
+        commit.parents.length !== 2 ||
+        parents.size !== 2 ||
+        !parents.has(group.baseSha) ||
+        !parents.has(dev.object.sha)
+      )
+        return 'MERGE_GROUP_SYNTHETIC_BINDING_INVALID';
+      return null;
     } catch {
       return 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE';
     }
@@ -1955,10 +1979,11 @@ export class PromotionApp {
 
   /**
    * Publish a fail-closed merge-group check on the independently resolved
-   * group head. No report, approval or dev build is reused: canonical
-   * single-PR membership and a signed synthetic report are not independently
-   * established here, so this path can never publish success. A successful
-   * publication updates this App's existing check on the exact group SHA.
+   * group head. Canonical single-PR membership can be verified exactly, but
+   * no signed synthetic report or build exists for the group commit, and no
+   * dev report, approval or build is reused, so this path never succeeds. A
+   * successful publication updates this App's existing check on the exact
+   * group SHA.
    */
   private async publishMergeGroupFailure(
     group: {
@@ -2019,17 +2044,14 @@ export class PromotionApp {
       published = await this.publicationWriter.serialize(async () => {
         if (!this.renewLease(lease)) return null;
         let effective = evaluation;
-        const membership = await this.mergeGroupMembership();
+        const membership = await this.mergeGroupMembership(group);
         if (membership === 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE') {
           effective = this.downgradeEvaluation(
             effective,
             'MERGE_GROUP_REVALIDATION_UNAVAILABLE',
           );
-        } else if (membership !== 'MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE') {
-          effective = this.downgradeEvaluation(
-            effective,
-            'MERGE_GROUP_STATE_CHANGED',
-          );
+        } else if (membership !== null) {
+          effective = this.downgradeEvaluation(effective, membership);
         }
         try {
           const base = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
@@ -2242,13 +2264,18 @@ export class PromotionApp {
     } catch {
       stateReason = 'MERGE_GROUP_STATE_UNAVAILABLE';
     }
-    if (stateReason === null) stateReason = await this.mergeGroupMembership();
+    if (stateReason === null)
+      stateReason = await this.mergeGroupMembership(group);
 
+    // Membership can now be verified exactly, but no signed synthetic report
+    // or build exists for the merge-group commit; publication stays failure.
     const gate = await this.publishMergeGroupFailure(
       group,
       nowMs,
-      stateReason,
-      ['MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE'],
+      stateReason ?? 'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
+      stateReason === null
+        ? ['MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE']
+        : ['MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE'],
     );
     return {
       status: recorded.recorded ? 'processed' : 'duplicate',
