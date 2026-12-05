@@ -138,9 +138,11 @@ the main-loop request cap. An offline transport test exercises the real SDK
 request path with an injected fetch and checks the URL, exact `User-Agent` and
 `metadata.call_source` together; it makes no network request. That proves the
 adapter emits both markers for that request, not that Mistral bills the Vibe
-Code balance. Both production and attended execution are blocked: SDK registry
-discovery can send requests before the provider controls are verified. Live
-billing and production sandbox isolation remain unverified.
+Code balance. Production OMP execution remains blocked. A separate macOS-only
+`benchmark --mode attended-smoke` path uses a credential-holding broker and a
+default-deny worker profile whose only outbound destination is the broker's
+Unix socket (no TCP, UDP or DNS). The Linux guard exists but is not wired into
+that attended provider. Live billing remains operator-verified.
 
 The first authorized experiment is one attended review with no preset token
 limit. Record its usage and outcome before choosing settings for subsequent

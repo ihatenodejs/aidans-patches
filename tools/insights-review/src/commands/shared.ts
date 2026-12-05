@@ -74,6 +74,14 @@ export interface CommandDeps {
     config: ReviewConfig,
     auth: OmpBenchmarkAuthorization,
   ): Promise<ReviewProvider>;
+  /**
+   * Explicitly attended, broker-sandboxed one-case adapter. Wired only for
+   * `benchmark --mode attended-smoke`; never used by collect or production.
+   */
+  createAttendedBrokerProvider(
+    config: ReviewConfig,
+    auth: OmpBenchmarkAuthorization,
+  ): Promise<ReviewProvider>;
   /** Applies the exact worker-profile SBPL text; wired only for benchmark. */
   runWorkerProfileProbe(
     profile: string,

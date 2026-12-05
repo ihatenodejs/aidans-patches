@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -108,6 +109,68 @@ describe('storage: schema and dedup', () => {
       expect(storage.summary().tasks.pending).toBe(1);
     } finally {
       storage.close();
+    }
+  });
+
+  test('migrates legacy usage and durably preserves completeness per attempt', () => {
+    const root = mkdtempSync(join(tmpdir(), 'insights-usage-migration-'));
+    const path = join(root, 'review.sqlite');
+    try {
+      let storage = createStorage(path);
+      const runId = storage.beginRun('run', 'config-digest', 0);
+      storage.recordUsage({
+        runId,
+        taskKey: 'legacy',
+        attemptId: null,
+        role: 'extractor',
+        usage: usage(7),
+        nowMs: 1,
+      });
+      storage.close();
+
+      // Recreate the previous schema/version with an existing legacy usage row.
+      const db = new Database(path);
+      db.run('ALTER TABLE usage DROP COLUMN completeness');
+      db.run('DELETE FROM schema_migrations WHERE version = 2');
+      db.run('UPDATE schema_version SET version = 1');
+      db.close();
+
+      storage = createStorage(path);
+      storage.recordUsage({
+        runId,
+        taskKey: 'new',
+        attemptId: null,
+        role: 'extractor',
+        usage: {
+          ...usage(5),
+          costUsd: null,
+          costUnknown: true,
+          completeness: 'lower-bound',
+        },
+        nowMs: 2,
+      });
+      storage.close();
+      storage = createStorage(path);
+      try {
+        const ledger = storage.exportLedger() as {
+          usage: Array<{
+            taskKey: string;
+            completeness?: string;
+            costUnknown: boolean;
+          }>;
+        };
+        expect(ledger.usage[0]!.taskKey).toBe('legacy');
+        expect(ledger.usage[0]!.completeness).toBeUndefined();
+        expect(ledger.usage[1]).toMatchObject({
+          taskKey: 'new',
+          completeness: 'lower-bound',
+          costUnknown: true,
+        });
+      } finally {
+        storage.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
@@ -240,7 +303,12 @@ describe('storage: leases and fencing', () => {
         attemptId: firstLease!.attemptId,
         fencingToken: firstLease!.fencingToken,
         result: validResult(),
-        usage: usage(7),
+        usage: {
+          ...usage(7),
+          completeness: 'lower-bound',
+          costUsd: null,
+          costUnknown: true,
+        },
         model: null,
         nowMs: 1001,
       });
@@ -263,23 +331,32 @@ describe('storage: leases and fencing', () => {
       expect(storage.getTask(task.taskKey.key)?.state).toBe('leased');
       const ledger = storage.exportLedger() as {
         results: unknown[];
-        usage: Array<{ totalTokens: number; attemptId: number | null }>;
+        usage: Array<{
+          totalTokens: number;
+          attemptId: number | null;
+          completeness?: string;
+        }>;
       };
       expect(ledger.results).toHaveLength(0);
       // Both late calls remain visible for cost accounting.
       expect(ledger.usage).toHaveLength(2);
       expect(ledger.usage[0]!.attemptId).toBe(firstLease!.attemptId);
+      expect(ledger.usage[0]!.completeness).toBe('lower-bound');
 
       const accepted = storage.persistResult({
         taskKey: task.taskKey.key,
         attemptId: secondLease!.attemptId,
         fencingToken: secondLease!.fencingToken,
         result: validResult(),
-        usage: usage(11),
+        usage: { ...usage(11), completeness: 'complete' },
         model: null,
         nowMs: 1002,
       });
       expect(accepted).toEqual({ persisted: true, reason: null });
+      const updatedLedger = storage.exportLedger() as {
+        usage: Array<{ completeness?: string }>;
+      };
+      expect(updatedLedger.usage[2]!.completeness).toBe('complete');
       storage.recordReview({
         taskKey: task.taskKey.key,
         attemptId: secondLease!.attemptId,

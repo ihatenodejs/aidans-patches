@@ -28,12 +28,15 @@ import {
   buildPrompt,
   countProviderRequests,
   createSessionEventAccounting,
+  createSubmitState,
+  finalizeWorkerResult,
   formatSandboxIndicationLog,
   mergeRequestedEvidence,
   recordEvidenceRequest,
   runAccountedSession,
   selectModelSession,
   submissionRejection,
+  usageFromStatistics,
   validateRoleOutput,
   type AccountedSession,
 } from './omp-worker';
@@ -779,6 +782,39 @@ describe('role output validation', () => {
     ).toEqual({ ok: true });
   });
 
+  test('rejects inherited property names for every role enum', () => {
+    for (const value of ['toString', 'constructor', '__proto__']) {
+      expect(
+        validateRoleOutput(
+          'extractor',
+          JSON.stringify({
+            ...WORKER_OUTPUT,
+            kind: value,
+          }),
+        ).ok,
+      ).toBe(false);
+      expect(
+        validateRoleOutput(
+          'extractor',
+          JSON.stringify({
+            ...WORKER_OUTPUT,
+            uncertainty: { level: value, reasons: [] },
+          }),
+        ).ok,
+      ).toBe(false);
+      expect(
+        validateRoleOutput(
+          'reviewer',
+          JSON.stringify(
+            reviewDecision({
+              decision: value,
+            }),
+          ),
+        ).ok,
+      ).toBe(false);
+    }
+  });
+
   test('rejects a reviewer decision outside the enum', () => {
     const result = validateRoleOutput(
       'reviewer',
@@ -928,6 +964,8 @@ describe('session event accounting', () => {
     expect(snapshot.toolEnds).toBe(1);
     expect(snapshot.toolErrors).toBe(1);
     expect(snapshot.assistantMessages).toBe(1);
+    expect(snapshot.assistantMessagesWithUsage).toBe(1);
+    expect(snapshot.lastAssistantStopReason).toBe('error');
     expect(snapshot.assistantInputTokens).toBe(10);
     expect(snapshot.assistantOutputTokens).toBe(7);
     expect(snapshot.assistantCacheReadTokens).toBe(3);
@@ -947,6 +985,7 @@ describe('session event accounting', () => {
         'assistantCacheWriteTokens',
         'assistantInputTokens',
         'assistantMessages',
+        'assistantMessagesWithUsage',
         'assistantOutputTokens',
         'assistantReasoningTokens',
         'assistantReportedTotalTokens',
@@ -954,6 +993,7 @@ describe('session event accounting', () => {
         'events',
         'evidenceToolStarts',
         'fallbackEvents',
+        'lastAssistantStopReason',
         'lastErrorMessage',
         'lastNotice',
         'retries',
@@ -988,6 +1028,201 @@ describe('session event accounting', () => {
     expect(snapshot.assistantCacheReadTokens).toBe(0);
     expect(snapshot.assistantCacheWriteTokens).toBe(1);
     expect(snapshot.assistantReportedTotalTokens).toBe(0);
+  });
+});
+
+describe('worker finalization and usage completeness', () => {
+  const OUTPUT = {
+    kind: 'no-change',
+    proposals: [],
+    evidenceIds: [],
+    requestedEvidence: [],
+    uncertainty: { level: 'low', reasons: [] },
+    noImpactReason: 'no change',
+    notes: null,
+  };
+
+  function submittedState() {
+    const state = createSubmitState();
+    state.submitted = true;
+    state.output = OUTPUT;
+    return state;
+  }
+
+  function observe(
+    accounting: ReturnType<typeof createSessionEventAccounting>,
+    stopReason: string,
+    withUsage = true,
+  ): void {
+    accounting.observe({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        ...(withUsage
+          ? {
+              usage: {
+                input: 10,
+                output: 5,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 15,
+                reasoningTokens: 0,
+              },
+            }
+          : {}),
+        stopReason,
+        errorMessage: stopReason === 'error' ? 'terminal failure' : undefined,
+      },
+    } as unknown as AgentSessionEvent);
+  }
+
+  const statistics = {
+    input: 10,
+    output: 5,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 15,
+    cost: 0.01,
+  };
+
+  test('labels complete usage only when every assistant turn reported usage', () => {
+    const complete = createSessionEventAccounting();
+    observe(complete, 'stop');
+    const completeUsage = usageFromStatistics(
+      statistics,
+      1,
+      0,
+      complete.snapshot(),
+    );
+    expect(completeUsage.completeness).toBe('complete');
+    expect(completeUsage.costUsd).toBe(0.01);
+    expect(completeUsage.costUnknown).toBe(false);
+
+    const missing = createSessionEventAccounting();
+    observe(missing, 'toolUse');
+    observe(missing, 'stop', false);
+    const missingUsage = usageFromStatistics(
+      statistics,
+      2,
+      0,
+      missing.snapshot(),
+    );
+    expect(missingUsage.completeness).toBe('lower-bound');
+    expect(missingUsage.costUsd).toBeNull();
+    expect(missingUsage.costUnknown).toBe(true);
+  });
+
+  test('never prices zero tokens or zero cost as a known zero after a request', () => {
+    const accounting = createSessionEventAccounting();
+    accounting.observe({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          reasoningTokens: 0,
+        },
+        stopReason: 'stop',
+      },
+    } as unknown as AgentSessionEvent);
+    const usage = usageFromStatistics(
+      {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: 0,
+      },
+      1,
+      0,
+      accounting.snapshot(),
+    );
+    expect(usage.completeness).toBe('lower-bound');
+    expect(usage.costUsd).toBeNull();
+    expect(usage.costUnknown).toBe(true);
+  });
+
+  test('a submitted output is complete only when the final assistant turn stopped', () => {
+    const recoveredAccounting = createSessionEventAccounting();
+    observe(recoveredAccounting, 'error');
+    observe(recoveredAccounting, 'stop');
+    const recoveredObserved = recoveredAccounting.snapshot();
+    const recoveredUsage = usageFromStatistics(
+      statistics,
+      2,
+      0,
+      recoveredObserved,
+    );
+    const recovered = finalizeWorkerResult(
+      request(),
+      submittedState(),
+      true,
+      null,
+      recoveredObserved,
+      recoveredUsage,
+      null,
+    );
+    expect(recovered.status).toBe('completed');
+    expect(recovered.rawOutput).not.toBeNull();
+
+    for (const terminal of ['error', 'aborted'] as const) {
+      const accounting = createSessionEventAccounting();
+      observe(accounting, 'stop');
+      observe(accounting, terminal);
+      const observed = accounting.snapshot();
+      const usage = usageFromStatistics(statistics, 2, 0, observed);
+      const result = finalizeWorkerResult(
+        request(),
+        submittedState(),
+        true,
+        null,
+        observed,
+        usage,
+        null,
+      );
+      expect(result.status).toBe('failed');
+      expect(result.rawOutput).toBeNull();
+      expect(result.terminal).toBe(false);
+    }
+  });
+
+  test('fails a numeric ceiling when usage is not demonstrably complete', () => {
+    const accounting = createSessionEventAccounting();
+    observe(accounting, 'stop');
+    const observed = accounting.snapshot();
+    const usage = usageFromStatistics(undefined, 1, 0, observed);
+    expect(usage.completeness).toBe('lower-bound');
+    const capped = finalizeWorkerResult(
+      request(),
+      submittedState(),
+      true,
+      null,
+      observed,
+      usage,
+      null,
+    );
+    expect(capped.status).toBe('failed');
+    expect(capped.rawOutput).toBeNull();
+    expect(capped.error).toContain('incomplete');
+
+    // Null means explicitly attended; an incomplete lower bound is allowed.
+    const uncapped = request();
+    uncapped.limits.maxOutputTokens = null;
+    const attended = finalizeWorkerResult(
+      uncapped,
+      submittedState(),
+      true,
+      null,
+      observed,
+      usage,
+      null,
+    );
+    expect(attended.status).toBe('completed');
   });
 });
 
@@ -1293,6 +1528,52 @@ describe('worker termination interpretation (no process)', () => {
     expect(result.usage.costUsd).toBeNull();
     expect(result.usage.costUnknown).toBe(true);
     expect(result.resolvedModel?.modelId).toBe('test/model-1');
+  });
+
+  test('preserves usage completeness across worker result normalization', () => {
+    for (const completeness of ['complete', 'lower-bound'] as const) {
+      const payload = completedPayload(1);
+      const payloadUsage = payload.usage as Record<string, unknown>;
+      payloadUsage.completeness = completeness;
+      payloadUsage.costUsd = completeness === 'complete' ? 0.01 : 0;
+      payloadUsage.costUnknown = false;
+      const result = interpretWorkerTermination(
+        { kind: 'payload', payload },
+        WORKER_CONTEXT,
+      );
+      expect(result.usage.completeness).toBe(completeness);
+      if (completeness === 'lower-bound') {
+        expect(result.usage.costUsd).toBeNull();
+        expect(result.usage.costUnknown).toBe(true);
+      } else {
+        expect(result.usage.costUsd).toBe(0.01);
+        expect(result.usage.costUnknown).toBe(false);
+      }
+    }
+    // A zero cost with a dispatched request is not a measured $0.
+    const zeroCost = completedPayload(1);
+    const zeroUsage = zeroCost.usage as Record<string, unknown>;
+    zeroUsage.completeness = 'complete';
+    zeroUsage.costUsd = 0;
+    zeroUsage.costUnknown = false;
+    const zeroResult = interpretWorkerTermination(
+      { kind: 'payload', payload: zeroCost },
+      WORKER_CONTEXT,
+    );
+    expect(zeroResult.usage.completeness).toBe('lower-bound');
+    expect(zeroResult.usage.costUsd).toBeNull();
+    expect(zeroResult.usage.costUnknown).toBe(true);
+  });
+
+  test('rejects inherited worker status names', () => {
+    for (const status of ['toString', 'constructor', '__proto__']) {
+      const payload = { ...completedPayload(1), status };
+      const result = interpretWorkerTermination(
+        { kind: 'payload', payload },
+        WORKER_CONTEXT,
+      );
+      expect(result.status).toBe('failed');
+    }
   });
 
   test('floors an impossible zero-request completed result to one', () => {

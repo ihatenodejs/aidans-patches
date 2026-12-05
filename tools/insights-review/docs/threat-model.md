@@ -9,12 +9,16 @@ This model lists mitigations and residual risks. Deployment-level controls
 remain required: several boundaries below depend on the host, the operator, or
 Git review rather than on code.
 
-**Current controls.** Production and attended OMP execution are disabled
-before worker spawn. SDK registry initialization can perform background or
-online model discovery before provider controls have been verified. A passing
-sandbox probe does not address that risk. The benchmark gate validates only
-the consistency of a self-reported report; approval, evidence, metrics and
-baseline remain unauthenticated.
+**Current controls.** Production OMP execution is disabled: the production path
+returns `OMP_EXECUTION_BLOCKED` before spawning a worker. One attended OMP path
+exists: `benchmark --mode attended-smoke` on macOS, which starts a
+credential-holding broker and runs the pinned SDK worker under a default-deny
+Seatbelt profile whose only outbound destination is the broker's private Unix
+socket. The worker has no OMP home, auth database, credential, TCP, UDP or DNS
+access. The broker pins the authorized model, endpoint and Vibe request markers.
+The Linux worker guard is implemented and host-tested, but not wired into the
+attended provider. The benchmark gate still validates only self-reported
+report consistency; a smoke artifact is not a gateable benchmark.
 
 ## 1. Untrusted prompt content
 

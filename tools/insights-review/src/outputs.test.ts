@@ -150,6 +150,20 @@ describe('validateWorkerOutput', () => {
       }).status,
     ).toBe('schema-violation');
   });
+  test('rejects inherited property names as output, uncertainty, and document kinds', () => {
+    for (const value of ['toString', 'constructor', '__proto__']) {
+      const base = validOutput();
+      for (const candidate of [
+        { ...base, kind: value },
+        { ...base, uncertainty: { level: value, reasons: [] } },
+        { ...base, proposals: [{ ...base.proposals[0], documentKind: value }] },
+      ]) {
+        const result = validate(candidate);
+        expect(result.status).toBe('schema-violation');
+        expect(result.output).toBeNull();
+      }
+    }
+  });
 
   test('rejects invented top-level and proposal evidence ids', () => {
     expect(validate({ ...validOutput(), evidenceIds: ['ev-999'] }).status).toBe(

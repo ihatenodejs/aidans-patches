@@ -159,6 +159,10 @@ const MIGRATIONS: readonly string[] = [
   );
   INSERT INTO counters (name, value) VALUES ('fencing', 0);
   `,
+  `
+  ALTER TABLE usage ADD COLUMN completeness TEXT
+    CHECK (completeness IS NULL OR completeness IN ('complete', 'lower-bound'));
+  `,
 ];
 
 export interface StorageOptions {
@@ -739,8 +743,8 @@ class SqliteReviewStorage implements InsightsStorage {
       `INSERT INTO usage (
          run_id, task_key, attempt_id, role, requests, input_tokens, output_tokens,
          cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
-         tool_calls, cost_usd, cost_unknown, created_at_ms
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         tool_calls, cost_usd, cost_unknown, created_at_ms, completeness
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         runId,
         taskKey,
@@ -757,6 +761,7 @@ class SqliteReviewStorage implements InsightsStorage {
         usage.costUsd,
         usage.costUnknown ? 1 : 0,
         nowMs,
+        usage.completeness ?? null,
       ],
     );
     return toCount(inserted.lastInsertRowid);
@@ -1335,11 +1340,12 @@ class SqliteReviewStorage implements InsightsStorage {
             total_tokens: number;
             cost_usd: number | null;
             cost_unknown: number;
+            completeness: 'complete' | 'lower-bound' | null;
           },
           []
         >(
           `SELECT run_id, task_key, attempt_id, role, requests, input_tokens, output_tokens,
-                  total_tokens, cost_usd, cost_unknown
+                  total_tokens, cost_usd, cost_unknown, completeness
            FROM usage ORDER BY id`,
         )
         .all()
@@ -1354,6 +1360,9 @@ class SqliteReviewStorage implements InsightsStorage {
           totalTokens: row.total_tokens,
           costUsd: row.cost_usd,
           costUnknown: row.cost_unknown === 1,
+          ...(row.completeness === null
+            ? {}
+            : { completeness: row.completeness }),
         })),
       runs: this.db
         .query<

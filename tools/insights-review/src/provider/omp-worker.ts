@@ -135,7 +135,7 @@ export function formatSandboxIndicationLog(sandbox: unknown): string | null {
     : `sandbox indication: kind=sandbox-exec (${tail})`;
 }
 
-interface SubmitState {
+export interface SubmitState {
   output: unknown;
   submitted: boolean;
   requestedEvidence: string[];
@@ -187,12 +187,16 @@ export function recordEvidenceRequest(
 export interface SessionEventSnapshot {
   events: number;
   assistantMessages: number;
+  /** Assistant turns whose `message_end` carried a usage object. */
+  assistantMessagesWithUsage: number;
   assistantInputTokens: number;
   assistantOutputTokens: number;
   assistantCacheReadTokens: number;
   assistantCacheWriteTokens: number;
   assistantReasoningTokens: number;
   assistantReportedTotalTokens: number;
+  /** Stop reason of the last assistant turn; null before any turn. */
+  lastAssistantStopReason: string | null;
   evidenceToolStarts: number;
   submitStarts: number;
   toolEnds: number;
@@ -257,12 +261,14 @@ export function createSessionEventAccounting(): SessionEventAccounting {
   const totals: SessionEventSnapshot = {
     events: 0,
     assistantMessages: 0,
+    assistantMessagesWithUsage: 0,
     assistantInputTokens: 0,
     assistantOutputTokens: 0,
     assistantCacheReadTokens: 0,
     assistantCacheWriteTokens: 0,
     assistantReasoningTokens: 0,
     assistantReportedTotalTokens: 0,
+    lastAssistantStopReason: null,
     evidenceToolStarts: 0,
     submitStarts: 0,
     toolEnds: 0,
@@ -293,8 +299,14 @@ export function createSessionEventAccounting(): SessionEventAccounting {
         const message = event.message;
         if (message.role !== 'assistant') break;
         totals.assistantMessages = addBounded(totals.assistantMessages, 1);
+        totals.lastAssistantStopReason =
+          typeof message.stopReason === 'string' ? message.stopReason : null;
         const usage = message.usage;
         if (usage) {
+          totals.assistantMessagesWithUsage = addBounded(
+            totals.assistantMessagesWithUsage,
+            1,
+          );
           totals.assistantInputTokens = addBounded(
             totals.assistantInputTokens,
             usage.input,
@@ -537,7 +549,7 @@ function validateWorkerOutputEnvelope(
     }
   }
   const kind = parsed.kind;
-  if (typeof kind !== 'string' || !WORKER_OUTPUT_KINDS[kind]) {
+  if (typeof kind !== 'string' || !Object.hasOwn(WORKER_OUTPUT_KINDS, kind)) {
     return { ok: false, reason: `invalid kind: ${String(kind)}` };
   }
   if (!Array.isArray(parsed.proposals)) {
@@ -557,7 +569,7 @@ function validateWorkerOutputEnvelope(
   }
   const uncertainty = parsed.uncertainty;
   const level = uncertainty.level;
-  if (typeof level !== 'string' || !UNCERTAINTY_LEVELS[level]) {
+  if (typeof level !== 'string' || !Object.hasOwn(UNCERTAINTY_LEVELS, level)) {
     return {
       ok: false,
       reason: `invalid uncertainty.level: ${String(level)}`,
@@ -599,7 +611,10 @@ function validateReviewDecision(
     return { ok: false, reason: 'reviewer output must be a JSON object' };
   }
   const decision = parsed.decision;
-  if (typeof decision !== 'string' || !REVIEW_DECISIONS[decision]) {
+  if (
+    typeof decision !== 'string' ||
+    !Object.hasOwn(REVIEW_DECISIONS, decision)
+  ) {
     return {
       ok: false,
       reason: `invalid decision: ${String(decision)}`,
@@ -678,7 +693,7 @@ export function validateRoleOutput(
     : validateWorkerOutputEnvelope(parsed);
 }
 
-function createEvidenceTools(
+export function createEvidenceTools(
   packet: EvidencePacket,
   request: ProviderJobRequest,
   state: SubmitState,
@@ -1036,7 +1051,7 @@ export async function selectModelSession<
   throw new Error('model selector chain is empty');
 }
 
-function usageFromStatistics(
+export function usageFromStatistics(
   stats:
     | {
         input: number;
@@ -1076,12 +1091,25 @@ function usageFromStatistics(
     inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens,
   );
   const cost = stats?.cost;
-  // Cost is reported only when the SDK priced billed tokens. Zero-cost sessions
-  // with billed tokens have unknown pricing; never fabricate a number.
+  // Complete requires the SDK statistics plus a usage object on every
+  // assistant turn. A request with zero reported tokens is not demonstrably
+  // complete: the SDK can synthesize zero when upstream usage is absent.
+  const completeness =
+    stats !== undefined &&
+    observed !== undefined &&
+    observed.assistantMessages > 0 &&
+    observed.assistantMessagesWithUsage === observed.assistantMessages &&
+    requests > 0 &&
+    totalTokens > 0
+      ? 'complete'
+      : 'lower-bound';
+  // Cost is reported only for complete, priced usage. A zero cost with a
+  // dispatched request is unknown pricing, never a measured $0.
   const costKnown =
+    completeness === 'complete' &&
     typeof cost === 'number' &&
     Number.isFinite(cost) &&
-    (totalTokens === 0 || cost > 0);
+    cost > 0;
   return {
     requests,
     inputTokens,
@@ -1095,6 +1123,7 @@ function usageFromStatistics(
     toolCalls,
     costUsd: costKnown ? cost : null,
     costUnknown: !costKnown,
+    completeness,
   };
 }
 
@@ -1130,6 +1159,168 @@ function requestedEvidenceSummary(requested: readonly string[]): string | null {
     omitted > 0 ? `${shown.join('; ')}; +${omitted} more` : shown.join('; ');
   const max = 600;
   return text.length > max ? `${text.slice(0, max)}[truncated]` : text;
+}
+
+/** Fresh per-job state shared by evidence tools and result finalization. */
+export function createSubmitState(): SubmitState {
+  return {
+    output: null,
+    submitted: false,
+    requestedEvidence: [],
+    requestedEvidenceOverflow: false,
+    toolCalls: 0,
+  };
+}
+
+/** Apply the same submission and output checks to either session transport. */
+export function finalizeWorkerResult(
+  request: ProviderJobRequest,
+  state: SubmitState,
+  runCompleted: boolean,
+  lastError: string | null,
+  observed: SessionEventSnapshot,
+  usage: UsageRecord,
+  resolvedModel: ResolvedModel | null,
+): ProviderJobResult {
+  const requested = requestedEvidenceSummary(state.requestedEvidence);
+  const requestedSuffix =
+    requested === null ? '' : `; requested-evidence:${requested}`;
+  // A request refused at capacity means the reported list is incomplete. Fail
+  // the job instead of letting the controller treat truncated requests as the
+  // model's full ask.
+  if (state.requestedEvidenceOverflow) {
+    return {
+      status: 'failed',
+      terminal: runCompleted,
+      rawOutput: null,
+      usage,
+      resolvedModel,
+      error: `evidence request capacity (${MAX_REQUESTED_EVIDENCE}) exceeded; the requested-evidence list is incomplete${requestedSuffix}`,
+    };
+  }
+  if (
+    request.limits.maxOutputTokens !== null &&
+    usage.completeness !== 'complete'
+  ) {
+    return {
+      status: 'failed',
+      terminal: false,
+      rawOutput: null,
+      usage,
+      resolvedModel,
+      error: `${lastError ?? 'output token usage is incomplete; reported usage is a lower bound'}${requestedSuffix}`,
+    };
+  }
+  if (
+    request.limits.maxOutputTokens !== null &&
+    usage.outputTokens > request.limits.maxOutputTokens
+  ) {
+    return {
+      status: 'failed',
+      terminal: false,
+      rawOutput: null,
+      usage,
+      resolvedModel,
+      error: `output token limit ${request.limits.maxOutputTokens} exceeded (${usage.outputTokens})${requestedSuffix}`,
+    };
+  }
+  if (runCompleted && observed.lastAssistantStopReason !== 'stop') {
+    const detail =
+      redactDiagnostic(observed.lastErrorMessage) ??
+      (observed.lastAssistantStopReason === null
+        ? 'session ended without a completed assistant turn'
+        : `assistant turn ended with ${observed.lastAssistantStopReason}`);
+    return {
+      status: 'failed',
+      terminal: false,
+      rawOutput: null,
+      usage,
+      resolvedModel,
+      error: `${detail}${requestedSuffix}`,
+    };
+  }
+  if (runCompleted && state.submitted) {
+    const merged = mergeRequestedEvidence(
+      state.output,
+      state.requestedEvidence,
+    );
+    if (!merged.ok) {
+      return {
+        status: 'failed',
+        terminal: true,
+        rawOutput: null,
+        usage,
+        resolvedModel,
+        error: `evidence request capacity (${MAX_REQUESTED_EVIDENCE}) exceeded; ${merged.omitted} request(s) would be omitted${requestedSuffix}`,
+      };
+    }
+    let rawOutput: string | undefined;
+    try {
+      rawOutput = JSON.stringify(merged.output);
+    } catch {
+      rawOutput = undefined;
+    }
+    if (typeof rawOutput !== 'string') {
+      return {
+        status: 'failed',
+        terminal: true,
+        rawOutput: null,
+        usage,
+        resolvedModel,
+        error: `submit_findings output is not JSON-serializable${requestedSuffix}`,
+      };
+    }
+    if (Buffer.byteLength(rawOutput, 'utf8') > MAX_SUBMITTED_OUTPUT_BYTES) {
+      return {
+        status: 'failed',
+        terminal: true,
+        rawOutput: null,
+        usage,
+        resolvedModel,
+        error: `submitted output exceeds ${MAX_SUBMITTED_OUTPUT_BYTES} bytes${requestedSuffix}`,
+      };
+    }
+    // The submit tool captures both shapes; only the role decides which shape
+    // is valid. A reviewer decision must never be forced through the
+    // WorkerOutput envelope, and vice versa.
+    const roleOutput = validateRoleOutput(request.role, rawOutput);
+    if (!roleOutput.ok) {
+      return {
+        status: 'failed',
+        terminal: true,
+        rawOutput: null,
+        usage,
+        resolvedModel,
+        error: `${roleOutput.reason}${requestedSuffix}`,
+      };
+    }
+    return {
+      status: 'completed',
+      terminal: true,
+      rawOutput,
+      usage,
+      resolvedModel,
+      error: null,
+    };
+  }
+  const toolFailureHint =
+    observed.toolErrors > 0
+      ? `; ${observed.toolErrors} tool call(s) failed`
+      : '';
+  const failure = lastError ?? redactDiagnostic(observed.lastErrorMessage);
+  const detail =
+    failure ?? `model never called submit_findings${toolFailureHint}`;
+  const eventNotice =
+    failure === null ? redactDiagnostic(observed.lastNotice) : null;
+  const notice = eventNotice === null ? '' : `: ${eventNotice}`;
+  return {
+    status: 'failed',
+    terminal: runCompleted,
+    rawOutput: null,
+    usage,
+    resolvedModel,
+    error: `${detail}${notice}${requestedSuffix}`,
+  };
 }
 
 async function runJob(job: WorkerJob): Promise<ProviderJobResult> {
@@ -1191,13 +1382,7 @@ async function runJob(job: WorkerJob): Promise<ProviderJobResult> {
     };
   }
 
-  const state: SubmitState = {
-    output: null,
-    submitted: false,
-    requestedEvidence: [],
-    requestedEvidenceOverflow: false,
-    toolCalls: 0,
-  };
+  const state = createSubmitState();
   const tools = createEvidenceTools(packet, request, state);
   const sdk = await import('@oh-my-pi/pi-coding-agent');
 
@@ -1371,114 +1556,15 @@ async function runJob(job: WorkerJob): Promise<ProviderJobResult> {
     Math.max(state.toolCalls, observed.evidenceToolStarts),
     observed,
   );
-  const requested = requestedEvidenceSummary(state.requestedEvidence);
-  const requestedSuffix =
-    requested === null ? '' : `; requested-evidence:${requested}`;
-  // A request refused at capacity means the reported list is incomplete. Fail
-  // the job instead of letting the controller treat truncated requests as the
-  // model's full ask.
-  if (state.requestedEvidenceOverflow) {
-    return {
-      status: 'failed',
-      terminal: runCompleted,
-      rawOutput: null,
-      usage,
-      resolvedModel,
-      error: `evidence request capacity (${MAX_REQUESTED_EVIDENCE}) exceeded; the requested-evidence list is incomplete${requestedSuffix}`,
-    };
-  }
-  if (usage.outputTokens > request.limits.maxOutputTokens) {
-    return {
-      status: 'failed',
-      terminal: false,
-      rawOutput: null,
-      usage,
-      resolvedModel,
-      error: `output token limit ${request.limits.maxOutputTokens} exceeded (${usage.outputTokens})${requestedSuffix}`,
-    };
-  }
-  if (runCompleted && state.submitted) {
-    const merged = mergeRequestedEvidence(
-      state.output,
-      state.requestedEvidence,
-    );
-    if (!merged.ok) {
-      return {
-        status: 'failed',
-        terminal: true,
-        rawOutput: null,
-        usage,
-        resolvedModel,
-        error: `evidence request capacity (${MAX_REQUESTED_EVIDENCE}) exceeded; ${merged.omitted} request(s) would be omitted${requestedSuffix}`,
-      };
-    }
-    let rawOutput: string | undefined;
-    try {
-      rawOutput = JSON.stringify(merged.output);
-    } catch {
-      rawOutput = undefined;
-    }
-    if (typeof rawOutput !== 'string') {
-      return {
-        status: 'failed',
-        terminal: true,
-        rawOutput: null,
-        usage,
-        resolvedModel,
-        error: `submit_findings output is not JSON-serializable${requestedSuffix}`,
-      };
-    }
-    if (Buffer.byteLength(rawOutput, 'utf8') > MAX_SUBMITTED_OUTPUT_BYTES) {
-      return {
-        status: 'failed',
-        terminal: true,
-        rawOutput: null,
-        usage,
-        resolvedModel,
-        error: `submitted output exceeds ${MAX_SUBMITTED_OUTPUT_BYTES} bytes${requestedSuffix}`,
-      };
-    }
-    // The submit tool captures both shapes; only the role decides which shape
-    // is valid. A reviewer decision must never be forced through the
-    // WorkerOutput envelope, and vice versa.
-    const roleOutput = validateRoleOutput(request.role, rawOutput);
-    if (!roleOutput.ok) {
-      return {
-        status: 'failed',
-        terminal: true,
-        rawOutput: null,
-        usage,
-        resolvedModel,
-        error: `${roleOutput.reason}${requestedSuffix}`,
-      };
-    }
-    return {
-      status: 'completed',
-      terminal: true,
-      rawOutput,
-      usage,
-      resolvedModel,
-      error: null,
-    };
-  }
-  const toolFailureHint =
-    observed.toolErrors > 0
-      ? `; ${observed.toolErrors} tool call(s) failed`
-      : '';
-  const failure = lastError ?? redactDiagnostic(observed.lastErrorMessage);
-  const detail =
-    failure ?? `model never called submit_findings${toolFailureHint}`;
-  const eventNotice =
-    failure === null ? redactDiagnostic(observed.lastNotice) : null;
-  const notice = eventNotice === null ? '' : `: ${eventNotice}`;
-  return {
-    status: 'failed',
-    terminal: runCompleted,
-    rawOutput: null,
+  return finalizeWorkerResult(
+    request,
+    state,
+    runCompleted,
+    lastError,
+    observed,
     usage,
     resolvedModel,
-    error: `${detail}${notice}${requestedSuffix}`,
-  };
+  );
 }
 
 async function main(): Promise<void> {

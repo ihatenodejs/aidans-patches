@@ -182,6 +182,10 @@ async function resolveDeps(
       throw new Error('benchmark OMP provider not loaded for this command');
     },
     // Replaced below for the benchmark command; never invoked otherwise.
+    createAttendedBrokerProvider() {
+      throw new Error('attended broker provider not loaded for this command');
+    },
+    // Replaced below for the benchmark command; never invoked otherwise.
     runWorkerProfileProbe() {
       throw new Error(
         'worker-profile sandbox probe not loaded for this command',
@@ -196,9 +200,13 @@ async function resolveDeps(
     // Lazy like the controller seams above: loading the benchmark command must
     // not import the OMP adapter or the sandbox probe for other commands.
     const { createOmpBenchmarkProvider } = await import('./provider/omp');
+    const { createAttendedBrokerProvider } =
+      await import('./provider/attended-broker-provider');
     const { probeWorkerProfile } = await import('./sandbox-probe');
     base.createOmpBenchmarkProvider = (config, auth) =>
       createOmpBenchmarkProvider(config, auth);
+    base.createAttendedBrokerProvider = (config, auth) =>
+      createAttendedBrokerProvider(config, auth);
     base.runWorkerProfileProbe = (profile, paths, probeOptions) =>
       probeWorkerProfile(profile, paths, probeOptions);
   }

@@ -144,7 +144,7 @@ export function validateWorkerOutput(
   }
 
   const kind = parsed.kind;
-  if (typeof kind !== 'string' || !WORKER_OUTPUT_KINDS[kind]) {
+  if (typeof kind !== 'string' || !Object.hasOwn(WORKER_OUTPUT_KINDS, kind)) {
     return failure('schema-violation', `invalid kind: ${String(kind)}`);
   }
   if (!Array.isArray(parsed.proposals)) {
@@ -171,7 +171,7 @@ export function validateWorkerOutput(
   const uncertainty = parsed.uncertainty;
   if (
     typeof uncertainty.level !== 'string' ||
-    !UNCERTAINTY_LEVELS[uncertainty.level]
+    !Object.hasOwn(UNCERTAINTY_LEVELS, uncertainty.level)
   ) {
     return failure(
       'schema-violation',
@@ -228,7 +228,7 @@ export function validateWorkerOutput(
     }
     if (
       typeof proposal.documentKind !== 'string' ||
-      !DOCUMENT_KINDS[proposal.documentKind]
+      !Object.hasOwn(DOCUMENT_KINDS, proposal.documentKind)
     ) {
       return failure(
         'schema-violation',

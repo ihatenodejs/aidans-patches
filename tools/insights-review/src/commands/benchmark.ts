@@ -24,10 +24,12 @@
 //     provider.kind === 'omp' and config.benchmarkGate (the operator approval
 //     record); without the gate record there is no approval identity to carry
 //     into the runner inputs and the command fails closed.
-//   - Before any provider work the sandbox probe runs the ACTUAL worker
-//     profile text (the exact buildWorkerSandboxProfile output the attended
-//     adapter applies per job); any status other than `restricted` aborts with
-//     BENCHMARK_PROBE_FAILED.
+//   - Before collect/smoke provider work the sandbox probe runs the ACTUAL
+//     worker profile text (the exact buildWorkerSandboxProfile output the
+//     ordinary adapter applies per job); any status other than `restricted`
+//     aborts with BENCHMARK_PROBE_FAILED. Attended-smoke instead uses the
+//     broker provider's own probe: it applies the default-deny broker profile
+//     to the live Unix socket and requires TCP denial before the worker runs.
 //   - Budget: before scheduling each member the accumulated known cost plus a
 //     conservative worst-case single-call estimate must stay within the
 //     operator-approved ceiling ($30, README/milestone-04), otherwise the run
@@ -1331,8 +1333,15 @@ function usageFromSnapshot(usage: unknown): UsageRecord {
     reasoningTokens: number(record.reasoningTokens),
     totalTokens: number(record.totalTokens),
     toolCalls: number(record.toolCalls),
-    costUsd,
-    costUnknown: costUsd === null || record.costUnknown === true,
+    costUsd: record.completeness === 'lower-bound' ? null : costUsd,
+    costUnknown:
+      record.completeness === 'lower-bound' ||
+      costUsd === null ||
+      record.costUnknown === true,
+    ...(record.completeness === 'complete' ||
+    record.completeness === 'lower-bound'
+      ? { completeness: record.completeness }
+      : {}),
   };
 }
 
@@ -2258,10 +2267,12 @@ export async function benchmarkCommand(
       )
     : null;
 
-  // The sandbox probe guards real execution only: the in-process fake provider
-  // spawns no worker and needs no sandbox boundary.
+  // The worker-profile probe guards collect/smoke real execution only. The
+  // in-process fake provider spawns no worker, and attended-smoke's broker
+  // provider probes its own default-deny profile (live socket plus TCP denial)
+  // immediately before the sandboxed worker starts.
   const probe =
-    config.provider.kind === 'omp'
+    config.provider.kind === 'omp' && mode !== 'attended-smoke'
       ? await probeWorkerProfileGuarded(deps, config, deps.nowMs())
       : null;
 
@@ -2359,7 +2370,7 @@ export async function benchmarkCommand(
     const member = members[0]!;
     const provider =
       config.provider.kind === 'omp'
-        ? await deps.createOmpBenchmarkProvider(member.config, {
+        ? await deps.createAttendedBrokerProvider(member.config, {
             kind: 'operator-attended-benchmark',
             authorizedAtIso: new Date(deps.nowMs()).toISOString(),
           })
@@ -2416,7 +2427,8 @@ export async function benchmarkCommand(
           execution.result === null ||
           execution.result.status !== 'completed' ||
           execution.result.terminal !== true ||
-          execution.result.error !== null,
+          execution.result.error !== null ||
+          usage?.completeness !== 'complete',
         result: execution.result,
         reasons: execution.reasons,
         validation,
@@ -2449,7 +2461,8 @@ export async function benchmarkCommand(
             execution.result === null ||
             execution.result.status !== 'completed' ||
             execution.result.terminal !== true ||
-            execution.result.error !== null,
+            execution.result.error !== null ||
+            usage?.completeness !== 'complete',
           reasons: execution.reasons,
           validation,
           budget: {

@@ -135,9 +135,24 @@ function snapshotProviderResult(value: unknown): ProviderJobResult | null {
       reasoningTokens: number(usage.reasoningTokens),
       totalTokens: number(usage.totalTokens),
       toolCalls: number(usage.toolCalls),
-      costUsd: usage.costUsd === null ? null : (number(usage.costUsd) ?? false),
+      costUsd:
+        usage.completeness !== undefined && usage.completeness !== 'complete'
+          ? null
+          : usage.costUsd === null
+            ? null
+            : (number(usage.costUsd) ?? false),
       costUnknown:
-        typeof usage.costUnknown === 'boolean' ? usage.costUnknown : null,
+        usage.completeness !== undefined && usage.completeness !== 'complete'
+          ? true
+          : typeof usage.costUnknown === 'boolean'
+            ? usage.costUnknown
+            : null,
+      ...(usage.completeness === undefined
+        ? {}
+        : {
+            completeness:
+              usage.completeness === 'complete' ? 'complete' : 'lower-bound',
+          }),
     } as UsageRecord,
     resolvedModel: resolved
       ? {
@@ -1947,6 +1962,12 @@ function executeCase(
         usageMeasured.outputTokens > limits.maxOutputTokens
       ) {
         failureReasons.push('provider exceeded output-token limit');
+      }
+      if (
+        limits.maxOutputTokens !== null &&
+        usage?.completeness === 'lower-bound'
+      ) {
+        failureReasons.push('provider output-token usage is incomplete');
       }
     }
     resolved = readResolvedIdentity(

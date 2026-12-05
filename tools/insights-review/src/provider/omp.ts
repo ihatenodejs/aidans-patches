@@ -143,6 +143,7 @@ function costUnknownUsage(requests: number, outputTokens = 0): UsageRecord {
     toolCalls: 0,
     costUsd: null,
     costUnknown: true,
+    completeness: 'lower-bound',
   };
 }
 
@@ -359,18 +360,37 @@ function normalizeUsage(value: Record<string, unknown> | null): UsageRecord {
     typeof value.costUsd === 'number' && Number.isFinite(value.costUsd)
       ? value.costUsd
       : null;
+  const requests = asCount(value.requests);
+  const totalTokens = asFiniteNumber(value.totalTokens);
+  const declared =
+    value.completeness === 'complete' || value.completeness === 'lower-bound'
+      ? value.completeness
+      : value.completeness === undefined
+        ? undefined
+        : 'lower-bound';
+  // A dispatched request cannot have zero tokens or a known $0 cost. The SDK
+  // can synthesize zero when upstream usage is missing, so never certify it.
+  const zeroBilled = requests > 0 && (totalTokens === 0 || costUsd === 0);
+  const completeness =
+    zeroBilled || (declared === undefined && requests > 0)
+      ? 'lower-bound'
+      : declared;
   return {
-    requests: asCount(value.requests),
+    requests,
     inputTokens: asFiniteNumber(value.inputTokens),
     outputTokens: asFiniteNumber(value.outputTokens),
     cacheReadTokens: asFiniteNumber(value.cacheReadTokens),
     cacheWriteTokens: asFiniteNumber(value.cacheWriteTokens),
     reasoningTokens: asFiniteNumber(value.reasoningTokens),
-    totalTokens: asFiniteNumber(value.totalTokens),
+    totalTokens,
     toolCalls: asCount(value.toolCalls),
-    costUsd,
-    // Unknown pricing is never upgraded to a fabricated zero.
-    costUnknown: costUsd === null ? true : value.costUnknown === true,
+    costUsd: completeness === 'lower-bound' ? null : costUsd,
+    // Unknown pricing or incomplete token usage is never priced as zero.
+    costUnknown:
+      completeness === 'lower-bound' ||
+      costUsd === null ||
+      value.costUnknown === true,
+    ...(completeness === undefined ? {} : { completeness }),
   };
 }
 
@@ -587,7 +607,9 @@ function interpretWorkerPayload(
   }
 
   const rawStatus = typeof result.status === 'string' ? result.status : '';
-  const status = JOB_STATUSES[rawStatus];
+  const status = Object.hasOwn(JOB_STATUSES, rawStatus)
+    ? JOB_STATUSES[rawStatus]
+    : undefined;
   if (!status) {
     return failedResult('worker result has an invalid status', 1, true);
   }
@@ -598,6 +620,11 @@ function interpretWorkerPayload(
   // retried run would be undercounted. A completed run necessarily made at
   // least one request, so only the impossible zero case is floored.
   if (status === 'completed' && usage.requests < 1) usage.requests = 1;
+  if (status === 'completed' && usage.completeness === undefined) {
+    usage.completeness = 'lower-bound';
+    usage.costUsd = null;
+    usage.costUnknown = true;
+  }
   const resolvedModel = normalizeModel(asResultRecord(result.resolvedModel));
   if (usage.requests > context.maxRequests) {
     return {

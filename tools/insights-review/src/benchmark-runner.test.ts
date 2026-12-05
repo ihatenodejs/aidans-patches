@@ -410,6 +410,27 @@ test('attended case refuses a resolved fallback and never constructs a report', 
   expect('report' in result).toBe(false);
 });
 
+test('attended result retains an explicit usage lower bound', async () => {
+  const provider = createFakeProvider({
+    script: (request) => {
+      const result = completed(
+        proposalOutput(findingsFor(fixtureFor(request))),
+        10,
+        5,
+        request.role,
+      );
+      result.usage.completeness = 'lower-bound';
+      return result;
+    },
+  });
+  const input = makeInput(provider, new ManualClock());
+  const caseId = BENCHMARK_CASE_IDS[1]!;
+  input.approval.approvedCaseIds = [caseId];
+  const outcome = await runAttendedBenchmarkCase(input, caseId, SELECTOR);
+  expect(outcome.result?.usage.completeness).toBe('lower-bound');
+  expect(outcome.result?.usage.costUnknown).toBe(true);
+});
+
 test('verifies private v2 replay without authorizing or invoking providers', async () => {
   const root = mkdtempSync(join(tmpdir(), 'insights-benchmark-'));
   try {
@@ -2213,6 +2234,32 @@ describe('runBenchmark', () => {
         );
       }
     }
+  });
+
+  test('a lower-bound token total cannot satisfy a numeric output ceiling', async () => {
+    const clock = new ManualClock();
+    const provider = createFakeProvider({
+      script: (request) => {
+        clock.advance(4);
+        const result = completed(
+          proposalOutput(findingsFor(fixtureFor(request))),
+          10,
+          5,
+          request.role,
+        );
+        result.usage.completeness = 'lower-bound';
+        return result;
+      },
+    });
+    const result = await runBenchmark(makeInput(provider, clock));
+    expect(result.ok).toBe(false);
+    expect(
+      result.cases.some((entry) =>
+        entry.failureReasons.includes(
+          'provider output-token usage is incomplete',
+        ),
+      ),
+    ).toBe(true);
   });
 
   test('fails when an approved selector was authorized but never measured', async () => {

@@ -288,17 +288,26 @@ export interface ProviderJobRequest {
 /** Token/request usage, reconciled per attempt; pricing may be unknown. */
 export interface UsageRecord {
   requests: number;
+  /**
+   * Prompt tokens. Broker-session usage includes cached prompt tokens here;
+   * the cache buckets below are then a breakdown, not an additional count.
+   */
   inputTokens: number;
   outputTokens: number;
+  /** Cache-read subset. Never add to an inclusive `inputTokens` or `totalTokens`. */
   cacheReadTokens: number;
+  /** Cache-write subset. Never add to an inclusive `inputTokens` or `totalTokens`. */
   cacheWriteTokens: number;
   reasoningTokens: number;
+  /** Reported total; at least input + output, never a sum with cache buckets added twice. */
   totalTokens: number;
   toolCalls: number;
   /** Estimated cost when pricing is known; null otherwise. Never fabricated. */
   costUsd: number | null;
   /** True when cost could not be computed (unknown pricing). */
   costUnknown: boolean;
+  /** Input/output completeness; cache/reasoning detail may be absent. Missing is unspecified. */
+  completeness?: 'complete' | 'lower-bound';
 }
 
 export type ProviderJobStatus =
