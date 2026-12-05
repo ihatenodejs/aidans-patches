@@ -303,10 +303,17 @@ export function createSessionEventAccounting(): SessionEventAccounting {
           typeof message.stopReason === 'string' ? message.stopReason : null;
         const usage = message.usage;
         if (usage) {
-          totals.assistantMessagesWithUsage = addBounded(
-            totals.assistantMessagesWithUsage,
-            1,
-          );
+          const billed =
+            usage.input > 0 ||
+            usage.output > 0 ||
+            usage.cacheRead > 0 ||
+            usage.cacheWrite > 0;
+          if (billed) {
+            totals.assistantMessagesWithUsage = addBounded(
+              totals.assistantMessagesWithUsage,
+              1,
+            );
+          }
           totals.assistantInputTokens = addBounded(
             totals.assistantInputTokens,
             usage.input,

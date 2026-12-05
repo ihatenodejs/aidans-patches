@@ -1110,6 +1110,22 @@ describe('worker finalization and usage completeness', () => {
     expect(missingUsage.completeness).toBe('lower-bound');
     expect(missingUsage.costUsd).toBeNull();
     expect(missingUsage.costUnknown).toBe(true);
+
+    const mixed = createSessionEventAccounting();
+    for (const usage of [
+      { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+      { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15 },
+    ]) {
+      mixed.observe({
+        type: 'message_end',
+        message: { role: 'assistant', usage, stopReason: 'stop' },
+      } as unknown as AgentSessionEvent);
+    }
+    const mixedUsage = usageFromStatistics(statistics, 2, 0, mixed.snapshot());
+    expect(mixed.snapshot().assistantMessages).toBe(2);
+    expect(mixed.snapshot().assistantMessagesWithUsage).toBe(1);
+    expect(mixedUsage.completeness).toBe('lower-bound');
+    expect(mixedUsage.costUsd).toBeNull();
   });
 
   test('never prices zero tokens or zero cost as a known zero after a request', () => {
