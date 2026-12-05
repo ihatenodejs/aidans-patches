@@ -1141,6 +1141,56 @@ describe('comments, checks, and dashboard', () => {
     expect(created.checkRun.id).toBe(56);
   });
 
+  test('publishes group failure without modifying a newer foreign success', async () => {
+    const h = harness((call) => {
+      const pathname = new URL(call.url).pathname;
+      if (
+        call.method === 'GET' &&
+        pathname.endsWith(`/commits/${headSha}/check-runs`)
+      )
+        return responseJson({
+          total_count: 2,
+          check_runs: [
+            checkRunFixture({
+              id: 99,
+              app: { id: 999 },
+              status: 'completed',
+              conclusion: 'success',
+            }),
+            checkRunFixture({ status: 'completed', conclusion: 'success' }),
+          ],
+        });
+      if (
+        call.method === 'PATCH' &&
+        pathname === '/repos/owner/repo/check-runs/55'
+      ) {
+        expect(JSON.parse(call.body ?? '')).toMatchObject({
+          status: 'completed',
+          conclusion: 'failure',
+        });
+        return responseJson(
+          checkRunFixture({ status: 'completed', conclusion: 'failure' }),
+        );
+      }
+      return undefined;
+    });
+    const result = await h.client.upsertCheckRun({
+      name: PROMOTION_CHECK_NAME,
+      headSha,
+      status: 'completed',
+      conclusion: 'failure',
+      output: { title: 'Gate', summary: 'Blocked' },
+    });
+    expect(result.created).toBe(false);
+    expect(result.checkRun.id).toBe(55);
+    expect(result.checkRun.conclusion).toBe('failure');
+    expect(
+      h.calls
+        .filter((call) => call.method === 'PATCH')
+        .map((call) => new URL(call.url).pathname),
+    ).toEqual(['/repos/owner/repo/check-runs/55']);
+  });
+
   test('reuses one dashboard pull request and leaves identical renders alone', async () => {
     const pr = pullRequestFixture();
     let current = pr;

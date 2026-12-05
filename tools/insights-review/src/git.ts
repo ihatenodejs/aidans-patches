@@ -145,7 +145,7 @@ export function commitExists(root: string, revision: string): boolean {
   return isCommitObject(root, revision);
 }
 
-function assertBranchName(ref: unknown): string {
+export function assertBranchName(ref: unknown): string {
   if (typeof ref !== 'string' || ref.length === 0 || ref.length > 255)
     throw new Error(
       `branch name must be a bounded non-empty string: ${String(ref)}`,

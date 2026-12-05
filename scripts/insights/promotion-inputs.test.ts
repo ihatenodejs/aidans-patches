@@ -528,6 +528,215 @@ describe('authenticated promotion build artifacts', () => {
   });
 });
 
+describe('merge-group candidate derivation and production', () => {
+  test('pins synthetic bytes and refuses moved refs, wrong builds and real approval', async () => {
+    const repo = fixture('promotion-merge-group');
+    seed(repo);
+    const { base, candidate: source } = devCandidate(repo);
+    repo.write(SOURCE_PATH, 'class SyntheticCandidate\n');
+    const candidate = repo.commit('synthetic merge');
+    const queueRef = 'refs/heads/gh-readonly-queue/main/pr-1-fixture/nested';
+    repo.git(['update-ref', queueRef, candidate]);
+    repo.git(['update-ref', 'refs/heads/dev', source]);
+    const metadataBytes = repo.git(['show', `${candidate}:${METADATA_PATH}`]);
+    const {
+      repository: _repository,
+      candidateBranch: _candidateBranch,
+      baseBranch: _baseBranch,
+      ...binding
+    } = JSON.parse(
+      repo.git(['show', `${candidate}:${BINDING_PATH}`]).toString(),
+    );
+    const targetBindingBytes = Buffer.from(canonicalJson(binding));
+    const bundleBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+    const authority = generateKeyPairSync('ed25519');
+    const statement = {
+      schemaVersion: 1 as const,
+      target: TARGET,
+      candidateRevision: candidate,
+      bundle: {
+        path: 'build/patches.mpp',
+        version: '1.2.3',
+        sha256: sha256Hex(bundleBytes),
+      },
+      metadata: { path: METADATA_PATH, sha256: sha256Hex(metadataBytes) },
+      targetBinding: {
+        path: BINDING_PATH,
+        sha256: sha256Hex(targetBindingBytes),
+      },
+    };
+    const buildArtifacts = {
+      enrollment: {
+        target: TARGET,
+        publicKeyPem: authority.publicKey
+          .export({ type: 'spki', format: 'pem' })
+          .toString(),
+      },
+      statement,
+      signatureBase64: sign(
+        null,
+        Buffer.from(
+          PROMOTION_BUILD_ATTESTATION_DOMAIN + canonicalJson(statement),
+        ),
+        authority.privateKey,
+      ).toString('base64'),
+      bundleBytes,
+      metadataBytes,
+      targetBindingBytes,
+    };
+    const queueContext = {
+      kind: 'merge-group' as const,
+      queueRef,
+      candidateRevision: candidate,
+      baseRevision: base,
+      sourceRevision: source,
+    };
+    const derivation = options(repo, {
+      queueContext,
+      expectedCandidateRevision: candidate,
+      expectedBaseRevision: base,
+      bundlePath: statement.bundle.path,
+      buildArtifacts,
+    });
+    const derived = derivePromotionCandidateInputs(derivation);
+    expect(derived.candidateRevision).toBe(candidate);
+    expect(
+      derived.inputs.find((input) => input.path === SOURCE_PATH)?.sha256,
+    ).toBe(sha256Hex('class SyntheticCandidate\n'));
+    expect(() =>
+      derivePromotionCandidateInputs({
+        ...derivation,
+        queueContext: { ...queueContext, sourceRevision: candidate },
+      }),
+    ).toThrow(/moved/);
+    expect(() =>
+      derivePromotionCandidateInputs({
+        ...derivation,
+        queueContext: { ...queueContext, queueRef: 'refs/heads/dev' },
+      }),
+    ).toThrow(/queue ref/);
+    expect(() =>
+      derivePromotionCandidateInputs({
+        ...derivation,
+        buildArtifacts: undefined,
+      }),
+    ).toThrow(/authenticated build/);
+    const sourceStatement = { ...statement, candidateRevision: source };
+    expect(() =>
+      derivePromotionCandidateInputs({
+        ...derivation,
+        buildArtifacts: {
+          ...buildArtifacts,
+          statement: sourceStatement,
+          signatureBase64: sign(
+            null,
+            Buffer.from(
+              PROMOTION_BUILD_ATTESTATION_DOMAIN +
+                canonicalJson(sourceStatement),
+            ),
+            authority.privateKey,
+          ).toString('base64'),
+        },
+      }),
+    ).toThrow();
+
+    const resolver = createGitPromotionProducerResolver(
+      repo.path,
+      REPOSITORY,
+      buildArtifacts,
+    );
+    const signer = generateKeyPairSync('ed25519');
+    const validatorDigest = sha256Hex('queue-validator');
+    const producer = {
+      target: TARGET,
+      queueContext,
+      resolver,
+      candidateInputs: derived.inputs,
+      metadataPath: derived.metadata.path,
+      bundle: derived.bundle,
+      targetBinding: derived.targetBinding,
+      sourceClosure: derived.sourceClosure,
+      validator: {
+        version: 'fixture',
+        digest: validatorDigest,
+        validate: () => ({
+          status: 'passed' as const,
+          validatorVersion: 'fixture',
+          validatorDigest,
+          resultDigest: sha256Hex('queue-validation'),
+        }),
+      },
+      reviewEngine: {
+        version: 'fixture',
+        digest: sha256Hex('queue-engine'),
+        review: () => ({
+          provider: {
+            kind: 'fake' as const,
+            production: false,
+            identityDigest: sha256Hex('fake'),
+          },
+          evidenceDigest: sha256Hex('queue-evidence'),
+          research: {
+            status: 'completed' as const,
+            agent: 'fake',
+            result: 'Fixture',
+            verdictRefs: [],
+          },
+        }),
+      },
+      signer: {
+        signerId: 'fixture',
+        privateKeyPem: signer.privateKey
+          .export({ type: 'pkcs8', format: 'pem' })
+          .toString(),
+      },
+      clock: { nowMs: () => Date.parse('2026-12-03T12:00:00.000Z') },
+      createdAtIso: '2026-12-03T00:00:00.000Z',
+      expiresAtIso: '2026-12-04T00:00:00.000Z',
+      intendedUse: 'controlled-test' as const,
+    };
+    const envelope = await producePromotionReportEnvelope(producer);
+    expect(envelope.report.candidateRevision).toBe(candidate);
+    assertPromotionReportMatchesDerivedInputs(envelope.report, derived);
+    await expect(
+      producePromotionReportEnvelope({
+        ...producer,
+        intendedUse: 'real-approval',
+      }),
+    ).rejects.toMatchObject({ code: 'QUEUE_MEMBERSHIP_UNVERIFIED' });
+    await expect(
+      producePromotionReportEnvelope({
+        ...producer,
+        resolver: { ...resolver, isAncestor: () => false },
+      }),
+    ).rejects.toMatchObject({ code: 'REF_INVALID' });
+    await expect(
+      producePromotionReportEnvelope({
+        ...producer,
+        resolver: { ...resolver, readBuildArtifacts: undefined },
+      }),
+    ).rejects.toMatchObject({ code: 'BUILD_IDENTITY_UNAVAILABLE' });
+    for (const movedRef of [queueRef, 'main', 'dev']) {
+      let resolutions = 0;
+      const movingResolver = {
+        ...resolver,
+        resolveBranch(ref: string) {
+          const value = resolver.resolveBranch(ref);
+          return ref === movedRef && ++resolutions === 2
+            ? 'f'.repeat(40)
+            : value;
+        },
+      };
+      await expect(
+        producePromotionReportEnvelope({
+          ...producer,
+          resolver: movingResolver,
+        }),
+      ).rejects.toMatchObject({ code: 'REF_MOVED' });
+    }
+  });
+});
+
 describe('trusted promotion candidate inputs', () => {
   test('pins every fixed, source, research and policy lookup at exact refs', () => {
     const repo = fixture('promotion-inputs');

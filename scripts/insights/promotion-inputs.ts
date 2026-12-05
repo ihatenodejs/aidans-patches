@@ -98,11 +98,15 @@ import type {
   PromotionTarget,
   PromotionValidationResult,
 } from '../../tools/insights-review/src/promotion-report';
-import { isPromotionReviewEvidencePath } from '../../tools/insights-review/src/promotion-producer';
+import {
+  isPromotionQueueRef,
+  isPromotionReviewEvidencePath,
+} from '../../tools/insights-review/src/promotion-producer';
 import type {
   PromotionCandidateFile,
   PromotionCandidateInput,
   PromotionCoverageTarget,
+  PromotionMergeGroupContext,
   PromotionProducerResolver,
   PromotionReviewDispatchRecord,
   PromotionReviewDispatchSink,
@@ -322,6 +326,7 @@ export interface PromotionSourceSelection {
 export interface PromotionInputDerivationOptions {
   readonly repositoryRoot: string;
   readonly target: PromotionTarget;
+  readonly queueContext?: PromotionMergeGroupContext;
   readonly buildArtifacts?: PromotionBuildArtifactInput;
   /** Offline fixtures only. Cannot be used to match a real-approval report. */
   readonly controlledTestOnlyGitBuild?: boolean;
@@ -772,12 +777,40 @@ export function derivePromotionCandidateInputs(
       'source.requiredPaths and source.sharedDirectories must be non-empty',
     );
 
+  const queue =
+    options.queueContext === undefined
+      ? undefined
+      : { ...options.queueContext };
+  if (
+    queue &&
+    (queue.kind !== 'merge-group' || !isPromotionQueueRef(queue.queueRef))
+  )
+    fail('REF_INVALID', 'invalid merge-group queue context or queue ref');
+  if (options.queueContext !== undefined && !queue)
+    fail('REF_INVALID', 'invalid merge-group queue context');
+  if (
+    queue &&
+    (target.candidateBranch !== 'dev' || target.baseBranch !== 'main')
+  )
+    fail('REF_INVALID', 'merge-group context requires dev and main branches');
   const candidateRevision = resolveRef(
     root,
-    target.candidateBranch,
+    queue?.queueRef ?? target.candidateBranch,
     'candidate branch',
   );
   const baseRevision = resolveRef(root, target.baseBranch, 'base branch');
+  const sourceRevision = queue
+    ? resolveRef(root, target.candidateBranch, 'source branch')
+    : candidateRevision;
+  if (queue) {
+    pinned(
+      candidateRevision,
+      queue.candidateRevision,
+      'queue candidate revision',
+    );
+    pinned(baseRevision, queue.baseRevision, 'queue base revision');
+    pinned(sourceRevision, queue.sourceRevision, 'queue source revision');
+  }
   pinned(
     candidateRevision,
     options.expectedCandidateRevision,
@@ -801,6 +834,22 @@ export function derivePromotionCandidateInputs(
   }
   if (!descends)
     fail('NOT_ANCESTOR', 'candidate does not descend from the base revision');
+  if (queue) {
+    let sourceDescends: boolean;
+    try {
+      sourceDescends = isAncestor(root, sourceRevision, candidateRevision);
+    } catch (error) {
+      return fail(
+        'REF_INVALID',
+        `source ancestry could not be verified: ${errorMessage(error)}`,
+      );
+    }
+    if (!sourceDescends)
+      fail(
+        'NOT_ANCESTOR',
+        'queue candidate does not descend from the source revision',
+      );
+  }
 
   const changedPaths = diffPaths(root, baseRevision, candidateRevision);
   if (changedPaths.length === 0)
@@ -860,7 +909,10 @@ export function derivePromotionCandidateInputs(
     });
   }
 
-  if (!options.buildArtifacts && options.controlledTestOnlyGitBuild !== true)
+  if (
+    !options.buildArtifacts &&
+    (queue || options.controlledTestOnlyGitBuild !== true)
+  )
     fail('BUNDLE_INVALID', 'authenticated build artifacts are required');
   const build = options.buildArtifacts
     ? snapshotBuildArtifacts(options.buildArtifacts, target, candidateRevision)
@@ -1146,11 +1198,18 @@ export function derivePromotionCandidateInputs(
   // inputs were being pinned can never be reported as the original candidate.
   const finalCandidate = resolveRef(
     root,
-    target.candidateBranch,
+    queue?.queueRef ?? target.candidateBranch,
     'candidate branch',
   );
   const finalBase = resolveRef(root, target.baseBranch, 'base branch');
-  if (finalCandidate !== candidateRevision || finalBase !== baseRevision)
+  const finalSource = queue
+    ? resolveRef(root, target.candidateBranch, 'source branch')
+    : sourceRevision;
+  if (
+    finalCandidate !== candidateRevision ||
+    finalBase !== baseRevision ||
+    finalSource !== sourceRevision
+  )
     fail('REF_MOVED', 'protected refs moved before candidate inputs completed');
   let stillDescends: boolean;
   try {
@@ -1255,6 +1314,12 @@ export function createGitPromotionProducerResolver(
       : {}),
     resolveBranch(branch) {
       return resolveBranch(root, branch);
+    },
+    isAncestor(ancestor, descendant) {
+      return isAncestor(root, ancestor, descendant);
+    },
+    readBaseBlob(revision, file) {
+      return readBlobAt(root, revision, file);
     },
     isAdded(base, candidate, file) {
       if (!isAncestor(root, base, candidate))

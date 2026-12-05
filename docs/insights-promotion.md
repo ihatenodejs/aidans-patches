@@ -385,6 +385,14 @@ carry-forward comparison are required after expiry.
   agent report, did not independently verify each claim, and that this is not a
   code review or independent second review.
 
+Controlled merge-group derivation can pin a synthetic queue ref and exact
+candidate, `main` base and `dev` source revisions. It rechecks the refs after
+reading and signing and requires a build attested to the synthetic candidate.
+This does not authenticate canonical single-PR queue membership: real-approval
+production refuses with `QUEUE_MEMBERSHIP_UNVERIFIED`, and the webhook
+controller publishes failure for merge groups. No merge-time success path is
+enabled.
+
 ## Required external protections
 
 These are **not applied** by this code and cannot be verified from a checkout:

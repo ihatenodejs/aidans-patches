@@ -238,6 +238,8 @@ class FakeGitHub {
   mergeQueueShas: string[] = [];
   compareFailuresRemaining = 0;
   queueFailure = false;
+  queueCallHook: ((call: number) => void) | null = null;
+  queueCalls = 0;
   refCalls: string[] = [];
   permissions = new Map<string, GitHubRepositoryPermission | Error>();
   reviewComments = new Map<number, GitHubIssueComment>();
@@ -302,6 +304,7 @@ class FakeGitHub {
   }
 
   async getMergeQueueEntryShas(_branch: string) {
+    this.queueCallHook?.(++this.queueCalls);
     if (this.queueFailure) throw new Error('merge queue unavailable');
     return [...this.mergeQueueShas];
   }
@@ -416,9 +419,14 @@ class FakeGitHub {
       await gate();
     }
     this.checkInputs.push(input);
-    const existing = this.checks.find(
-      (check) => check.name === input.name && check.headSha === input.headSha,
-    );
+    const existing = this.checks
+      .filter(
+        (check) =>
+          check.name === input.name &&
+          check.headSha === input.headSha &&
+          check.appId === 42,
+      )
+      .sort((a, b) => b.id - a.id)[0];
     if (existing) {
       existing.status = input.status;
       existing.conclusion = input.conclusion ?? null;
@@ -901,7 +909,7 @@ describe('promotion merge-group handling', () => {
     expect(h.github.checks).toHaveLength(1);
   });
 
-  test('overwrites an older success on the exact group head with failure', async () => {
+  test('replaces a previously published group success with failure', async () => {
     const h = groupHarness();
     h.github.checks.push({
       id: 999,
@@ -948,6 +956,46 @@ describe('promotion merge-group handling', () => {
     expect(result.gate).toBeNull();
     expect(h.github.checks).toEqual([]);
     expect(h.store.listEventDeliveries()).toEqual([]);
+  });
+
+  test('rejects an ancestor base when main has advanced', async () => {
+    const h = groupHarness();
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_A;
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.reasons).toContain('MERGE_GROUP_BASE_NOT_CURRENT');
+    expect(result.gate?.reason).toBe('MERGE_GROUP_BASE_NOT_CURRENT');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('rechecks main and queue head under serialization before publication', async () => {
+    for (const moved of ['base', 'queue'] as const) {
+      const h = groupHarness();
+      h.github.headCallHook = (branch, call) => {
+        if (branch === PROMOTION_BASE_BRANCH && call === 2) {
+          if (moved === 'base') h.github.heads[branch] = BASE_A;
+          else h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_A;
+        }
+      };
+      const result = await deliver(h, mergeGroupBody());
+      expect(result.gate?.reason).toBe(
+        moved === 'base'
+          ? 'MERGE_GROUP_BASE_NOT_CURRENT'
+          : 'MERGE_GROUP_STATE_CHANGED',
+      );
+      expect(result.gate?.check?.conclusion).toBe('failure');
+      expect(result.gate?.check?.headSha).toBe(CANDIDATE_B);
+    }
+  });
+
+  test('rechecks queue membership after initially finding the group', async () => {
+    const h = groupHarness();
+    h.github.queueCallHook = (call) => {
+      if (call === 2) h.github.mergeQueueShas = [];
+    };
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.reason).toBe('MERGE_GROUP_STATE_CHANGED');
+    expect(result.gate?.check?.headSha).toBe(CANDIDATE_B);
+    expect(result.gate?.check?.conclusion).toBe('failure');
   });
 
   test('fails closed without exact queue membership but still publishes failure', async () => {
@@ -997,6 +1045,7 @@ describe('promotion merge-group handling', () => {
     )!;
     expect(devCheck.conclusion).toBe('success');
 
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
     h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_B;
     h.github.mergeQueueShas = [CANDIDATE_B];
     const result = await deliver(h, mergeGroupBody());

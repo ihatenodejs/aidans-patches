@@ -21,7 +21,7 @@ import { createPublicKey } from 'node:crypto';
 import { parseReviewDecision } from './controller';
 import { verifyPromotionBuildArtifacts } from './promotion-build';
 import type { PromotionBuildArtifactInput } from './promotion-build';
-import { assertFullCommit } from './git';
+import { assertBranchName, assertFullCommit } from './git';
 import { validateWorkerOutput } from './outputs';
 import {
   ANDROID_PACKAGE_NAME,
@@ -96,6 +96,7 @@ export type PromotionProducerErrorCode =
   | 'EVIDENCE_MISSING'
   | 'FAKE_PROVIDER_FOR_REAL_APPROVAL'
   | 'OMP_EXECUTION_BLOCKED'
+  | 'QUEUE_MEMBERSHIP_UNVERIFIED'
   | 'STALE_FINGERPRINT'
   | 'SIGNER_UNAVAILABLE'
   | 'REPORT_BUILD_FAILED';
@@ -174,6 +175,37 @@ export interface PromotionCandidateInput {
   readonly sha256: string;
 }
 
+/** Pinned queue identity, not evidence of canonical PR membership. */
+export interface PromotionMergeGroupContext {
+  readonly kind: 'merge-group';
+  readonly queueRef: string;
+  readonly candidateRevision: string;
+  readonly baseRevision: string;
+  readonly sourceRevision: string;
+}
+
+export function isPromotionQueueRef(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const prefix = 'refs/heads/gh-readonly-queue/main/pr-';
+  if (!value.startsWith(prefix)) return false;
+  const rest = value.slice(prefix.length);
+  const separator = rest.indexOf('-');
+  if (separator <= 0) return false;
+  const number = rest.slice(0, separator);
+  const branch = rest.slice(separator + 1);
+  if (
+    !/^[1-9][0-9]{0,19}$/.test(number) ||
+    !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,240}$/.test(branch)
+  )
+    return false;
+  try {
+    assertBranchName(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Trusted, read-only view of the protected candidate/base refs. Implementations
  * must resolve `dev`/`main` independently of the report and read exact blob
@@ -182,7 +214,14 @@ export interface PromotionCandidateInput {
 export interface PromotionProducerResolver {
   readonly repository: string;
   resolveBranch(branch: string): Promise<string> | string;
+  /** Required in queue mode to independently prove candidate ancestry. */
+  isAncestor?(ancestor: string, descendant: string): Promise<boolean> | boolean;
   readBlob(revision: string, path: string): Promise<Uint8Array> | Uint8Array;
+  /** Controlled-test Git-only base read when candidate outputs shadow Git paths. */
+  readBaseBlob?(
+    revision: string,
+    path: string,
+  ): Promise<Uint8Array> | Uint8Array;
   /** Optional bounded read; the producer also checks returned bytes itself. */
   readBlobBounded?(
     revision: string,
@@ -1494,6 +1533,7 @@ export interface PromotionProducerSigner {
 
 export interface PromotionProducerOptions {
   readonly target: PromotionTarget;
+  readonly queueContext?: PromotionMergeGroupContext;
   readonly resolver: PromotionProducerResolver;
   readonly candidateInputs: readonly PromotionCandidateInput[];
   /** Trusted dataset root, matching the independent current-state configuration. */
@@ -2069,6 +2109,28 @@ export async function producePromotionReportEnvelope(
 
   const target = normalizeTarget(options.target);
   const intendedUse = parseIntendedUse(options.intendedUse);
+  const queue =
+    options.queueContext == null
+      ? options.queueContext
+      : { ...options.queueContext };
+  if (queue !== undefined) {
+    if (
+      !queue ||
+      queue.kind !== 'merge-group' ||
+      !isPromotionQueueRef(queue.queueRef)
+    )
+      fail('REF_INVALID', 'invalid merge-group queue context or queue ref');
+    if (target.candidateBranch !== 'dev' || target.baseBranch !== 'main')
+      fail('REF_INVALID', 'merge-group context requires dev and main branches');
+    commit(queue.candidateRevision, 'queue candidate revision');
+    commit(queue.baseRevision, 'queue base revision');
+    commit(queue.sourceRevision, 'queue source revision');
+    if (intendedUse === 'real-approval')
+      fail(
+        'QUEUE_MEMBERSHIP_UNVERIFIED',
+        'canonical single-PR queue membership has not been independently verified',
+      );
+  }
   if (!options.resolver || options.resolver.repository !== target.repository)
     fail(
       'TARGET_MISMATCH',
@@ -2112,10 +2174,10 @@ export async function producePromotionReportEnvelope(
       'dedicated Ed25519 producer signer is unavailable',
     );
 
-  // Resolve protected refs independently, before any candidate bytes are read.
+  // Queue candidates are distinct from the independently resolved dev head.
   const candidateRevision = await resolveRef(
     options.resolver,
-    target.candidateBranch,
+    queue?.queueRef ?? target.candidateBranch,
     'candidate branch',
   );
   const baseRevision = await resolveRef(
@@ -2123,8 +2185,45 @@ export async function producePromotionReportEnvelope(
     target.baseBranch,
     'base branch',
   );
+  const sourceRevision = queue
+    ? await resolveRef(
+        options.resolver,
+        target.candidateBranch,
+        'source branch',
+      )
+    : candidateRevision;
+  if (
+    queue &&
+    (candidateRevision !== queue.candidateRevision ||
+      baseRevision !== queue.baseRevision ||
+      sourceRevision !== queue.sourceRevision)
+  )
+    fail(
+      'REF_MOVED',
+      'queue, base or source ref differs from its expected pin',
+    );
   if (candidateRevision === baseRevision)
     fail('REF_INVALID', 'candidate and base revisions must differ');
+  if (queue) {
+    if (!options.resolver.isAncestor)
+      fail('REF_INVALID', 'queue ancestry resolver is unavailable');
+    let valid: boolean;
+    try {
+      valid =
+        (await options.resolver.isAncestor(baseRevision, candidateRevision)) &&
+        (await options.resolver.isAncestor(sourceRevision, candidateRevision));
+    } catch (error) {
+      return fail(
+        'REF_INVALID',
+        `queue ancestry could not be verified: ${errorMessage(error)}`,
+      );
+    }
+    if (!valid)
+      fail(
+        'REF_INVALID',
+        'queue candidate does not descend from base and source',
+      );
+  }
 
   if (
     !Array.isArray(options.candidateInputs) ||
@@ -2209,7 +2308,7 @@ export async function producePromotionReportEnvelope(
     !options.bundle.version.isWellFormed()
   )
     fail('BUILD_IDENTITY_UNAVAILABLE', 'bundle version is unavailable');
-  if (intendedUse === 'real-approval') {
+  if (intendedUse === 'real-approval' || queue) {
     if (!options.resolver.readBuildArtifacts)
       fail(
         'BUILD_IDENTITY_UNAVAILABLE',
@@ -2395,7 +2494,12 @@ export async function producePromotionReportEnvelope(
     buildProvenance = 'candidate-and-base-attested';
   } else {
     baseMetadataBytes = await readPinned(
-      options.resolver,
+      queue && options.resolver.readBaseBlob
+        ? {
+            ...options.resolver,
+            readBlob: options.resolver.readBaseBlob.bind(options.resolver),
+          }
+        : options.resolver,
       baseRevision,
       metadataPath,
       'MISSING_INPUT',
@@ -2766,7 +2870,7 @@ export async function producePromotionReportEnvelope(
   // after signing and discard the envelope rather than publish stale state.
   const finalCandidate = await resolveRef(
     options.resolver,
-    target.candidateBranch,
+    queue?.queueRef ?? target.candidateBranch,
     'candidate branch',
   );
   const finalBase = await resolveRef(
@@ -2774,7 +2878,18 @@ export async function producePromotionReportEnvelope(
     target.baseBranch,
     'base branch',
   );
-  if (finalCandidate !== candidateRevision || finalBase !== baseRevision)
+  const finalSource = queue
+    ? await resolveRef(
+        options.resolver,
+        target.candidateBranch,
+        'source branch',
+      )
+    : sourceRevision;
+  if (
+    finalCandidate !== candidateRevision ||
+    finalBase !== baseRevision ||
+    finalSource !== sourceRevision
+  )
     fail('REF_MOVED', 'protected refs moved before report completion');
 
   return envelope;

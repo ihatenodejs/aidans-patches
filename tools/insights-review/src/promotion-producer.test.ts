@@ -15,6 +15,7 @@ import type {
 import type { ReviewProvider } from './types';
 import {
   createPromotionReviewEngineAdapter,
+  isPromotionQueueRef,
   producePromotionReportEnvelope,
   PromotionProducerError,
 } from './promotion-producer';
@@ -339,6 +340,33 @@ async function producerError(
   }
   throw new Error('expected the producer to fail closed');
 }
+
+describe('merge-group queue ref validation', () => {
+  test('accepts the supported nested namespace and rejects malformed refs', () => {
+    const prefix = 'refs/heads/gh-readonly-queue/main/';
+    expect(isPromotionQueueRef(`${prefix}pr-42-feature/nested-branch`)).toBe(
+      true,
+    );
+    for (const invalid of [
+      'feature',
+      'pr-0-feature',
+      'pr-01-feature',
+      'pr-42-',
+      'pr-42-/feature',
+      'pr-42-feature//nested',
+      'pr-42-feature..nested',
+      'pr-42-feature/',
+      'pr-42-feature.lock',
+      'pr-42-feature@{nested',
+      'pr-42-feature space',
+    ]) {
+      expect(isPromotionQueueRef(prefix + invalid)).toBe(false);
+    }
+    expect(
+      isPromotionQueueRef('refs/heads/gh-readonly-queue/dev/pr-42-feature'),
+    ).toBe(false);
+  });
+});
 
 describe('trusted promotion producer', () => {
   test('passes only selected, verified base and candidate evidence to the adapter', async () => {

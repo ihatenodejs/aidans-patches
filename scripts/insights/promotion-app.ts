@@ -1907,10 +1907,10 @@ export class PromotionApp {
 
   /**
    * Publish a fail-closed merge-group check on the independently resolved
-   * group head. No report, approval or dev build is reused: exact group
-   * candidate derivation does not exist, so this path can never publish
-   * success, and it overwrites any older success owned by this App on the
-   * exact group SHA.
+   * group head. No report, approval or dev build is reused: canonical
+   * single-PR membership and a signed synthetic report are not independently
+   * established here, so this path can never publish success. A successful
+   * publication updates this App's existing check on the exact group SHA.
    */
   private async publishMergeGroupFailure(
     group: {
@@ -1972,7 +1972,33 @@ export class PromotionApp {
         if (!this.renewLease(lease)) return null;
         let effective = evaluation;
         try {
+          const entries = await this.github.getMergeQueueEntryShas(
+            PROMOTION_BASE_BRANCH,
+          );
+          if (!entries.includes(group.headSha)) {
+            effective = this.downgradeEvaluation(
+              effective,
+              'MERGE_GROUP_STATE_CHANGED',
+            );
+          }
+        } catch {
+          effective = this.downgradeEvaluation(
+            effective,
+            'MERGE_GROUP_REVALIDATION_UNAVAILABLE',
+          );
+        }
+        try {
+          const base = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
           const head = await this.github.getRef(group.headRef);
+          if (
+            base.object.type !== 'commit' ||
+            base.object.sha !== group.baseSha
+          ) {
+            effective = this.downgradeEvaluation(
+              effective,
+              'MERGE_GROUP_BASE_NOT_CURRENT',
+            );
+          }
           if (
             head.object.type !== 'commit' ||
             head.object.sha !== group.headSha
@@ -1981,16 +2007,6 @@ export class PromotionApp {
               effective,
               'MERGE_GROUP_STATE_CHANGED',
             );
-          } else {
-            const entries = await this.github.getMergeQueueEntryShas(
-              PROMOTION_BASE_BRANCH,
-            );
-            if (!entries.includes(group.headSha)) {
-              effective = this.downgradeEvaluation(
-                effective,
-                'MERGE_GROUP_STATE_CHANGED',
-              );
-            }
           }
         } catch {
           effective = this.downgradeEvaluation(
@@ -2159,32 +2175,25 @@ export class PromotionApp {
       };
     }
 
-    // Independently prove the exact group base is on the current base
-    // history and that the group head descends from it, then require the
-    // exact synthetic commit to still be enqueued.
+    // Require the exact current main head, not merely an ancestor of it.
+    // Then check that the synthetic head descends from that base and is queued.
     let stateReason: string | null = null;
     try {
       const baseHead = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
-      if (!REVISION.test(baseHead.object.sha)) {
+      if (
+        baseHead.object.type !== 'commit' ||
+        !REVISION.test(baseHead.object.sha)
+      ) {
         stateReason = 'MERGE_GROUP_BASE_INVALID';
+      } else if (baseHead.object.sha !== group.baseSha) {
+        stateReason = 'MERGE_GROUP_BASE_NOT_CURRENT';
       } else {
-        const baseOnMain = await this.github.compareCommits(
+        const candidateOnBase = await this.github.compareCommits(
           group.baseSha,
-          baseHead.object.sha,
+          group.headSha,
         );
-        if (
-          baseOnMain.status !== 'ahead' &&
-          baseOnMain.status !== 'identical'
-        ) {
-          stateReason = 'MERGE_GROUP_BASE_NOT_CURRENT';
-        } else {
-          const candidateOnBase = await this.github.compareCommits(
-            group.baseSha,
-            group.headSha,
-          );
-          if (candidateOnBase.status !== 'ahead')
-            stateReason = 'MERGE_GROUP_CANDIDATE_NOT_DESCENDANT';
-        }
+        if (candidateOnBase.status !== 'ahead')
+          stateReason = 'MERGE_GROUP_CANDIDATE_NOT_DESCENDANT';
       }
     } catch {
       stateReason = 'MERGE_GROUP_STATE_UNAVAILABLE';
