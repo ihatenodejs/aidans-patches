@@ -396,11 +396,13 @@ candidate, `main` base and `dev` source revisions. It rechecks the refs after
 reading and signing and requires a build attested to the synthetic candidate.
 The controller can bind a sole canonical `dev` → `main` queued pull request to
 the exact synthetic group head by requiring the group commit to have exactly
-two parents, the exact `main` base and the live `dev` head. Membership is then
-verified, but the controller still publishes failure with
-`MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE` because no signed
-synthetic build/report exists. Real-approval merge-group production remains
-blocked until that artifact path and approval evaluation exist.
+two parents, the exact `main` base and the live `dev` head. A merge-group check
+succeeds only when a stored real-approval report matches that exact synthetic
+candidate/base, its production provider, fingerprint, live human approval and
+permission, and prerequisites for the group head all verify under the serialized
+writer. Missing or ambiguous reports publish failure; in-flight prerequisites
+publish `in_progress`. Synthetic report ingestion is not yet wired, so the real
+artifact path remains unavailable.
 
 ## Required external protections
 

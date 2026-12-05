@@ -29,6 +29,7 @@ import type {
   GitHubRepositoryPermission,
 } from './promotion-github';
 import {
+  PROMOTION_ATTRIBUTION_VERSION,
   PromotionApp,
   promotionApprovalCommand,
   type PromotionGitHub,
@@ -36,7 +37,9 @@ import {
 } from './promotion-app';
 import {
   buildPromotionReport,
+  promotionReportDigest,
   signPromotionReport,
+  type PromotionCurrentState,
   type PromotionReport,
   type PromotionReportEnvelope,
   type PromotionReportInput,
@@ -396,6 +399,23 @@ interface Harness {
   setCurrent(report: PromotionReport): void;
 }
 
+function currentStateFrom(report: PromotionReport): PromotionCurrentState {
+  return {
+    target: report.target,
+    candidateRevision: report.candidateRevision,
+    baseRevision: report.baseRevision,
+    intendedUse: report.intendedUse,
+    reviewProvider: report.reviewProvider,
+    relevantInputFingerprint: report.relevantInputFingerprint,
+    reviewedRelevantInputFingerprint: report.reviewedRelevantInputFingerprint,
+    metadataSha256: report.metadata.sha256,
+    bundleVersion: report.bundle.version,
+    bundleSha256: report.bundle.sha256,
+    targetFingerprint: report.targetFingerprint,
+    sourceClosureFingerprint: report.sourceClosure.fingerprint,
+  };
+}
+
 function harness(): Harness {
   const clock = { nowMs: NOW };
   const github = new InMemoryPromotionGitHub();
@@ -410,24 +430,7 @@ function harness(): Harness {
     repository: REPOSITORY,
     webhookSecret: WEBHOOK_SECRET,
     trustedBotUserId: BOT_USER_ID,
-    resolveCurrentState: () =>
-      current
-        ? {
-            target: current.target,
-            candidateRevision: current.candidateRevision,
-            baseRevision: current.baseRevision,
-            intendedUse: current.intendedUse,
-            reviewProvider: current.reviewProvider,
-            relevantInputFingerprint: current.relevantInputFingerprint,
-            reviewedRelevantInputFingerprint:
-              current.reviewedRelevantInputFingerprint,
-            metadataSha256: current.metadata.sha256,
-            bundleVersion: current.bundle.version,
-            bundleSha256: current.bundle.sha256,
-            targetFingerprint: current.targetFingerprint,
-            sourceClosureFingerprint: current.sourceClosure.fingerprint,
-          }
-        : null,
+    resolveCurrentState: () => (current ? currentStateFrom(current) : null),
     resolvePrerequisites: () => [
       { name: 'Test & Build Gate', status: 'success' },
       { name: 'Insights Verification', status: 'success' },
@@ -893,5 +896,103 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
       expect(result.gate?.reasons).toContain('MERGE_GROUP_NOT_QUEUED');
       expect(result.gate?.check?.conclusion).toBe('failure');
     }
+  });
+
+  test('publishes success for an exact synthetic report and live approval', async () => {
+    const h = harness();
+    const groupSha = 'c'.repeat(40);
+    const fixture = signedFixture({
+      candidateRevision: groupSha,
+      baseRevision: BASE,
+      sourceClosure: {
+        revision: groupSha,
+        fingerprint: digest('source-closure'),
+        completeness: 'unverified',
+      },
+    });
+    h.setCurrent(fixture.report);
+    const report = h.store.appendReport(fixture.envelope, {
+      nowMs: NOW,
+      current: currentStateFrom(fixture.report),
+      expectedReportId: fixture.report.reportId,
+      expectedReportDigest: promotionReportDigest(fixture.report),
+    });
+    await h.github.ensurePromotionDashboard({
+      title: 'Promotion: dev → main',
+      body: '',
+    });
+    h.github.queueHeads.set(MERGE_GROUP_REF, groupSha);
+    h.github.mergeQueueEntries = [
+      {
+        number: DASHBOARD,
+        state: 'OPEN',
+        headRef: 'dev',
+        headSha: CANDIDATE,
+        headRepository: REPOSITORY,
+        baseRef: 'main',
+        baseRepository: REPOSITORY,
+        repository: REPOSITORY,
+      },
+    ];
+    h.github.commits.set(groupSha, {
+      sha: groupSha,
+      message: 'merge group',
+      treeSha: CANDIDATE,
+      parents: [BASE, CANDIDATE],
+    });
+    const command = promotionApprovalCommand(
+      fixture.report.reportId,
+      fixture.report.reviewedRelevantInputFingerprint,
+    );
+    h.github.issueComments.set(555, {
+      id: 555,
+      body: command,
+      user: { id: MAINTAINER_ID, login: MAINTAINER_LOGIN, type: 'User' },
+      createdAt: CREATED,
+      updatedAt: CREATED,
+      htmlUrl: `https://example.invalid/${REPOSITORY}/pull/${DASHBOARD}#issuecomment-555`,
+    });
+    h.store.appendApproval(
+      {
+        approvalId: 'ap-e2e-group',
+        reportId: report.reportId,
+        reportDigest: report.reportDigest,
+        reviewedRelevantInputFingerprint:
+          report.reviewedRelevantInputFingerprint,
+        actor: {
+          numericId: MAINTAINER_ID,
+          login: MAINTAINER_LOGIN,
+          permission: 'maintain',
+          kind: 'user',
+        },
+        sourceCommentId: 555,
+        commandDigest: sha256Hex(command),
+        approvedAtMs: NOW,
+        expiresAtMs: null,
+        attributionVersion: PROMOTION_ATTRIBUTION_VERSION,
+      },
+      {
+        nowMs: NOW,
+        current: currentStateFrom(fixture.report),
+        expectedReportId: report.reportId,
+        expectedReportDigest: report.reportDigest,
+      },
+    );
+
+    const result = await deliverMergeGroup(h, groupSha, BASE);
+    expect(result.status).toBe('processed');
+    expect(result.gate?.ok).toBe(true);
+    expect(result.gate?.gateStatus).toBe('success');
+    expect(result.gate?.reason).toBe('AUTHORIZED');
+    expect(result.gate?.candidateRevision).toBe(groupSha);
+    expect(result.gate?.baseRevision).toBe(BASE);
+    expect(result.gate?.report?.reportId).toBe(fixture.report.reportId);
+    expect(result.gate?.check).toMatchObject({
+      headSha: groupSha,
+      conclusion: 'success',
+    });
+    expect(result.gate?.dashboard).toBeNull();
+    expect(h.github.dashboardWrites).toBe(1);
+    expect(h.github.comments).toEqual([]);
   });
 });

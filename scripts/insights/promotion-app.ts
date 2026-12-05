@@ -1978,14 +1978,14 @@ export class PromotionApp {
   }
 
   /**
-   * Publish a fail-closed merge-group check on the independently resolved
-   * group head. Canonical single-PR membership can be verified exactly, but
-   * no signed synthetic report or build exists for the group commit, and no
-   * dev report, approval or build is reused, so this path never succeeds. A
-   * successful publication updates this App's existing check on the exact
-   * group SHA.
+   * Evaluate a merge-group candidate end to end. Success requires the exact
+   * live base, a verified sole canonical queued PR bound to the synthetic
+   * two-parent group head, an exact stored report for that group candidate and
+   * base, exact current state, a real-approval production report, a live human
+   * maintainer approval/comment and passing prerequisites. No `dev` report,
+   * approval or build is ever reused.
    */
-  private async publishMergeGroupFailure(
+  private async evaluateMergeGroupCandidate(
     group: {
       headRef: string;
       headSha: string;
@@ -1993,15 +1993,159 @@ export class PromotionApp {
       baseSha: string;
     },
     nowMs: number,
-    reason: string,
-    extraReasons: readonly string[] = [],
-  ): Promise<PromotionGateResult> {
-    const evaluation = this.mergeGroupFailure(
-      group,
-      nowMs,
-      reason,
-      extraReasons,
+  ): Promise<PromotionEvaluation> {
+    const fail = (
+      reason: string,
+      extraReasons: readonly string[] = [],
+    ): PromotionEvaluation =>
+      this.mergeGroupFailure(group, nowMs, reason, extraReasons);
+
+    let baseHead: GitHubBranchRef;
+    try {
+      baseHead = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+    } catch {
+      return fail('MERGE_GROUP_STATE_UNAVAILABLE');
+    }
+    if (
+      baseHead.object.type !== 'commit' ||
+      !REVISION.test(baseHead.object.sha)
+    )
+      return fail('MERGE_GROUP_BASE_INVALID');
+    if (baseHead.object.sha !== group.baseSha)
+      return fail('MERGE_GROUP_BASE_NOT_CURRENT');
+
+    try {
+      const candidateOnBase = await this.github.compareCommits(
+        group.baseSha,
+        group.headSha,
+      );
+      if (candidateOnBase.status !== 'ahead')
+        return fail('MERGE_GROUP_CANDIDATE_NOT_DESCENDANT');
+    } catch {
+      return fail('MERGE_GROUP_STATE_UNAVAILABLE');
+    }
+
+    const membership = await this.mergeGroupMembership(group);
+    if (membership !== null) return fail(membership);
+
+    // Only a report for this exact synthetic candidate/base and configured
+    // target may authorize the group; a `dev` report is never reused.
+    const reports = this.store
+      .listReports()
+      .filter(
+        (record) =>
+          sameTarget(record.target, this.target()) &&
+          record.candidateRevision === group.headSha &&
+          record.baseRevision === group.baseSha,
+      );
+    if (reports.length === 0)
+      return fail('MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE');
+    if (reports.length > 1) return fail('MERGE_GROUP_REPORT_AMBIGUOUS');
+    const report = reports[0]!;
+    if (this.reportApprovalBlocker(report.report))
+      return fail('NON_PRODUCTION_REPORT');
+
+    // Exact state for the synthetic candidate and main base. A resolver that
+    // cannot derive inputs or build artifacts for this exact group commit
+    // fails closed instead of authorizing from the report alone.
+    const { current, reason: currentReason } = await this.resolveState(
+      group.headSha,
+      group.baseSha,
+      report.reportId,
     );
+    if (!current) return fail(currentReason ?? 'CURRENT_STATE_UNAVAILABLE');
+
+    let decision: PromotionDecision;
+    try {
+      decision = this.store.evaluatePromotion({
+        reportId: report.reportId,
+        nowMs,
+        current,
+      });
+    } catch (error) {
+      return fail(storeErrorReason(error).reason);
+    }
+    const withDecision = (
+      reason: string,
+      reasons: readonly string[],
+    ): PromotionEvaluation => ({
+      ...fail(reason, reasons),
+      report,
+      verificationStatus: decision.reportStatus,
+      decision,
+      // A refused gate is never rendered as approved, even when the stored
+      // decision still names an actor.
+      actor: null,
+    });
+    if (!decision.authorized)
+      return withDecision(decision.reason, decision.reasons);
+    if (!decision.actor)
+      return withDecision('APPROVER_MISSING', ['APPROVER_MISSING']);
+
+    const live = await this.liveApprovalRevalidation(decision);
+    if (live.length > 0) return withDecision(live[0]!, live);
+    const verified = await this.actorPermission(
+      decision.actor.numericId,
+      decision.actor.login,
+    );
+    if (!verified.ok || !verified.actor)
+      return withDecision(
+        verified.reasons[0] ?? 'APPROVER_UNAUTHORIZED',
+        verified.reasons,
+      );
+
+    const prerequisite = await this.evaluatePrerequisites(
+      group.headSha,
+      group.baseSha,
+      report.reportId,
+    );
+    if (prerequisite.unavailable)
+      return withDecision(prerequisite.unavailable, prerequisite.reasons);
+    if (prerequisite.failed)
+      return withDecision('PREREQUISITES_FAILED', prerequisite.reasons);
+
+    const base: PromotionEvaluation = {
+      ...this.mergeGroupFailure(group, nowMs, 'AUTHORIZED'),
+      report,
+      verificationStatus: decision.reportStatus,
+      decision,
+      actor: verified.actor,
+      prerequisites: prerequisite.items,
+    };
+    if (prerequisite.pending)
+      return this.downgradeEvaluation(
+        base,
+        'PREREQUISITES_PENDING',
+        prerequisite.reasons,
+        'in_progress',
+      );
+    return {
+      ...base,
+      ok: true,
+      gateStatus: 'success',
+      reason: 'AUTHORIZED',
+      reasons: [],
+    };
+  }
+
+  /**
+   * Publish a merge-group gate check on the independently resolved group head
+   * only. A success is re-evaluated from scratch under the serialized writer
+   * immediately before the write; refs, membership, approval and lease are
+   * then rechecked. Any movement, revocation or outage downgrades to failure.
+   * A lease lost after a success write is overwritten with a failure
+   * best-effort; this claims no atomicity.
+   */
+  private async publishMergeGroupResult(
+    group: {
+      headRef: string;
+      headSha: string;
+      baseRef: string;
+      baseSha: string;
+    },
+    nowMs: number,
+    evaluation: PromotionEvaluation,
+  ): Promise<PromotionGateResult> {
     const serialization: PromotionPublicationSerialization = this
       .publicationWriter
       ? 'enforced'
@@ -2044,14 +2188,27 @@ export class PromotionApp {
       published = await this.publicationWriter.serialize(async () => {
         if (!this.renewLease(lease)) return null;
         let effective = evaluation;
-        const membership = await this.mergeGroupMembership(group);
-        if (membership === 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE') {
-          effective = this.downgradeEvaluation(
-            effective,
-            'MERGE_GROUP_REVALIDATION_UNAVAILABLE',
+        if (evaluation.gateStatus === 'success') {
+          // A success must survive a complete fresh evaluation under the
+          // serialized writer, including report state and live approval.
+          const fresh = await this.evaluateMergeGroupCandidate(
+            group,
+            this.now(),
           );
-        } else if (membership !== null) {
-          effective = this.downgradeEvaluation(effective, membership);
+          effective =
+            fresh.gateStatus === 'success'
+              ? fresh
+              : this.downgradeEvaluation(fresh, fresh.reason, fresh.reasons);
+        } else {
+          const membership = await this.mergeGroupMembership(group);
+          if (membership === 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE') {
+            effective = this.downgradeEvaluation(
+              effective,
+              'MERGE_GROUP_REVALIDATION_UNAVAILABLE',
+            );
+          } else if (membership !== null) {
+            effective = this.downgradeEvaluation(effective, membership);
+          }
         }
         try {
           const base = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
@@ -2095,8 +2252,20 @@ export class PromotionApp {
             'CHECK_PUBLICATION_FAILED',
           );
         }
-        if (!this.renewLease(lease))
+        if (!this.renewLease(lease)) {
+          // The success check may already be remote. The lease is gone, so do
+          // not claim success: overwrite it with a failure best-effort.
           effective = this.downgradeEvaluation(effective, 'LEASE_LOST');
+          try {
+            check = await this.publishCheck(
+              effective,
+              group.headRef,
+              PROMOTION_BASE_BRANCH,
+            );
+          } catch {
+            check = null;
+          }
+        }
         return { evaluation: effective, check };
       });
     } catch {
@@ -2136,8 +2305,7 @@ export class PromotionApp {
       };
     return {
       ...published.evaluation,
-      ok: false,
-      gateStatus: 'failure',
+      ok: published.evaluation.gateStatus === 'success',
       dashboard: null,
       check: published.check,
       publicationSerialization: 'enforced',
@@ -2241,42 +2409,20 @@ export class PromotionApp {
       };
     }
 
-    // Require the exact current main head, not merely an ancestor of it.
-    // A queued PR identity alone cannot prove membership in this group.
-    let stateReason: string | null = null;
+    // Recompute the whole decision from live state. Membership and parent
+    // binding are necessary but not sufficient: an exact synthetic report and
+    // a live human approval for the group commit are still required.
+    let evaluation: PromotionEvaluation;
     try {
-      const baseHead = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
-      if (
-        baseHead.object.type !== 'commit' ||
-        !REVISION.test(baseHead.object.sha)
-      ) {
-        stateReason = 'MERGE_GROUP_BASE_INVALID';
-      } else if (baseHead.object.sha !== group.baseSha) {
-        stateReason = 'MERGE_GROUP_BASE_NOT_CURRENT';
-      } else {
-        const candidateOnBase = await this.github.compareCommits(
-          group.baseSha,
-          group.headSha,
-        );
-        if (candidateOnBase.status !== 'ahead')
-          stateReason = 'MERGE_GROUP_CANDIDATE_NOT_DESCENDANT';
-      }
+      evaluation = await this.evaluateMergeGroupCandidate(group, nowMs);
     } catch {
-      stateReason = 'MERGE_GROUP_STATE_UNAVAILABLE';
+      evaluation = this.mergeGroupFailure(
+        group,
+        nowMs,
+        'MERGE_GROUP_STATE_UNAVAILABLE',
+      );
     }
-    if (stateReason === null)
-      stateReason = await this.mergeGroupMembership(group);
-
-    // Membership can now be verified exactly, but no signed synthetic report
-    // or build exists for the merge-group commit; publication stays failure.
-    const gate = await this.publishMergeGroupFailure(
-      group,
-      nowMs,
-      stateReason ?? 'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
-      stateReason === null
-        ? ['MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE']
-        : ['MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE'],
-    );
+    const gate = await this.publishMergeGroupResult(group, nowMs, evaluation);
     return {
       status: recorded.recorded ? 'processed' : 'duplicate',
       deliveryId: delivery.deliveryId,

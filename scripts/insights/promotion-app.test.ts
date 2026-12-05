@@ -25,6 +25,7 @@ import type {
   GitHubRepositoryPermission,
 } from './promotion-github';
 import {
+  PROMOTION_ATTRIBUTION_VERSION,
   PromotionApp,
   parsePromotionApprovalCommand,
   promotionApprovalCommand,
@@ -41,6 +42,7 @@ import {
 import type { DerivedPromotionCandidateInputs } from './promotion-inputs';
 import {
   buildPromotionReport,
+  promotionReportDigest,
   signPromotionReport,
   type PromotionCurrentState,
   type PromotionReport,
@@ -859,8 +861,8 @@ describe('promotion webhook authentication', () => {
 });
 
 describe('promotion merge-group handling', () => {
-  function groupHarness() {
-    const h = harness();
+  function groupHarness(options: Parameters<typeof harness>[0] = {}) {
+    const h = harness(options);
     h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
     h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_B;
     h.github.pullRequest = pullRequest(CANDIDATE_A, BASE_B, '');
@@ -883,6 +885,78 @@ describe('promotion merge-group handling', () => {
       parents: [BASE_B, CANDIDATE_A],
     });
     return h;
+  }
+
+  function groupReportHarness(options: Parameters<typeof harness>[0] = {}) {
+    const h = groupHarness(options);
+    const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+    h.setCurrent(fixture.report);
+    h.store.appendReport(fixture.envelope, {
+      nowMs: NOW,
+      current: stateFrom(fixture.report),
+      expectedReportId: fixture.report.reportId,
+      expectedReportDigest: promotionReportDigest(fixture.report),
+    });
+    return { h, ...fixture };
+  }
+
+  function seedApproval(
+    h: Harness,
+    report: PromotionReport,
+    options: {
+      commentId?: number;
+      actorId?: number;
+      login?: string;
+      permission?: 'maintain' | 'admin';
+      body?: string;
+      approvedAtMs?: number;
+    } = {},
+  ) {
+    const commentId = options.commentId ?? 555;
+    const actorId = options.actorId ?? 1001;
+    const login = options.login ?? 'maintainer';
+    const approvedAtMs = options.approvedAtMs ?? NOW;
+    const body =
+      options.body ??
+      promotionApprovalCommand(
+        report.reportId,
+        report.reviewedRelevantInputFingerprint,
+      );
+    h.github.reviewComments.set(commentId, {
+      id: commentId,
+      body,
+      user: { id: actorId, login, type: 'User' },
+      createdAt: CREATED,
+      updatedAt: CREATED,
+      htmlUrl: `https://github.com/${REPOSITORY}/pull/${DASHBOARD}#issuecomment-${commentId}`,
+    });
+    const record = h.store.getReport(report.reportId)!;
+    return h.store.appendApproval(
+      {
+        approvalId: `ap-group-${commentId}`,
+        reportId: record.reportId,
+        reportDigest: record.reportDigest,
+        reviewedRelevantInputFingerprint:
+          record.reviewedRelevantInputFingerprint,
+        actor: {
+          numericId: actorId,
+          login,
+          permission: options.permission ?? 'maintain',
+          kind: 'user',
+        },
+        sourceCommentId: commentId,
+        commandDigest: sha256Hex(body),
+        approvedAtMs,
+        expiresAtMs: null,
+        attributionVersion: PROMOTION_ATTRIBUTION_VERSION,
+      },
+      {
+        nowMs: approvedAtMs,
+        current: stateFrom(report),
+        expectedReportId: record.reportId,
+        expectedReportDigest: record.reportDigest,
+      },
+    );
   }
 
   async function deliver(
@@ -1231,6 +1305,300 @@ describe('promotion merge-group handling', () => {
       h.github.checks.find((check) => check.headSha === CANDIDATE_A)
         ?.conclusion,
     ).toBe('success');
+  });
+
+  test('publishes success for an exact synthetic report and live approval', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    const result = await deliver(h, mergeGroupBody());
+
+    expect(result.status).toBe('processed');
+    expect(result.gate?.ok).toBe(true);
+    expect(result.gate?.gateStatus).toBe('success');
+    expect(result.gate?.reason).toBe('AUTHORIZED');
+    expect(result.gate?.candidateRevision).toBe(CANDIDATE_B);
+    expect(result.gate?.baseRevision).toBe(BASE_B);
+    expect(result.gate?.report?.reportId).toBe(report.reportId);
+    expect(result.gate?.verificationStatus).toBe('current');
+    expect(result.gate?.decision?.mode).toBe('direct');
+    expect(result.gate?.actor).toMatchObject({
+      numericId: 1001,
+      login: 'maintainer',
+      permission: 'maintain',
+      kind: 'user',
+    });
+    expect(result.gate?.prerequisites).toEqual([
+      { name: 'insights-verification', status: 'success' },
+      { name: 'compatibility', status: 'success' },
+    ]);
+    expect(result.gate?.check).toMatchObject({
+      headSha: CANDIDATE_B,
+      conclusion: 'success',
+    });
+    expect(result.gate?.dashboard).toBeNull();
+    const lastCheck = h.github.checkInputs.at(-1)!;
+    expect(lastCheck.headSha).toBe(CANDIDATE_B);
+    expect(lastCheck.conclusion).toBe('success');
+    expect(lastCheck.output?.text).toContain(
+      `Candidate: ${MERGE_GROUP_REF}@${CANDIDATE_B}`,
+    );
+    expect(
+      h.github.checks.filter((check) => check.headSha === CANDIDATE_A),
+    ).toEqual([]);
+    expect(h.github.comments).toEqual([]);
+  });
+
+  test('rejects a report for another candidate or base', async () => {
+    for (const [candidate, base] of [
+      [CANDIDATE_A, BASE_B],
+      [CANDIDATE_B, BASE_A],
+    ] as const) {
+      const h = groupHarness();
+      const fixture = signedReport(reportInput(candidate, base));
+      h.store.appendReport(fixture.envelope, {
+        nowMs: NOW,
+        current: stateFrom(fixture.report),
+        expectedReportId: fixture.report.reportId,
+        expectedReportDigest: promotionReportDigest(fixture.report),
+      });
+      seedApproval(h, fixture.report);
+      const result = await deliver(h, mergeGroupBody());
+      expect(result.gate?.ok).toBe(false);
+      expect(result.gate?.reason).toBe(
+        'MERGE_GROUP_MEMBERSHIP_VERIFIED_REPORT_UNAVAILABLE',
+      );
+      expect(result.gate?.check?.conclusion).toBe('failure');
+    }
+  });
+
+  test('rejects a nonproduction report for the group candidate', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    const record = h.store.getReport(report.reportId)!;
+    // Envelope verification normally refuses these reports outright. Simulate
+    // a legacy stored record to exercise the handler's independent gate.
+    h.store.listReports = () => [
+      {
+        ...record,
+        report: { ...record.report, intendedUse: 'controlled-test' },
+      },
+    ];
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('NON_PRODUCTION_REPORT');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails when main has moved past the report base', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_A;
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('MERGE_GROUP_BASE_NOT_CURRENT');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails if dev moves immediately before publication', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.github.headCallHook = (branch, call) => {
+      if (branch === PROMOTION_CANDIDATE_BRANCH && call === 2)
+        h.github.heads.dev = CANDIDATE_B;
+    };
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('MERGE_GROUP_NOT_QUEUED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails if the queue membership disappears before publication', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.github.queueCallHook = (call) => {
+      if (call === 2) h.github.mergeQueueEntries = [];
+    };
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('MERGE_GROUP_NOT_QUEUED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails if the queue ref moves immediately before publication', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.github.headCallHook = (branch, call) => {
+      if (branch === PROMOTION_BASE_BRANCH && call === 3)
+        h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_A;
+    };
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('MERGE_GROUP_STATE_CHANGED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails without an approval for the exact synthetic report', async () => {
+    const { h } = groupReportHarness();
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('NO_APPROVAL');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails when the exact build identity does not match current state', async () => {
+    let current: PromotionCurrentState | null = null;
+    const seen: Parameters<PromotionCurrentStateResolver>[0][] = [];
+    const h = groupHarness({
+      resolveCurrentState: (input) => {
+        seen.push(input);
+        return current;
+      },
+    });
+    const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+    h.store.appendReport(fixture.envelope, {
+      nowMs: NOW,
+      current: stateFrom(fixture.report),
+      expectedReportId: fixture.report.reportId,
+      expectedReportDigest: promotionReportDigest(fixture.report),
+    });
+    seedApproval(h, fixture.report);
+    current = {
+      ...stateFrom(fixture.report),
+      bundleSha256: 'e'.repeat(64),
+    };
+    const result = await deliver(h, mergeGroupBody());
+    expect(seen[0]).toMatchObject({
+      candidateRevision: CANDIDATE_B,
+      baseRevision: BASE_B,
+      reportId: fixture.report.reportId,
+    });
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('REPORT_VERIFICATION_FAILED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails when the live approval fingerprint no longer matches', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.github.reviewComments.get(555)!.body = promotionApprovalCommand(
+      report.reportId,
+      'f'.repeat(64),
+    );
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('APPROVAL_COMMENT_FINGERPRINT_MISMATCH');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails when the approver loses maintainer permission', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.github.permissions.set('maintainer', {
+      ...maintainerPermission(1001, 'maintainer'),
+      roleName: 'write',
+      userPermissions: {
+        admin: false,
+        maintain: false,
+        push: true,
+        triage: true,
+        pull: true,
+      },
+    });
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('APPROVER_NOT_MAINTAINER');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails when the approval is revoked before publication', async () => {
+    const { h, report } = groupReportHarness();
+    const approval = seedApproval(h, report);
+    h.store.revokeApproval({
+      revocationId: 'rv-group',
+      approvalId: approval.approvalId,
+      reason: 'withdrawn before publication',
+      revokedAtMs: NOW,
+      actor: { numericId: 1001, login: 'maintainer', kind: 'user' },
+    });
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('APPROVAL_REVOKED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails when the live approval comment is unavailable', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.github.reviewComments.delete(555);
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('APPROVAL_COMMENT_UNAVAILABLE');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails when prerequisites fail for the group head', async () => {
+    const seen: Parameters<PromotionPrerequisiteResolver>[0][] = [];
+    const { h, report } = groupReportHarness({
+      resolvePrerequisites: (input) => {
+        seen.push(input);
+        return [{ name: 'compatibility', status: 'failure' }];
+      },
+    });
+    seedApproval(h, report);
+    const result = await deliver(h, mergeGroupBody());
+    expect(seen[0]).toMatchObject({
+      candidateRevision: CANDIDATE_B,
+      baseRevision: BASE_B,
+      reportId: report.reportId,
+    });
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('PREREQUISITES_FAILED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails closed when exact group current state is unavailable', async () => {
+    const h = groupHarness({ resolveCurrentState: () => null });
+    const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+    h.store.appendReport(fixture.envelope, {
+      nowMs: NOW,
+      current: stateFrom(fixture.report),
+      expectedReportId: fixture.report.reportId,
+      expectedReportDigest: promotionReportDigest(fixture.report),
+    });
+    seedApproval(h, fixture.report);
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('CURRENT_STATE_UNAVAILABLE');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('does not claim success when the lease is lost after the check write', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    const delay = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    h.github.checkPublishGate = () => delay.promise;
+    h.github.checkPublishStarted = () => started.resolve();
+    const pending = deliver(
+      h,
+      mergeGroupBody(),
+      '66666666-2222-4333-8444-555555555555',
+    );
+    await started.promise;
+    const lease = h.store.getTargetLease({ ...TARGET })!;
+    h.store.releaseTargetLease({
+      target: { ...TARGET },
+      holderId: 'reconciler-test',
+      fencingToken: lease.fencingToken,
+      nowMs: NOW,
+    });
+    delay.resolve();
+    const result = await pending;
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.gateStatus).toBe('failure');
+    expect(result.gate?.reason).toBe('LEASE_LOST');
+    expect(h.github.checks).toHaveLength(1);
+    expect(h.github.checks[0]!.conclusion).toBe('failure');
   });
 });
 
