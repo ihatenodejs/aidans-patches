@@ -23,6 +23,7 @@ import type {
   GitHubCheckRunInput,
   GitHubComparison,
   GitHubIssueComment,
+  GitHubMergeQueueEntry,
   GitHubPullRequest,
   GitHubRepositoryPermission,
 } from './promotion-github';
@@ -180,7 +181,7 @@ class InMemoryPromotionGitHub implements PromotionGitHub {
     [PROMOTION_BASE_BRANCH, BASE],
   ]);
   readonly queueHeads = new Map<string, string>();
-  mergeQueueShas: string[] = [];
+  mergeQueueEntries: GitHubMergeQueueEntry[] = [];
   readonly permissions = new Map<string, GitHubRepositoryPermission>([
     [MAINTAINER_LOGIN, MAINTAINER_PERMISSION],
   ]);
@@ -225,8 +226,8 @@ class InMemoryPromotionGitHub implements PromotionGitHub {
     return { status: 'ahead', aheadBy: 1, behindBy: 0, totalCommits: 1 };
   }
 
-  async getMergeQueueEntryShas(_branch: string): Promise<readonly string[]> {
-    return [...this.mergeQueueShas];
+  async getMergeQueueEntries(): Promise<readonly GitHubMergeQueueEntry[]> {
+    return [...this.mergeQueueEntries];
   }
 
   async listPullRequests(query: {
@@ -799,15 +800,37 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
     };
     h.github.checks.push(priorCheck);
     h.github.queueHeads.set(MERGE_GROUP_REF, groupSha);
-    h.github.mergeQueueShas = [groupSha];
+    h.github.pullRequest = {
+      number: DASHBOARD,
+      state: 'open',
+      title: 'Promotion: dev → main',
+      body: '',
+      draft: false,
+      merged: false,
+      head: { ref: 'dev', sha: CANDIDATE, repository: REPOSITORY },
+      base: { ref: 'main', sha: BASE, repository: REPOSITORY },
+      user: { id: BOT_USER_ID, login: 'promotion-bot', type: 'Bot' },
+      htmlUrl: `https://github.com/${REPOSITORY}/pull/${DASHBOARD}`,
+      updatedAt: CREATED,
+    };
+    h.github.mergeQueueEntries = [
+      {
+        number: DASHBOARD,
+        state: 'OPEN',
+        headRef: 'dev',
+        headSha: CANDIDATE,
+        headRepository: REPOSITORY,
+        baseRef: 'main',
+        baseRepository: REPOSITORY,
+        repository: REPOSITORY,
+      },
+    ];
 
     const result = await deliverMergeGroup(h, groupSha, BASE);
     expect(result.status).toBe('processed');
     expect(result.gate?.ok).toBe(false);
     expect(result.gate?.gateStatus).toBe('failure');
-    expect(result.gate?.reason).toBe(
-      'MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE',
-    );
+    expect(result.gate?.reason).toBe('MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE');
     expect(result.gate?.candidateRevision).toBe(groupSha);
     expect(result.gate?.report).toBeNull();
     expect(result.gate?.decision).toBeNull();
@@ -827,5 +850,32 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
     });
     expect(h.github.dashboardWrites).toBe(0);
     expect(h.github.comments).toEqual([]);
+  });
+
+  test('rejects foreign and noncanonical queued pull requests', async () => {
+    for (const variant of ['foreign', 'noncanonical'] as const) {
+      const h = harness();
+      const groupSha = 'c'.repeat(40);
+      await h.github.ensurePromotionDashboard({
+        title: 'Promotion: dev → main',
+        body: '',
+      });
+      h.github.queueHeads.set(MERGE_GROUP_REF, groupSha);
+      h.github.mergeQueueEntries = [
+        {
+          number: variant === 'noncanonical' ? DASHBOARD + 1 : DASHBOARD,
+          state: 'OPEN',
+          headRef: 'dev',
+          headSha: CANDIDATE,
+          headRepository: variant === 'foreign' ? 'other/repo' : REPOSITORY,
+          baseRef: 'main',
+          baseRepository: REPOSITORY,
+          repository: REPOSITORY,
+        },
+      ];
+      const result = await deliverMergeGroup(h, groupSha, BASE);
+      expect(result.gate?.reasons).toContain('MERGE_GROUP_NOT_QUEUED');
+      expect(result.gate?.check?.conclusion).toBe('failure');
+    }
   });
 });

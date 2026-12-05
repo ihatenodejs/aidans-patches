@@ -1051,6 +1051,18 @@ export interface GitHubRef {
 /** Branch/queue refs share the exact Git ref response shape. */
 export type GitHubBranchRef = GitHubRef;
 
+/** Pull-request identity from a merge queue entry; this is not a group SHA. */
+export interface GitHubMergeQueueEntry {
+  number: number;
+  state: string;
+  headRef: string;
+  headSha: string;
+  headRepository: string;
+  baseRef: string;
+  baseRepository: string;
+  repository: string;
+}
+
 function parseRef(value: unknown): GitHubRef {
   const ref = record(value, 'git reference');
   const object = record(ref.object, 'git reference object');
@@ -1833,14 +1845,14 @@ export class GitHubPromotionClient {
   }
 
   /**
-   * Exact synthetic commit SHAs currently enqueued for a base branch.
-   *
-   * Merge-group membership is not available from the REST ref endpoint: a
-   * stale queue ref or a webhook payload alone is not proof of membership.
+   * Read every queue entry without deduplicating it. A queue entry's pull
+   * request identifies its source, not the synthetic merge-group commit.
    */
-  async getMergeQueueEntryShas(branch: string): Promise<readonly string[]> {
+  async getMergeQueueEntries(
+    branch: string,
+  ): Promise<readonly GitHubMergeQueueEntry[]> {
     const base = normalizeBranch(branch, 'Merge queue branch');
-    const shas = new Set<string>();
+    const result: GitHubMergeQueueEntry[] = [];
     let cursor: string | null = null;
     for (let page = 0; page < MERGE_QUEUE_MAX_PAGES; page += 1) {
       const data = record(
@@ -1849,7 +1861,14 @@ export class GitHubPromotionClient {
             repository(owner: $owner, name: $name) {
               mergeQueue(branch: $branch) {
                 entries(first: 100, after: $cursor) {
-                  nodes { headCommit { oid } }
+                  nodes {
+                    pullRequest {
+                      number state headRefName headRefOid baseRefName
+                      headRepository { nameWithOwner }
+                      baseRepository { nameWithOwner }
+                      repository { nameWithOwner }
+                    }
+                  }
                   pageInfo { hasNextPage endCursor }
                 }
               }
@@ -1866,19 +1885,45 @@ export class GitHubPromotionClient {
       );
       const repository = record(data.repository, 'graphql repository');
       const mergeQueue = repository.mergeQueue;
-      if (mergeQueue === undefined || mergeQueue === null) return [...shas];
+      if (mergeQueue === null || mergeQueue === undefined)
+        throw new GitHubProtocolError('merge queue unavailable');
       const entries = record(
         record(mergeQueue, 'merge queue').entries,
         'merge queue entries',
       );
-      const nodes = arrayField(entries, 'nodes', 'merge queue entries');
-      for (const node of nodes) {
-        const entry = record(node, 'merge queue entry');
-        const commit = record(entry.headCommit, 'merge queue head commit');
-        shas.add(shaField(commit, 'oid', 'merge queue head commit'));
+      for (const node of arrayField(entries, 'nodes', 'merge queue entries')) {
+        const pr = record(
+          record(node, 'merge queue entry').pullRequest,
+          'queued pull request',
+        );
+        const repoName = (value: unknown) =>
+          nonEmptyStringField(
+            record(value, 'queued pull request repository'),
+            'nameWithOwner',
+            'queued pull request repository',
+          );
+        result.push({
+          number: integerField(pr, 'number', 'queued pull request'),
+          state: nonEmptyStringField(pr, 'state', 'queued pull request'),
+          headRef: nonEmptyStringField(
+            pr,
+            'headRefName',
+            'queued pull request',
+          ),
+          headSha: shaField(pr, 'headRefOid', 'queued pull request'),
+          headRepository: repoName(pr.headRepository),
+          baseRef: nonEmptyStringField(
+            pr,
+            'baseRefName',
+            'queued pull request',
+          ),
+          baseRepository: repoName(pr.baseRepository),
+          repository: repoName(pr.repository),
+        });
       }
       const pageInfo = record(entries.pageInfo, 'merge queue page info');
-      if (pageInfo.hasNextPage !== true) return [...shas];
+      if (!booleanField(pageInfo, 'hasNextPage', 'merge queue page info'))
+        return result;
       const endCursor = pageInfo.endCursor;
       if (
         typeof endCursor !== 'string' ||
@@ -1888,8 +1933,6 @@ export class GitHubPromotionClient {
         throw new GitHubProtocolError('merge queue pagination');
       cursor = endCursor;
     }
-    // A queue beyond the cap is not fully verified; never under-report
-    // membership by silently returning a partial prefix.
     throw new GitHubProtocolError('merge queue pagination');
   }
 

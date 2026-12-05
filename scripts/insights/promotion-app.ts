@@ -42,6 +42,7 @@ import type {
   GitHubCheckRunInput,
   GitHubComparison,
   GitHubIssueComment,
+  GitHubMergeQueueEntry,
   GitHubPullRequest,
   GitHubRepositoryPermission,
   HeaderSource,
@@ -209,8 +210,10 @@ export interface PromotionGitHub {
   /** Resolve one fully qualified ref; queue refs are not branches. */
   getRef(ref: string): Promise<GitHubBranchRef>;
   compareCommits(base: string, head: string): Promise<GitHubComparison>;
-  /** Exact synthetic commit SHAs currently enqueued for a base branch. */
-  getMergeQueueEntryShas(branch: string): Promise<readonly string[]>;
+  /** Missing capability means queue membership cannot be verified. */
+  getMergeQueueEntries?(
+    branch: string,
+  ): Promise<readonly GitHubMergeQueueEntry[]>;
   listPullRequests(query: {
     state?: 'open' | 'closed' | 'all';
     head?: string;
@@ -1875,6 +1878,51 @@ export class PromotionApp {
     return { approvalId, created: true, reason: null };
   }
 
+  /**
+   * Verify the sole queued PR against the canonical dashboard and live dev.
+   * GitHub's queue entry identifies a PR, not which synthetic group ref
+   * contains it, so even a matching entry leaves group membership unverified.
+   */
+  private async mergeGroupMembership(): Promise<string> {
+    if (!this.github.getMergeQueueEntries)
+      return 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE';
+    try {
+      const entries = await this.github.getMergeQueueEntries(
+        PROMOTION_BASE_BRANCH,
+      );
+      const dashboard = await this.dashboardPullRequest();
+      const dev = await this.github.getBranchHead(PROMOTION_CANDIDATE_BRANCH);
+      const entry = entries[0];
+      if (
+        entries.length !== 1 ||
+        !entry ||
+        !dashboard ||
+        entry.number !== dashboard.number ||
+        entry.state !== 'OPEN' ||
+        dashboard.state !== 'open' ||
+        dashboard.merged ||
+        entry.repository.toLowerCase() !== this.repository.toLowerCase() ||
+        entry.headRepository.toLowerCase() !== this.repository.toLowerCase() ||
+        entry.baseRepository.toLowerCase() !== this.repository.toLowerCase() ||
+        dashboard.head.repository?.toLowerCase() !==
+          this.repository.toLowerCase() ||
+        dashboard.base.repository?.toLowerCase() !==
+          this.repository.toLowerCase() ||
+        entry.headRef !== PROMOTION_CANDIDATE_BRANCH ||
+        entry.baseRef !== PROMOTION_BASE_BRANCH ||
+        dashboard.head.ref !== PROMOTION_CANDIDATE_BRANCH ||
+        dashboard.base.ref !== PROMOTION_BASE_BRANCH ||
+        dev.object.type !== 'commit' ||
+        entry.headSha !== dev.object.sha ||
+        dashboard.head.sha !== dev.object.sha
+      )
+        return 'MERGE_GROUP_NOT_QUEUED';
+      return 'MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE';
+    } catch {
+      return 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE';
+    }
+  }
+
   private mergeGroupFailure(
     group: {
       headRef: string;
@@ -1971,20 +2019,16 @@ export class PromotionApp {
       published = await this.publicationWriter.serialize(async () => {
         if (!this.renewLease(lease)) return null;
         let effective = evaluation;
-        try {
-          const entries = await this.github.getMergeQueueEntryShas(
-            PROMOTION_BASE_BRANCH,
-          );
-          if (!entries.includes(group.headSha)) {
-            effective = this.downgradeEvaluation(
-              effective,
-              'MERGE_GROUP_STATE_CHANGED',
-            );
-          }
-        } catch {
+        const membership = await this.mergeGroupMembership();
+        if (membership === 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE') {
           effective = this.downgradeEvaluation(
             effective,
             'MERGE_GROUP_REVALIDATION_UNAVAILABLE',
+          );
+        } else if (membership !== 'MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE') {
+          effective = this.downgradeEvaluation(
+            effective,
+            'MERGE_GROUP_STATE_CHANGED',
           );
         }
         try {
@@ -2176,7 +2220,7 @@ export class PromotionApp {
     }
 
     // Require the exact current main head, not merely an ancestor of it.
-    // Then check that the synthetic head descends from that base and is queued.
+    // A queued PR identity alone cannot prove membership in this group.
     let stateReason: string | null = null;
     try {
       const baseHead = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
@@ -2198,25 +2242,13 @@ export class PromotionApp {
     } catch {
       stateReason = 'MERGE_GROUP_STATE_UNAVAILABLE';
     }
-    if (stateReason === null) {
-      try {
-        const entries = await this.github.getMergeQueueEntryShas(
-          PROMOTION_BASE_BRANCH,
-        );
-        if (!entries.includes(group.headSha))
-          stateReason = 'MERGE_GROUP_NOT_QUEUED';
-      } catch {
-        stateReason = 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE';
-      }
-    }
+    if (stateReason === null) stateReason = await this.mergeGroupMembership();
 
     const gate = await this.publishMergeGroupFailure(
       group,
       nowMs,
-      stateReason ?? 'MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE',
-      stateReason === null
-        ? []
-        : ['MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE'],
+      stateReason,
+      ['MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE'],
     );
     return {
       status: recorded.recorded ? 'processed' : 'duplicate',

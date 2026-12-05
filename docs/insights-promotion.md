@@ -284,6 +284,12 @@ Base mode checks the pinned base ref but does not independently recompute the
 base dataset binding. Existing installations must supply a base package before
 production report ingestion or current-state revalidation can succeed.
 
+The Git producer resolver accepts an independently supplied base artifact with
+explicit target and base-revision pins. It verifies the artifact and current
+base ref before exposing defensive copies to the report producer. Enrollment
+keys must come from protected operator configuration; caller-supplied keys are
+not independently trusted.
+
 ### Promotion coverage and review dispatch
 
 The producer can bind one advisory review to an exact target set enumerated
@@ -388,10 +394,10 @@ carry-forward comparison are required after expiry.
 Controlled merge-group derivation can pin a synthetic queue ref and exact
 candidate, `main` base and `dev` source revisions. It rechecks the refs after
 reading and signing and requires a build attested to the synthetic candidate.
-This does not authenticate canonical single-PR queue membership: real-approval
-production refuses with `QUEUE_MEMBERSHIP_UNVERIFIED`, and the webhook
-controller publishes failure for merge groups. No merge-time success path is
-enabled.
+The controller can verify a sole canonical `dev` → `main` pull request in the
+queue, but it cannot independently bind that entry to the synthetic group.
+Real-approval production therefore refuses with `QUEUE_MEMBERSHIP_UNVERIFIED`,
+and the webhook controller publishes failure for merge groups.
 
 ## Required external protections
 
@@ -400,12 +406,12 @@ These are **not applied** by this code and cannot be verified from a checkout:
 - A strict up-to-date branch protection rule or ruleset on `main` that requires
   the exact check `Insights Promotion Gate` for direct branch updates. Do **not**
   require it for merge-group SHAs yet: authenticated merge-group deliveries
-  currently fail closed because exact synthetic-candidate derivation is
-  unavailable. The dashboard renders the requirement because periodic
-  revalidation and the controller do not replace it.
+  currently fail closed because canonical PR-to-group binding and exact
+  approval-eligible report derivation are unavailable. Periodic revalidation
+  and the controller do not replace the required check.
 - The App permissions above and an installation limited to the one repository.
-  This App is installed with those permissions; the webhook is inactive and is
-  not connected to a deployed endpoint.
+  The App is installed with those permissions. Its webhook is not connected to
+  a deployed endpoint; its current active status has not been verified.
 - Secret custody for the App private key, webhook secret, producer private key
   and enrollment file; environment protection with required reviewers for any
   deployment that could publish or deploy.

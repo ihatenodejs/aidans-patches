@@ -588,7 +588,20 @@ describe('REST transport', () => {
     });
   });
 
-  test('reads and deduplicates every merge-queue page', async () => {
+  const queuedPullRequest = (number: number, sha: string) => ({
+    pullRequest: {
+      number,
+      state: 'OPEN',
+      headRefName: 'dev',
+      headRefOid: sha,
+      baseRefName: 'main',
+      headRepository: { nameWithOwner: repository },
+      baseRepository: { nameWithOwner: repository },
+      repository: { nameWithOwner: repository },
+    },
+  });
+
+  test('reads every merge-queue entry without deduplicating', async () => {
     let graphqlCalls = 0;
     const h = harness((call) => {
       if (call.method !== 'POST' || call.url !== `${GITHUB_API_ORIGIN}/graphql`)
@@ -596,6 +609,7 @@ describe('REST transport', () => {
       graphqlCalls += 1;
       expect(authorizationBearer(call)).toBe(validToken);
       const body = JSON.parse(call.body ?? '{}') as {
+        query: string;
         variables: {
           owner: string;
           name: string;
@@ -603,6 +617,9 @@ describe('REST transport', () => {
           cursor?: string;
         };
       };
+      expect(body.query).toContain('pullRequest');
+      expect(body.query).toContain('headRefOid');
+      expect(body.query).not.toContain('headCommit');
       expect(body.variables.owner).toBe('owner');
       expect(body.variables.name).toBe('repo');
       expect(body.variables.branch).toBe('main');
@@ -613,7 +630,7 @@ describe('REST transport', () => {
             repository: {
               mergeQueue: {
                 entries: {
-                  nodes: [{ headCommit: { oid: headSha } }],
+                  nodes: [queuedPullRequest(7, headSha)],
                   pageInfo: { hasNextPage: true, endCursor: 'page-2' },
                 },
               },
@@ -629,8 +646,8 @@ describe('REST transport', () => {
               mergeQueue: {
                 entries: {
                   nodes: [
-                    { headCommit: { oid: otherSha } },
-                    { headCommit: { oid: headSha } },
+                    queuedPullRequest(8, otherSha),
+                    queuedPullRequest(7, headSha),
                   ],
                   pageInfo: { hasNextPage: false, endCursor: null },
                 },
@@ -644,19 +661,55 @@ describe('REST transport', () => {
       });
     });
 
-    expect(await h.client.getMergeQueueEntryShas('main')).toEqual([
-      headSha,
-      otherSha,
+    const entries = await h.client.getMergeQueueEntries('main');
+    expect(entries.map((entry) => [entry.number, entry.headSha])).toEqual([
+      [7, headSha],
+      [8, otherSha],
+      [7, headSha],
     ]);
-    expect(await h.client.getMergeQueueEntryShas('main')).toEqual([]);
+    expect(entries[0]).toMatchObject({
+      state: 'OPEN',
+      headRef: 'dev',
+      baseRef: 'main',
+      headRepository: repository,
+      baseRepository: repository,
+      repository,
+    });
+    expect(
+      await rejection(h.client.getMergeQueueEntries('main')),
+    ).toBeInstanceOf(GitHubProtocolError);
 
     const degraded = harness(() =>
       responseJson({ errors: [{ message: 'unavailable' }] }),
     );
-    const error = await rejection(
-      degraded.client.getMergeQueueEntryShas('main'),
-    );
+    const error = await rejection(degraded.client.getMergeQueueEntries('main'));
     if (!(error instanceof GitHubProtocolError)) throw error;
+  });
+
+  test('rejects incomplete queued pull request identity', async () => {
+    const h = harness((call) => {
+      if (call.url !== `${GITHUB_API_ORIGIN}/graphql`) return undefined;
+      const entry = queuedPullRequest(7, headSha);
+      return responseJson({
+        data: {
+          repository: {
+            mergeQueue: {
+              entries: {
+                nodes: [
+                  {
+                    pullRequest: { ...entry.pullRequest, headRepository: null },
+                  },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      });
+    });
+    expect(
+      await rejection(h.client.getMergeQueueEntries('main')),
+    ).toBeInstanceOf(GitHubProtocolError);
   });
 
   test('fails closed instead of returning a truncated merge queue', async () => {
@@ -670,7 +723,7 @@ describe('REST transport', () => {
           repository: {
             mergeQueue: {
               entries: {
-                nodes: [{ headCommit: { oid: headSha } }],
+                nodes: [queuedPullRequest(7, headSha)],
                 pageInfo: { hasNextPage: true, endCursor: `page-${page}` },
               },
             },
@@ -678,7 +731,7 @@ describe('REST transport', () => {
         },
       });
     });
-    const error = await rejection(h.client.getMergeQueueEntryShas('main'));
+    const error = await rejection(h.client.getMergeQueueEntries('main'));
     if (!(error instanceof GitHubProtocolError)) throw error;
     expect(page).toBe(20);
   });

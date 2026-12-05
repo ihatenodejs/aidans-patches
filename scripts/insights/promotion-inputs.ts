@@ -1284,11 +1284,19 @@ export function derivePromotionCandidateInputs(
   });
 }
 
+/** Independently supplied base build and its trusted target and revision pins. */
+export interface PromotionBaseBuildArtifacts {
+  readonly artifacts: PromotionBuildArtifactInput;
+  readonly expectedTarget: PromotionTarget;
+  readonly expectedBaseRevision: string;
+}
+
 /** Read-only laptop/filesystem resolver for the pure producer contract. */
 export function createGitPromotionProducerResolver(
   repositoryRoot: string,
   repository: string,
   buildArtifacts?: PromotionBuildArtifactInput,
+  baseBuild?: PromotionBaseBuildArtifacts,
 ): PromotionProducerResolver {
   const root = assertRepositoryRoot(nonEmpty(repositoryRoot, 'repositoryRoot'));
   const name = nonEmpty(repository, 'repository');
@@ -1307,10 +1315,36 @@ export function createGitPromotionProducerResolver(
         storedBuild.statement.candidateRevision,
       )
     : undefined;
+  const storedBase = baseBuild
+    ? structuredClone(baseBuild.artifacts)
+    : undefined;
+  if (baseBuild) {
+    if (baseBuild.expectedTarget.repository !== name)
+      fail('BUNDLE_INVALID', 'base build target does not match resolver');
+    if (
+      resolveBranch(root, baseBuild.expectedTarget.baseBranch) !==
+      baseBuild.expectedBaseRevision
+    )
+      fail('REF_MOVED', 'base build revision does not match the base branch');
+    verifyPromotionBuildArtifacts({
+      ...storedBase!,
+      expectedTarget: baseBuild.expectedTarget,
+      expectedCandidateRevision: baseBuild.expectedBaseRevision,
+    });
+    if (storedBuild)
+      verifyPromotionBuildArtifacts({
+        ...storedBuild,
+        expectedTarget: baseBuild.expectedTarget,
+        expectedCandidateRevision: storedBuild.statement.candidateRevision,
+      });
+  }
   return {
     repository: name,
     ...(storedBuild
       ? { readBuildArtifacts: () => structuredClone(storedBuild) }
+      : {}),
+    ...(storedBase
+      ? { readBaseBuildArtifacts: () => structuredClone(storedBase) }
       : {}),
     resolveBranch(branch) {
       return resolveBranch(root, branch);

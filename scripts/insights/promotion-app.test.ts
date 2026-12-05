@@ -19,6 +19,7 @@ import type {
   GitHubCheckRun,
   GitHubCheckRunInput,
   GitHubIssueComment,
+  GitHubMergeQueueEntry,
   GitHubPullRequest,
   GitHubRepositoryPermission,
 } from './promotion-github';
@@ -235,7 +236,7 @@ class FakeGitHub {
     [PROMOTION_BASE_BRANCH]: BASE_A,
   };
   queueHeads: Record<string, string> = {};
-  mergeQueueShas: string[] = [];
+  mergeQueueEntries: GitHubMergeQueueEntry[] = [];
   compareFailuresRemaining = 0;
   queueFailure = false;
   queueCallHook: ((call: number) => void) | null = null;
@@ -303,10 +304,10 @@ class FakeGitHub {
     return { status: 'ahead', aheadBy: 1, behindBy: 0, totalCommits: 1 };
   }
 
-  async getMergeQueueEntryShas(_branch: string) {
+  async getMergeQueueEntries(_branch: string) {
     this.queueCallHook?.(++this.queueCalls);
     if (this.queueFailure) throw new Error('merge queue unavailable');
-    return [...this.mergeQueueShas];
+    return [...this.mergeQueueEntries];
   }
 
   async listPullRequests(query: {
@@ -850,7 +851,19 @@ describe('promotion merge-group handling', () => {
     const h = harness();
     h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
     h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_B;
-    h.github.mergeQueueShas = [CANDIDATE_B];
+    h.github.pullRequest = pullRequest(CANDIDATE_A, BASE_B, '');
+    h.github.mergeQueueEntries = [
+      {
+        number: DASHBOARD,
+        state: 'OPEN',
+        headRef: 'dev',
+        headSha: CANDIDATE_A,
+        headRepository: REPOSITORY,
+        baseRef: 'main',
+        baseRepository: REPOSITORY,
+        repository: REPOSITORY,
+      },
+    ];
     return h;
   }
 
@@ -873,9 +886,7 @@ describe('promotion merge-group handling', () => {
     expect(result.status).toBe('processed');
     expect(result.gate?.ok).toBe(false);
     expect(result.gate?.gateStatus).toBe('failure');
-    expect(result.gate?.reason).toBe(
-      'MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE',
-    );
+    expect(result.gate?.reason).toBe('MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE');
     expect(result.gate?.candidateRevision).toBe(CANDIDATE_B);
     expect(result.gate?.baseRevision).toBe(BASE_B);
     expect(result.gate?.report).toBeNull();
@@ -990,7 +1001,7 @@ describe('promotion merge-group handling', () => {
   test('rechecks queue membership after initially finding the group', async () => {
     const h = groupHarness();
     h.github.queueCallHook = (call) => {
-      if (call === 2) h.github.mergeQueueShas = [];
+      if (call === 2) h.github.mergeQueueEntries = [];
     };
     const result = await deliver(h, mergeGroupBody());
     expect(result.gate?.reason).toBe('MERGE_GROUP_STATE_CHANGED');
@@ -1000,7 +1011,7 @@ describe('promotion merge-group handling', () => {
 
   test('fails closed without exact queue membership but still publishes failure', async () => {
     const h = groupHarness();
-    h.github.mergeQueueShas = [];
+    h.github.mergeQueueEntries = [];
     const result = await deliver(h, mergeGroupBody());
     expect(result.status).toBe('processed');
     expect(result.gate?.gateStatus).toBe('failure');
@@ -1008,6 +1019,56 @@ describe('promotion merge-group handling', () => {
     expect(result.gate?.reasons).toContain('MERGE_GROUP_NOT_QUEUED');
     expect(result.gate?.check?.conclusion).toBe('failure');
     expect(h.store.listEventDeliveries()).toHaveLength(1);
+  });
+
+  test('rejects other PRs, repositories, extra entries, and moved dev', async () => {
+    for (const variant of [
+      'pr',
+      'repository',
+      'head-repository',
+      'base-repository',
+      'extra',
+      'dev',
+    ] as const) {
+      const h = groupHarness();
+      const entry = h.github.mergeQueueEntries[0]!;
+      if (variant === 'pr') entry.number += 1;
+      if (variant === 'repository') entry.repository = 'other/repo';
+      if (variant === 'head-repository') entry.headRepository = 'other/repo';
+      if (variant === 'base-repository') entry.baseRepository = 'other/repo';
+      if (variant === 'extra') h.github.mergeQueueEntries.push({ ...entry });
+      if (variant === 'dev') h.github.heads.dev = CANDIDATE_B;
+      const result = await deliver(h, mergeGroupBody());
+      expect(result.gate?.reasons).toContain('MERGE_GROUP_NOT_QUEUED');
+      expect(result.gate?.check?.conclusion).toBe('failure');
+    }
+  });
+
+  test('rechecks live dev before publishing', async () => {
+    const h = groupHarness();
+    h.github.headCallHook = (branch, call) => {
+      if (branch === PROMOTION_CANDIDATE_BRANCH && call === 2)
+        h.github.heads.dev = CANDIDATE_B;
+    };
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.reason).toBe('MERGE_GROUP_STATE_CHANGED');
+    expect(result.gate?.reasons).toContain(
+      'MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE',
+    );
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails closed when the transport has no membership capability', async () => {
+    const h = groupHarness();
+    Object.defineProperty(h.github, 'getMergeQueueEntries', {
+      value: undefined,
+    });
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.reasons).toContain(
+      'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
+    );
+    expect(result.gate?.reason).toBe('MERGE_GROUP_REVALIDATION_UNAVAILABLE');
+    expect(result.gate?.check?.conclusion).toBe('failure');
   });
 
   test('does not trust the event when base or membership lookups fail', async () => {
@@ -1047,12 +1108,21 @@ describe('promotion merge-group handling', () => {
 
     h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
     h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_B;
-    h.github.mergeQueueShas = [CANDIDATE_B];
+    h.github.mergeQueueEntries = [
+      {
+        number: DASHBOARD,
+        state: 'OPEN',
+        headRef: 'dev',
+        headSha: CANDIDATE_A,
+        headRepository: REPOSITORY,
+        baseRef: 'main',
+        baseRepository: REPOSITORY,
+        repository: REPOSITORY,
+      },
+    ];
     const result = await deliver(h, mergeGroupBody());
     expect(result.gate?.ok).toBe(false);
-    expect(result.gate?.reason).toBe(
-      'MERGE_GROUP_CANDIDATE_DERIVATION_UNAVAILABLE',
-    );
+    expect(result.gate?.reason).toBe('MERGE_GROUP_MEMBERSHIP_UNVERIFIABLE');
     expect(
       h.github.checks.find((check) => check.headSha === CANDIDATE_B)
         ?.conclusion,
