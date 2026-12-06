@@ -68,7 +68,13 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
 });
 
-function fixture(options: { git?: boolean; manifestAtBase?: boolean } = {}) {
+function fixture(
+  options: {
+    git?: boolean;
+    manifestAtBase?: boolean;
+    preBaseline?: boolean;
+  } = {},
+) {
   const root = mkdtempSync(
     join(realpathSync(tmpdir()), 'insights-ci-inventory-'),
   );
@@ -199,9 +205,18 @@ function fixture(options: { git?: boolean; manifestAtBase?: boolean } = {}) {
     git('config', 'user.email', 'fixture@example.invalid');
     git('config', 'user.name', 'Fixture');
     git('config', 'commit.gpgsign', 'false');
-    git('add', '-A');
-    git('commit', '-qm', 'base');
-    base = git('rev-parse', 'HEAD').stdout.trim();
+    if (options.preBaseline) {
+      // The base tree predates the dataset: the empty commit contains
+      // neither the manifest nor the dataset directory.
+      git('commit', '-q', '--allow-empty', '-m', 'pre-baseline');
+      base = git('rev-parse', 'HEAD').stdout.trim();
+      git('add', '-A');
+      git('commit', '-qm', 'dataset introduced');
+    } else {
+      git('add', '-A');
+      git('commit', '-qm', 'base');
+      base = git('rev-parse', 'HEAD').stdout.trim();
+    }
   }
   const run = (...args: string[]) =>
     spawnSync(
@@ -225,7 +240,7 @@ function fixture(options: { git?: boolean; manifestAtBase?: boolean } = {}) {
         },
       },
     );
-  return { root, metadata, baseMetadata, put, run, manifest, base };
+  return { root, metadata, baseMetadata, put, run, manifest, base, git };
 }
 
 function snapshot(root: string): Record<string, string> {
@@ -572,6 +587,8 @@ describe('CI changed-target enforcement', () => {
     expect(result.status).toBe(0);
     const output = JSON.parse(result.stdout);
     expect(output.enforcement.ok).toBe(true);
+    expect(output.enforcement.skipped).toBeNull();
+    expect(output.enforcement.warnings).toEqual([]);
     expect(output.enforcement.changedTargets).toEqual([]);
     expect(output.warningStageBlockingErrors).toBe(0);
     expect(output.report.diagnostics).toContainEqual(
@@ -609,11 +626,14 @@ describe('CI changed-target enforcement', () => {
     expect(JSON.parse(result.stdout).enforcement.changedTargets).toEqual([]);
   });
 
-  test('fails closed when the base manifest is missing', () => {
-    const { run, manifest, base, baseMetadata } = fixture({
+  test('fails closed when the base has the dataset but no manifest', () => {
+    const { git, run, manifest, base, baseMetadata } = fixture({
       git: true,
       manifestAtBase: false,
     });
+    expect(
+      git('ls-tree', '--full-tree', base!, '--', 'dataset').stdout,
+    ).not.toBe('');
     manifest([manifestTarget()]);
     const result = run(
       '--enforce-changed',
@@ -630,6 +650,8 @@ describe('CI changed-target enforcement', () => {
     expect(result.status).toBe(1);
     const output = JSON.parse(result.stdout);
     expect(output.enforcement.ok).toBe(false);
+    expect(output.enforcement.skipped).toBeNull();
+    expect(output.enforcement.warnings).toEqual([]);
     expect(output.enforcement.changedTargets).toEqual([]);
     expect(output.enforcement.diagnostics).toContainEqual(
       expect.objectContaining({
@@ -637,6 +659,73 @@ describe('CI changed-target enforcement', () => {
         targetId: null,
         packageName: null,
         version: null,
+      }),
+    );
+  });
+
+  test('warns and skips enforcement when the base predates the dataset', () => {
+    const { git, run, base, baseMetadata } = fixture({
+      git: true,
+      preBaseline: true,
+    });
+    expect(git('ls-tree', '--full-tree', base!, '--', 'dataset').stdout).toBe(
+      '',
+    );
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      base!,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      base!,
+      '--channel',
+      'stable',
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.stage).toBe('changed-target-enforcement');
+    expect(output.enforcement.ok).toBe(true);
+    expect(output.enforcement.blocking).toBe(0);
+    expect(output.enforcement.skipped).toBe('pre-baseline-introduction');
+    expect(output.enforcement.diagnostics).toEqual([]);
+    expect(output.enforcement.changedTargets).toEqual([]);
+    expect(output.enforcement.warnings).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_PRE_BASELINE',
+        message: expect.stringContaining('predates the insights dataset'),
+      }),
+    );
+  });
+
+  test('fails closed when the base manifest is malformed', () => {
+    const { git, run, put, manifest, baseMetadata } = fixture({ git: true });
+    put('dataset/historical/backfill-manifest.json', '{');
+    git('add', '-A');
+    git('commit', '-qm', 'malformed manifest');
+    const brokenBase = git('rev-parse', 'HEAD').stdout.trim();
+    manifest([manifestTarget()]);
+    const result = run(
+      '--enforce-changed',
+      '--base',
+      brokenBase,
+      '--base-metadata',
+      baseMetadata,
+      '--base-metadata-revision',
+      brokenBase,
+      '--channel',
+      'stable',
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    const output = JSON.parse(result.stdout);
+    expect(output.enforcement.ok).toBe(false);
+    expect(output.enforcement.skipped).toBeNull();
+    expect(output.enforcement.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'INS_ENFORCE_MANIFEST_INVALID',
+        targetId: null,
       }),
     );
   });

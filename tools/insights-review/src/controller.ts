@@ -6,6 +6,7 @@
 // pumps the next claim; there is no polling, no scheduler loop and no timer.
 
 import { createHash } from 'node:crypto';
+import { outputContractViolation } from './outputs';
 import { isReady, isTerminalState, orderTasks } from './scheduler';
 import type { ClaimFilter, StorageExtensions } from './storage';
 import type {
@@ -308,6 +309,17 @@ function normalizeValidated(validated: ValidatedOutput):
       validationFailed: true,
       status: 'missing-required-field',
       reasons: ['validator reported valid but returned no output'],
+    };
+  }
+  // Defense in depth: an injected validator must never be able to mark a
+  // vacuous, duplicate, or blank proposal acceptable. The same contract check
+  // is authoritative inside validateWorkerOutput.
+  const contractIssue = outputContractViolation(validated.output);
+  if (contractIssue !== null) {
+    return {
+      validationFailed: true,
+      status: contractIssue.status,
+      reasons: [contractIssue.reason],
     };
   }
   return validated;

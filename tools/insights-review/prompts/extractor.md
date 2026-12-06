@@ -36,6 +36,31 @@ You receive a JSON packet with:
 5. Return exactly one JSON object conforming to `output-schema.md`. No prose
    outside the JSON, no markdown fences, no tool-call syntax.
 
+## Output contract
+
+The JSON fields are the whole contract. Do not rely on keywords, labels, or
+prose conventions to signal validity. The validator rejects, before review:
+
+- an `observation-proposal` or `coverage-proposal` with zero proposals (those
+  kinds require at least one proposal);
+- any proposal whose `document` is empty, partial, or leaves out the records it
+  asserts;
+- duplicate proposals with the same `documentKind` and semantically identical
+  `document`, even when their evidence lists differ;
+- duplicate records inside a document;
+- duplicate evidence IDs within the same evidence list;
+- a proposal-bearing kind whose proposal cites no evidence ID;
+- a `no-impact-proposal` or `no-change` without non-empty top-level
+  `evidenceIds`;
+- a `no-impact-proposal` without a concrete evidence-linked explanation in
+  `notes`, or with a non-null `noImpactReason`;
+- `needs-more-evidence` without non-empty `requestedEvidence` naming exact
+  paths, revisions, or IDs; and
+- a `no-change` without a non-empty evidence-linked `noImpactReason`.
+
+`no-impact-proposal`, `needs-more-evidence`, and `no-change` carry zero
+proposals. Every other kind carries at least one complete proposal.
+
 ## Constraints
 
 - Never propose writes outside the task's scope, never propose edits to the

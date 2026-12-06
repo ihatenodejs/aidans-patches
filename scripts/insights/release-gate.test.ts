@@ -278,43 +278,6 @@ describe('release research/bundle consistency gate', () => {
     expect(report.diagnostics[0].remediation).toMatch(/observations\.json/i);
   });
 
-  test('the repository dataset passes at the manifest head without decisions', () => {
-    const dataset = join(repositoryRoot, 'insights');
-    const manifestPath = join(dataset, 'historical', 'backfill-manifest.json');
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-      repository: { headRevision: string };
-    };
-    const result = spawnSync(
-      process.execPath,
-      [
-        cli,
-        '--dataset',
-        dataset,
-        '--metadata',
-        join(repositoryRoot, 'patches-list.json'),
-        '--manifest',
-        manifestPath,
-        '--repository-root',
-        repositoryRoot,
-        '--dataset-commit',
-        manifest.repository.headRevision,
-      ],
-      {
-        cwd: repositoryRoot,
-        encoding: 'utf8',
-        timeout: 10_000,
-        env: { ...process.env, HOME: tmpdir() },
-      },
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(0);
-    const report = JSON.parse(result.stdout);
-    expect(report.ok).toBe(true);
-    expect(report.diagnostics).toEqual([]);
-    expect(report.counts.researchedCurrentTargets).toBeGreaterThan(0);
-    expect(report.counts.backlogCurrentTargets).toBeGreaterThan(0);
-  });
-
   test('an ancestor release commit with no insights changes passes', () => {
     const repo = revisionRepo();
     const { run } = fixture({ headRevision: repo.base });

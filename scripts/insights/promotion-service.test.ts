@@ -33,6 +33,9 @@ import {
   createPromotionRuntime,
   createPromotionService,
   createSingleProcessPublicationWriter,
+  isProtectedDirectoryEntry,
+  isProtectedFileEntry,
+  loadPromotionBuildPackage,
   loadPromotionServiceConfig,
   runPromotionServiceCli,
   type PromotionServerHandle,
@@ -107,7 +110,7 @@ function derivationFixture(directory: string): Record<string, unknown> {
   return {
     repositoryRoot: directory,
     metadataPath: 'patches-list.json',
-    bundlePath: 'patches-bundle.json',
+    bundlePath: 'patches-bundle.mpp',
     targetBindingPath: 'tools/insights-review/target-binding.json',
     bundleVersion: '1.2.3',
     promptPath: 'prompts/analyst.md',
@@ -155,6 +158,7 @@ function writeFixture(overrides: Record<string, unknown> = {}): Fixture {
     ...overrides,
   };
   writeFileSync(configPath, JSON.stringify(config));
+  chmodSync(configPath, 0o600);
   return {
     directory,
     configPath,
@@ -358,7 +362,9 @@ describe('loadPromotionServiceConfig', () => {
       const derivation = derivationFixture(fixture.directory);
       derivation.unexpected = true;
       const path = join(fixture.directory, 'unknown-derivation.json');
-      writeFileSync(path, JSON.stringify({ ...fixture.config, derivation }));
+      writeFileSync(path, JSON.stringify({ ...fixture.config, derivation }), {
+        mode: 0o600,
+      });
       expectConfigError(
         () => loadPromotionServiceConfig(path, { env: {} }),
         'config-invalid',
@@ -372,7 +378,11 @@ describe('loadPromotionServiceConfig', () => {
       const derivation = derivationFixture(incomplete.directory);
       delete derivation.sourceRequiredPaths;
       const path = join(incomplete.directory, 'incomplete-derivation.json');
-      writeFileSync(path, JSON.stringify({ ...incomplete.config, derivation }));
+      writeFileSync(
+        path,
+        JSON.stringify({ ...incomplete.config, derivation }),
+        { mode: 0o600 },
+      );
       expectConfigError(
         () => loadPromotionServiceConfig(path, { env: {} }),
         'config-invalid',
@@ -649,6 +659,25 @@ describe('loadPromotionServiceConfig', () => {
     }
   });
 
+  test('rejects a derivation bundle that is not a compiled .mpp', () => {
+    const fixture = writeFixture();
+    try {
+      const derivation = derivationFixture(fixture.directory);
+      derivation.bundlePath = 'patches-bundle.json';
+      const path = join(fixture.directory, 'bundle-derivation.json');
+      writeFileSync(path, JSON.stringify({ ...fixture.config, derivation }), {
+        mode: 0o600,
+      });
+      const error = expectConfigError(
+        () => loadPromotionServiceConfig(path, { env: {} }),
+        'config-invalid',
+      );
+      expect(error.message).toContain('bundlePath');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   test('rejects an unreadable configuration file', () => {
     const error = expectConfigError(
       () =>
@@ -658,6 +687,231 @@ describe('loadPromotionServiceConfig', () => {
       'config-unreadable',
     );
     expect(error.message).not.toContain(tmpdir());
+  });
+});
+
+describe('protected path policy', () => {
+  const serviceUid = 501;
+
+  test('accepts root- or service-owned non-writable directories and files', () => {
+    expect(
+      isProtectedDirectoryEntry(
+        { isDirectory: true, uid: 0, mode: 0o750 },
+        serviceUid,
+      ),
+    ).toBe(true);
+    expect(
+      isProtectedDirectoryEntry(
+        { isDirectory: true, uid: serviceUid, mode: 0o700 },
+        serviceUid,
+      ),
+    ).toBe(true);
+    expect(
+      isProtectedFileEntry(
+        { isFile: true, uid: 0, mode: 0o640, nlink: 1, size: 8 },
+        8,
+        false,
+        serviceUid,
+      ),
+    ).toBe(true);
+    expect(
+      isProtectedFileEntry(
+        { isFile: true, uid: serviceUid, mode: 0o600, nlink: 1, size: 8 },
+        8,
+        true,
+        serviceUid,
+      ),
+    ).toBe(true);
+  });
+
+  test('rejects writable, foreign, multi-link and oversized entries', () => {
+    expect(
+      isProtectedDirectoryEntry(
+        { isDirectory: true, uid: 0, mode: 0o770 },
+        serviceUid,
+      ),
+    ).toBe(false);
+    expect(
+      isProtectedDirectoryEntry(
+        { isDirectory: true, uid: serviceUid + 1, mode: 0o750 },
+        serviceUid,
+      ),
+    ).toBe(false);
+    expect(
+      isProtectedFileEntry(
+        { isFile: true, uid: 0, mode: 0o660, nlink: 1, size: 8 },
+        8,
+        false,
+        serviceUid,
+      ),
+    ).toBe(false);
+    expect(
+      isProtectedFileEntry(
+        { isFile: true, uid: serviceUid + 1, mode: 0o640, nlink: 1, size: 8 },
+        8,
+        false,
+        serviceUid,
+      ),
+    ).toBe(false);
+    expect(
+      isProtectedFileEntry(
+        { isFile: true, uid: 0, mode: 0o640, nlink: 1, size: 8 },
+        8,
+        true,
+        serviceUid,
+      ),
+    ).toBe(false);
+    expect(
+      isProtectedFileEntry(
+        { isFile: true, uid: 0, mode: 0o640, nlink: 2, size: 8 },
+        8,
+        false,
+        serviceUid,
+      ),
+    ).toBe(false);
+    expect(
+      isProtectedFileEntry(
+        { isFile: true, uid: 0, mode: 0o640, nlink: 1, size: 9 },
+        8,
+        false,
+        serviceUid,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('loadPromotionBuildPackage', () => {
+  const REVISION = 'c'.repeat(40);
+  const OTHER_REVISION = 'd'.repeat(40);
+  const target = {
+    repository: REPOSITORY,
+    candidateBranch: 'dev',
+    baseBranch: 'main',
+    channel: 'stable',
+  } as const;
+  const enrollment = {
+    target,
+    publicKeyPem: '-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----',
+  };
+
+  function writePackage(root: string, revision = REVISION): string {
+    const directory = join(root, revision);
+    mkdirSync(directory, { mode: 0o750 });
+    const bundle = Buffer.from('bundle-bytes');
+    const metadata = Buffer.from('{"version":"1.2.3"}');
+    const binding = Buffer.from('{"channel":"stable"}');
+    const statement = {
+      schemaVersion: 1,
+      target,
+      candidateRevision: revision,
+      bundle: {
+        path: 'patches.mpp',
+        version: '1.2.3',
+        sha256: sha256Hex(bundle),
+      },
+      metadata: {
+        path: 'patches-list.json',
+        sha256: sha256Hex(metadata),
+      },
+      targetBinding: { path: 'binding.json', sha256: sha256Hex(binding) },
+    };
+    for (const [name, bytes] of [
+      ['statement.json', JSON.stringify(statement)],
+      ['signature.txt', 'c2lnbmF0dXJl\n'],
+      ['bundle.mpp', bundle],
+      ['metadata.json', metadata],
+      ['binding.json', binding],
+    ] as const)
+      writeFileSync(join(directory, name), bytes, { mode: 0o640 });
+    return directory;
+  }
+
+  test('round-trips the exact protected package bytes', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'build-package-')));
+    try {
+      const directory = writePackage(root);
+      const pkg = loadPromotionBuildPackage(directory, {
+        enrollment,
+        revision: REVISION,
+      });
+      expect(pkg.enrollment).toEqual(enrollment);
+      expect(pkg.statement.candidateRevision).toBe(REVISION);
+      expect(pkg.statement.bundle.path).toBe('patches.mpp');
+      expect(Buffer.from(pkg.bundleBytes).toString()).toBe('bundle-bytes');
+      expect(Buffer.from(pkg.metadataBytes).toString()).toBe(
+        '{"version":"1.2.3"}',
+      );
+      expect(Buffer.from(pkg.targetBindingBytes).toString()).toBe(
+        '{"channel":"stable"}',
+      );
+      expect(pkg.signatureBase64).toBe('c2lnbmF0dXJl');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects writable, linked, symlinked or misnamed package paths', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'build-package-')));
+    try {
+      const directory = writePackage(root);
+      chmodSync(join(directory, 'bundle.mpp'), 0o664);
+      expect(() =>
+        loadPromotionBuildPackage(directory, {
+          enrollment,
+          revision: REVISION,
+        }),
+      ).toThrow('PROMOTION_ARTIFACT_FILE_INSECURE');
+      chmodSync(join(directory, 'bundle.mpp'), 0o640);
+
+      rmSync(join(directory, 'signature.txt'));
+      symlinkSync(
+        join(directory, 'statement.json'),
+        join(directory, 'signature.txt'),
+      );
+      expect(() =>
+        loadPromotionBuildPackage(directory, {
+          enrollment,
+          revision: REVISION,
+        }),
+      ).toThrow();
+      rmSync(join(directory, 'signature.txt'));
+      writeFileSync(join(directory, 'signature.txt'), 'c2lnbmF0dXJl\n', {
+        mode: 0o640,
+      });
+
+      symlinkSync(directory, join(root, OTHER_REVISION));
+      expect(() =>
+        loadPromotionBuildPackage(join(root, OTHER_REVISION), {
+          enrollment,
+          revision: OTHER_REVISION,
+        }),
+      ).toThrow('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+
+      expect(() =>
+        loadPromotionBuildPackage(directory, {
+          enrollment,
+          revision: OTHER_REVISION,
+        }),
+      ).toThrow('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+
+      expect(() =>
+        loadPromotionBuildPackage(directory, {
+          enrollment,
+          revision: REVISION,
+          repositoryRoot: root,
+        }),
+      ).toThrow('PROMOTION_ARTIFACT_DIRECTORY_IN_CHECKOUT');
+
+      chmodSync(directory, 0o770);
+      expect(() =>
+        loadPromotionBuildPackage(directory, {
+          enrollment,
+          revision: REVISION,
+        }),
+      ).toThrow('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1336,7 +1590,7 @@ function runtimeConfig(
     derivation: {
       repositoryRoot: process.cwd(),
       metadataPath: 'patches-list.json',
-      bundlePath: 'patches-bundle.json',
+      bundlePath: 'patches-bundle.mpp',
       targetBindingPath: 'tools/insights-review/target-binding.json',
       bundleVersion: '1.2.3',
       promptPath: 'prompts/analyst.md',

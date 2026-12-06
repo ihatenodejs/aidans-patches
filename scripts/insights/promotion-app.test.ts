@@ -1604,6 +1604,129 @@ describe('promotion merge-group handling', () => {
     expect(h.github.checks[0]!.conclusion).toBe('failure');
   });
 
+  test('claims no success when the serialized writer rejects', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.writer.serialize = async <T>(_task: () => Promise<T>): Promise<T> => {
+      throw new Error('writer unavailable');
+    };
+    const result = await deliver(
+      h,
+      mergeGroupBody(),
+      '77777777-2222-4333-8444-555555555555',
+    );
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.gateStatus).toBe('failure');
+    expect(result.gate?.reason).toBe('PUBLICATION_SERIALIZATION_FAILED');
+    expect(result.gate?.reasons).toContain('PUBLICATION_SERIALIZATION_FAILED');
+    expect(result.gate?.check).toBeNull();
+    expect(h.github.checkInputs).toEqual([]);
+  });
+
+  test('claims no success when the lease is lost before the writer task begins', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report);
+    h.writer.serialize = async <T>(task: () => Promise<T>): Promise<T> => {
+      const live = h.store.getTargetLease({ ...TARGET })!;
+      h.store.releaseTargetLease({
+        target: { ...TARGET },
+        holderId: 'reconciler-test',
+        fencingToken: live.fencingToken,
+        nowMs: NOW,
+      });
+      return task();
+    };
+    const result = await deliver(
+      h,
+      mergeGroupBody(),
+      '77777777-2222-4333-8444-555555555556',
+    );
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.gateStatus).toBe('failure');
+    expect(result.gate?.reason).toBe('LEASE_LOST');
+    expect(result.gate?.reasons).toContain('LEASE_LOST');
+    expect(result.gate?.check).toBeNull();
+    expect(h.github.checkInputs).toEqual([]);
+  });
+
+  test('rejects a synthetic approval without a recorded group delivery', async () => {
+    const { h, report } = groupReportHarness();
+    const result = await approve(h, report);
+    expect(result.status).toBe('rejected');
+    expect(result.reason).toBe('SYNTHETIC_DELIVERY_UNAVAILABLE');
+    expect(h.store.listApprovals()).toEqual([]);
+  });
+
+  test('approves a stored synthetic report after a recorded group delivery', async () => {
+    const { h, report } = groupReportHarness();
+    const initial = await deliver(h, mergeGroupBody());
+    expect(initial.gate?.reason).toBe('NO_APPROVAL');
+    expect(h.store.listApprovals()).toEqual([]);
+
+    const approved = await approve(h, report);
+    expect(approved.status).toBe('processed');
+    expect(approved.approval?.created).toBe(true);
+    expect(approved.gate).toBeNull();
+    const approvals = h.store.listApprovals(report.reportId);
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]!.sourceCommentId).toBe('555');
+
+    const result = await deliver(
+      h,
+      mergeGroupBody(),
+      '88888888-2222-4333-8444-555555555555',
+    );
+    expect(result.gate?.ok).toBe(true);
+    expect(result.gate?.gateStatus).toBe('success');
+    expect(result.gate?.check?.conclusion).toBe('success');
+    expect(result.gate?.report?.reportId).toBe(report.reportId);
+  });
+
+  test('rejects a synthetic approval after the group leaves the queue', async () => {
+    const { h, report } = groupReportHarness();
+    await deliver(h, mergeGroupBody());
+    h.github.mergeQueueEntries = [];
+    const result = await approve(h, report);
+    expect(result.status).toBe('rejected');
+    expect(result.reason).toBe('MERGE_GROUP_NOT_QUEUED');
+    expect(h.store.listApprovals()).toEqual([]);
+  });
+
+  test('rejects a synthetic approval when the group binding is not two-parent', async () => {
+    const { h, report } = groupReportHarness();
+    await deliver(h, mergeGroupBody());
+    h.github.commits.set(CANDIDATE_B, {
+      sha: CANDIDATE_B,
+      message: 'merge group',
+      treeSha: CANDIDATE_A,
+      parents: [BASE_B, 'f'.repeat(40)],
+    });
+    const result = await approve(h, report);
+    expect(result.status).toBe('rejected');
+    expect(result.reason).toBe('MERGE_GROUP_SYNTHETIC_BINDING_INVALID');
+    expect(h.store.listApprovals()).toEqual([]);
+  });
+
+  test('rejects a synthetic approval when main moved past the recorded base', async () => {
+    const { h, report } = groupReportHarness();
+    await deliver(h, mergeGroupBody());
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_A;
+    const result = await approve(h, report);
+    expect(result.status).toBe('rejected');
+    expect(result.reason).toBe('MERGE_GROUP_BASE_NOT_CURRENT');
+    expect(h.store.listApprovals()).toEqual([]);
+  });
+
+  test('rejects a synthetic approval when the recorded queue ref moved', async () => {
+    const { h, report } = groupReportHarness();
+    await deliver(h, mergeGroupBody());
+    h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_A;
+    const result = await approve(h, report);
+    expect(result.status).toBe('rejected');
+    expect(result.reason).toBe('MERGE_GROUP_STATE_CHANGED');
+    expect(h.store.listApprovals()).toEqual([]);
+  });
+
   describe('queue report ingestion', () => {
     const MOVED_HEAD = 'e'.repeat(40);
 

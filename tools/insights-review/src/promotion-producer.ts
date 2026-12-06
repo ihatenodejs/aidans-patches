@@ -22,7 +22,7 @@ import { parseReviewDecision } from './controller';
 import { verifyPromotionBuildArtifacts } from './promotion-build';
 import type { PromotionBuildArtifactInput } from './promotion-build';
 import { assertBranchName, assertFullCommit } from './git';
-import { validateWorkerOutput } from './outputs';
+import { outputContractViolation, validateWorkerOutput } from './outputs';
 import {
   ANDROID_PACKAGE_NAME,
   isSha256Hex,
@@ -1105,30 +1105,8 @@ function providerJobRequest(
 function proposalVacuity(output: WorkerOutput): string | null {
   if (output.kind === 'needs-more-evidence')
     return 'proposal-needs-more-evidence';
-  const citations =
-    output.evidenceIds.length +
-    output.proposals.reduce(
-      (total, proposal) => total + proposal.evidenceIds.length,
-      0,
-    );
-  if (citations === 0) return 'proposal-has-no-evidence-citations';
-  if (output.kind === 'no-change' || output.kind === 'no-impact-proposal')
-    return output.noImpactReason !== null &&
-      output.noImpactReason.trim().length > 0
-      ? null
-      : 'no-impact-reason-missing';
-  if (output.proposals.length === 0) return 'proposal-is-empty';
-  for (const proposal of output.proposals) {
-    if (proposal.evidenceIds.length === 0)
-      return 'proposal-document-has-no-evidence';
-    const document = plainRecord(proposal.document);
-    if (document === null) return 'proposal-document-malformed';
-    const records =
-      document.observations ?? document.candidates ?? document.coverage;
-    if (!Array.isArray(records) || records.length === 0)
-      return `proposal-${proposal.documentKind}-has-no-records`;
-  }
-  return null;
+  const contractIssue = outputContractViolation(output);
+  return contractIssue === null ? null : contractIssue.reason;
 }
 
 function providerThrew(role: 'proposer' | 'reviewer', error: unknown): string {

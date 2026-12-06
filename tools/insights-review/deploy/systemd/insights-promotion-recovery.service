@@ -35,7 +35,7 @@ UMask=0077
 StateDirectory=insights-promotion
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/insights-promotion
-ReadOnlyPaths=/opt/aidans-patches-insights /etc/insights-promotion
+ReadOnlyPaths=/opt/aidans-patches-insights /etc/insights-promotion /srv/insights-promotion
 
 ProtectSystem=strict
 ProtectHome=yes

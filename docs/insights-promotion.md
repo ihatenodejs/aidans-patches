@@ -10,10 +10,10 @@ blocked, no report exists, and no merge or approval has been performed.
 
 Canonical policy is in [`../insights/AGENTS.md`](../insights/AGENTS.md) and
 [`../.github/AGENTS.md`](../.github/AGENTS.md); proposed repository protections
-are in [`insights-ci-governance.md`](insights-ci-governance.md). Plans
-[07](../plans/07-review-engine-scheduler.md),
-[12](../plans/12-ci-and-release-integration.md) and
-[17](../plans/17-review-engine-deployment.md) define the intended behavior.
+are in [`insights-ci-governance.md`](insights-ci-governance.md). Plans 07
+(review-engine scheduler), 12 (CI and release integration) and 17 (review-engine
+deployment) define the intended behavior; they are operator planning notes, not
+a repository path.
 
 ## Implemented modules
 
@@ -259,8 +259,17 @@ until the service is restarted with the updated protected configuration.
 The separate build authority uses a different Ed25519 key from every report
 signer. Configure `buildEnrollmentPath` as a protected JSON file containing
 only `{"publicKeyPem":"..."}` and `buildArtifactDirectory` as a protected
-directory outside the checkout. The service requires packages for both the
-current candidate and exact current base revision. For each revision, it reads:
+absolute directory outside the checkout. The service requires packages for both
+the current candidate and exact current base revision.
+
+Private configuration and enrollment files live in a root-owned
+`/etc/insights-promotion` directory with group `insights-promotion` and mode
+`0750`; each private file is service-owned and mode `0600`. The loader accepts
+the root-owned immediate directory but rejects a root-owned private file, any
+group- or world-writable directory, and any private file readable by group or
+world.
+
+For each revision, the service reads exactly:
 
 ```text
 <buildArtifactDirectory>/<revision-sha>/
@@ -271,10 +280,21 @@ current candidate and exact current base revision. For each revision, it reads:
   binding.json
 ```
 
+The build directory may be root-owned for the separate builder. Each
+`<revision-sha>` directory is `root:insights-promotion` mode `0750`; the five
+files are `root:insights-promotion` mode `0640`, single-link regular files, and
+never group- or world-writable or symlinks. `loadPromotionBuildPackage`
+enforces those path, ownership and byte-snapshot rules; it is the reusable
+loader for both this service and the separately provisioned producer. A
+same-UID builder may instead use service-owned `0700`/`0600` entries.
+
 The builder signs the exact target, candidate revision and output digests.
-Verification rejects missing or altered bytes and a reused signer key. The
-signature authenticates the builder's assertion; operators must establish the
-build environment and provenance separately.
+`derivation.bundlePath` must name the compiled dataset `.mpp` (for example
+`patches-bundle.mpp`), not the `patches-bundle.json` release descriptor; the
+service configuration loader rejects any other suffix. Verification rejects
+missing or altered bytes and a reused signer key. The signature authenticates
+the builder's assertion; operators must establish the build environment and
+provenance separately.
 
 The operator-only build producer accepts `"mode": "base"` in its protected
 config to attest already-built base outputs; its default mode is `"candidate"`.
@@ -347,8 +367,18 @@ forward requests to it:
 - The endpoint must not be publicly invokable by other parties and must not run
   inference or provider work. GitHub is the only intended source; keep the URL
   and secret in the deployment secret store.
+- The service binds only `127.0.0.1:<port>` (the example uses `8787`). If it is
+  containerized, use a private Docker bridge and expose the exact port only on
+  host `127.0.0.1` or inside the bridge; never as a `0.0.0.0` or public
+  listener.
+- `GET /healthz` is HTTP-process liveness only and returns
+  `{"status":"ok"}` while the local listener accepts requests. It does not
+  validate the gate, query GitHub, or prove that a report exists; a green
+  response is not gate health and must not be proxied publicly.
 
-No public endpoint or deployment is configured.
+The endpoint exists only as the observe-only deployment described in
+[`deploy-insights-promotion.md`](deploy-insights-promotion.md); no enforcement
+or provider execution is configured.
 
 ### Report validity window
 
@@ -481,8 +511,9 @@ identified these additional implementation blockers:
   controlled-test paths are exercisable, and those reports are not approvable.
 - **Service execution:** an observe-only systemd service is running on `ovh`
   behind the existing reverse proxy at `https://gate.patch.p0ntus.com`. The
-  public health endpoint returns `ok`, and a signed synthetic push was accepted
-  and reconciled to `REPORT_MISSING`. No report exists and the service is not
+  local `/healthz` liveness endpoint returns `ok` when the HTTP process accepts
+  requests; it is not gate health. A signed synthetic push was accepted and
+  reconciled to `REPORT_MISSING`. No report exists and the service is not
   enforcing. Publication remains serialized only in-process and requires a
   deployment-enforced single instance with overlap drain.
 - **Live workflow:** the GitHub App webhook is connected, but no production

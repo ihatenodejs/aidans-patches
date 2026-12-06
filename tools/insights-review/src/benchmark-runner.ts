@@ -186,21 +186,6 @@ function snapshotProviderResult(value: unknown): ProviderJobResult | null {
 
 const CASE_ID_SET = new Set<string>(BENCHMARK_CASE_IDS);
 const CASE_SPEC_BY_ID = new Map(BENCHMARK_CASES.map((spec) => [spec.id, spec]));
-const OUTPUT_SCHEMA_DESCRIPTION = JSON.stringify({
-  kind: 'observation-proposal',
-  proposals: [
-    {
-      documentKind: 'observations',
-      document: { documentType: 'observations', observations: [] },
-      evidenceIds: ['<packet evidence id>'],
-    },
-  ],
-  evidenceIds: ['<packet evidence id>'],
-  requestedEvidence: [],
-  uncertainty: { level: 'low', reasons: [] },
-  noImpactReason: null,
-  notes: null,
-});
 
 export type BenchmarkRunnerRole = 'extractor' | 'analyst' | 'reviewer';
 
@@ -1441,17 +1426,45 @@ function buildBenchmarkTask(
 }
 
 /**
- * Benchmark prompt policy. The taxonomy lives in `prompts/benchmark-instructions.md`
- * so the prompt-policy digest covers it; only the case substitution stays here.
+ * Benchmark prompt policy. The model-facing text is the digest-covered
+ * `prompts/` policy, not a parallel inline copy: benchmark instructions,
+ * extractor/reviewer policy, and the output-schema contract are read here and
+ * only the case substitution stays in this module.
  */
+const PROMPTS_DIR = new URL('../prompts/', import.meta.url);
+
+function readPolicyPrompt(name: string): string {
+  return readFileSync(new URL(name, PROMPTS_DIR), 'utf8');
+}
+
 const BENCHMARK_INSTRUCTIONS_PATH = new URL(
-  '../prompts/benchmark-instructions.md',
-  import.meta.url,
+  'benchmark-instructions.md',
+  PROMPTS_DIR,
 );
 
 function readBenchmarkInstructions(): string {
   return readFileSync(BENCHMARK_INSTRUCTIONS_PATH, 'utf8');
 }
+
+const REVIEW_DECISION_SCHEMA =
+  '{"decision":"accept"|"reject"|"defer","reasons":string[]}';
+
+const STRICT_WORKER_OUTPUT_RULES = [
+  'Strict output contract (validated before review):',
+  '- `observation-proposal` and `coverage-proposal` must contain at least one proposal. Zero proposals is invalid for those kinds.',
+  '- Every `proposal.document` must be the complete, non-empty canonical document for its `documentKind`. Never emit an empty object, a partial document, or a document whose asserted records are missing.',
+  '- Duplicate proposals (same `documentKind` and semantically identical `document`) are invalid. Duplicate evidence IDs within the same evidence list are invalid; the top-level list is the union of relied-on IDs and may repeat a proposal citation.',
+  '- Proposal-bearing kinds must cite at least one evidence ID on every proposal. Never invent or alter an evidence ID, path, revision, or digest.',
+  '- `no-impact-proposal` and `no-change` carry zero proposals and non-empty top-level `evidenceIds`. A `no-impact-proposal` must explain the evidence-backed closure in non-empty `notes` and keep `noImpactReason` null. A `no-change` needs a non-empty `noImpactReason`.',
+  '- `needs-more-evidence` carries zero proposals and non-empty `requestedEvidence` naming exact paths, revisions, or IDs.',
+].join('\n');
+
+const STRICT_REVIEW_RULES = [
+  'Strict review rules:',
+  '- Reject an `observation-proposal` or `coverage-proposal` with zero proposals, any empty or partial proposal document, duplicate proposals, and duplicate evidence IDs.',
+  '- Reject a `no-impact-proposal` or `no-change` that does not cite examined evidence or does not give the required evidence-linked explanation.',
+  '- Defer only when evidence is missing, truncated, unreadable, or identity is unresolved; never accept a guess.',
+].join('\n');
 
 export function instructionsFor(
   caseId: BenchmarkCaseId,
@@ -1467,24 +1480,31 @@ export function instructionsFor(
       throw new Error(
         'benchmark instructions are missing the reviewer section',
       );
-    return section.replace(
-      '{{proposalJson}}',
-      JSON.stringify(reviewerProposal),
-    );
+    return [
+      section
+        .replace('{{proposalJson}}', JSON.stringify(reviewerProposal))
+        .trim(),
+      readPolicyPrompt('reviewer.md').trim(),
+      STRICT_REVIEW_RULES,
+    ].join('\n\n');
   }
   const scope = spec.packages
     .map((pkg) => `${pkg.packageName} (${pkg.versions.join(', ')})`)
     .join('; ');
   const worker = template.split('## Reviewer')[0]!;
-  return worker
-    .replace('{{caseId}}', caseId)
-    .replace('{{title}}', spec.title)
-    .replace('{{scope}}', scope)
-    .replace(
-      '{{evidenceIds}}',
-      packet.evidenceIndex.map((entry) => entry.id).join(', '),
-    )
-    .trim();
+  return [
+    worker
+      .replace('{{caseId}}', caseId)
+      .replace('{{title}}', spec.title)
+      .replace('{{scope}}', scope)
+      .replace(
+        '{{evidenceIds}}',
+        packet.evidenceIndex.map((entry) => entry.id).join(', '),
+      )
+      .trim(),
+    readPolicyPrompt('extractor.md').trim(),
+    STRICT_WORKER_OUTPUT_RULES,
+  ].join('\n\n');
 }
 
 function buildRequest(
@@ -1509,8 +1529,8 @@ function buildRequest(
     },
     outputSchemaDescription:
       input.role === 'reviewer'
-        ? '{"decision":"accept"|"reject"|"defer","reasons":string[]}'
-        : OUTPUT_SCHEMA_DESCRIPTION,
+        ? REVIEW_DECISION_SCHEMA
+        : readPolicyPrompt('output-schema.md'),
     limits: {
       maxRequests: input.limits.maxRequests,
       maxToolCalls: input.limits.maxToolCalls,

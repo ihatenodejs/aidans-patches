@@ -60,6 +60,7 @@ import {
   promotionApprovalAttribution,
   type PromotionActor,
   type PromotionDecision,
+  type PromotionEventDeliveryRecord,
   type PromotionReportRecord,
   type PromotionStore,
   type PromotionTargetLease,
@@ -1870,6 +1871,150 @@ export class PromotionApp {
     return matches[0] ?? null;
   }
 
+  /**
+   * Find the recorded, authenticated merge-group delivery that names exactly
+   * this stored synthetic report's candidate and base. A report field or a
+   * caller-supplied queue ref is never itself evidence: only a delivery the
+   * controller previously authenticated and recorded can select the queue ref
+   * that the approval path then re-resolves against live GitHub state.
+   */
+  private syntheticApprovalDelivery(record: PromotionReportRecord): {
+    delivery: PromotionEventDeliveryRecord | null;
+    reason: string | null;
+  } {
+    const matches = this.store.listEventDeliveries().filter((delivery) => {
+      const mergeGroup = delivery.mergeGroup;
+      return (
+        delivery.eventKind === 'merge_group' &&
+        delivery.source === 'webhook' &&
+        delivery.authentication.authenticated === true &&
+        delivery.authentication.method === 'hmac' &&
+        delivery.repository.toLowerCase() === this.repository.toLowerCase() &&
+        isMergeGroupHeadRef(delivery.ref) &&
+        delivery.resolvedRevision === record.candidateRevision &&
+        mergeGroup !== undefined &&
+        mergeGroup.baseRef === MERGE_GROUP_BASE_REF &&
+        mergeGroup.baseSha === record.baseRevision
+      );
+    });
+    if (matches.length === 0)
+      return { delivery: null, reason: 'SYNTHETIC_DELIVERY_UNAVAILABLE' };
+    const refs = new Set(matches.map((delivery) => delivery.ref));
+    if (refs.size !== 1)
+      return { delivery: null, reason: 'SYNTHETIC_DELIVERY_AMBIGUOUS' };
+    return { delivery: matches[0]!, reason: null };
+  }
+
+  /**
+   * Resolve trusted state for a stored synthetic report using only the queue
+   * ref from a recorded authenticated delivery. The live main head, queue ref
+   * head, sole canonical queued PR and two-parent group binding are rechecked
+   * before and after state derivation; a moved ref or source fails closed.
+   */
+  private async resolveSyntheticApprovalState(
+    record: PromotionReportRecord,
+  ): Promise<{
+    current: PromotionCurrentState | null;
+    reason: string | null;
+  }> {
+    const match = this.syntheticApprovalDelivery(record);
+    if (!match.delivery)
+      return {
+        current: null,
+        reason: match.reason ?? 'SYNTHETIC_DELIVERY_UNAVAILABLE',
+      };
+    const delivery = match.delivery;
+    const mergeGroup = delivery.mergeGroup;
+    if (
+      !mergeGroup ||
+      delivery.resolvedRevision !== record.candidateRevision ||
+      mergeGroup.baseSha !== record.baseRevision
+    )
+      return { current: null, reason: 'SYNTHETIC_DELIVERY_MISMATCH' };
+    const candidateRevision = delivery.resolvedRevision;
+    const baseRevision = mergeGroup.baseSha;
+
+    let head: GitHubBranchRef;
+    let baseHead: GitHubBranchRef;
+    try {
+      head = await this.github.getRef(delivery.ref);
+      baseHead = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+    } catch {
+      return {
+        current: null,
+        reason: 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
+      };
+    }
+    if (
+      head.object.type !== 'commit' ||
+      head.object.sha !== candidateRevision ||
+      baseHead.object.type !== 'commit' ||
+      !REVISION.test(baseHead.object.sha)
+    )
+      return { current: null, reason: 'MERGE_GROUP_STATE_CHANGED' };
+    if (baseHead.object.sha !== baseRevision)
+      return { current: null, reason: 'MERGE_GROUP_BASE_NOT_CURRENT' };
+
+    const membership = await this.mergeGroupMembership({
+      headSha: candidateRevision,
+      baseSha: baseRevision,
+    });
+    if (membership.reason !== null || membership.sourceRevision === null)
+      return {
+        current: null,
+        reason: membership.reason ?? 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
+      };
+    const queueContext: PromotionMergeGroupContext = {
+      kind: 'merge-group',
+      queueRef: delivery.ref,
+      candidateRevision,
+      baseRevision,
+      sourceRevision: membership.sourceRevision,
+    };
+    const { current, reason } = await this.resolveState(
+      candidateRevision,
+      baseRevision,
+      record.reportId,
+      undefined,
+      queueContext,
+    );
+    if (!current) return { current: null, reason };
+
+    // State derivation can take time. Re-resolve the ref, base and membership
+    // so a group that moved or left the queue during derivation is never
+    // approved against a stale queue context.
+    let settledHead: GitHubBranchRef;
+    let settledBase: GitHubBranchRef;
+    try {
+      settledHead = await this.github.getRef(delivery.ref);
+      settledBase = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
+    } catch {
+      return { current: null, reason: 'QUEUE_STATE_CHANGED' };
+    }
+    if (
+      settledHead.object.type !== 'commit' ||
+      settledHead.object.sha !== candidateRevision
+    )
+      return { current: null, reason: 'QUEUE_REF_MOVED' };
+    if (
+      settledBase.object.type !== 'commit' ||
+      settledBase.object.sha !== baseRevision
+    )
+      return { current: null, reason: 'QUEUE_BASE_MOVED' };
+    const settled = await this.mergeGroupMembership({
+      headSha: candidateRevision,
+      baseSha: baseRevision,
+    });
+    if (settled.reason !== null || settled.sourceRevision === null)
+      return {
+        current: null,
+        reason: settled.reason ?? 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
+      };
+    if (settled.sourceRevision !== membership.sourceRevision)
+      return { current: null, reason: 'QUEUE_SOURCE_MOVED' };
+    return { current, reason: null };
+  }
+
   private async recordApproval(
     payload: Extract<
       ParsedWebhookDelivery,
@@ -1880,6 +2025,7 @@ export class PromotionApp {
     approvalId: string | null;
     created: boolean;
     reason: string | null;
+    synthetic?: boolean;
   }> {
     if (payload.comment.user.type !== 'User')
       return { approvalId: null, created: false, reason: 'APPROVER_NOT_HUMAN' };
@@ -1939,11 +2085,23 @@ export class PromotionApp {
     } catch {
       return { approvalId: null, created: false, reason: 'REFS_UNAVAILABLE' };
     }
-    const { current, reason: currentReason } = await this.resolveState(
-      devRef.object.sha,
-      mainRef.object.sha,
-      record.reportId,
-    );
+    if (!REVISION.test(devRef.object.sha) || !REVISION.test(mainRef.object.sha))
+      return { approvalId: null, created: false, reason: 'REFS_INVALID' };
+
+    // A live dev report keeps the ordinary path. Anything else must be a
+    // stored synthetic group report backed by a recorded authenticated
+    // merge_group delivery and re-verified queue membership; report fields
+    // alone never select a queue context.
+    const liveReport =
+      record.candidateRevision === devRef.object.sha &&
+      record.baseRevision === mainRef.object.sha;
+    const { current, reason: currentReason } = liveReport
+      ? await this.resolveState(
+          devRef.object.sha,
+          mainRef.object.sha,
+          record.reportId,
+        )
+      : await this.resolveSyntheticApprovalState(record);
     if (!current)
       return {
         approvalId: null,
@@ -1990,7 +2148,12 @@ export class PromotionApp {
           created: false,
           reason: 'APPROVAL_CONFLICT',
         };
-      return { approvalId, created: false, reason: null };
+      return {
+        approvalId,
+        created: false,
+        reason: null,
+        ...(liveReport ? {} : { synthetic: true }),
+      };
     }
 
     const input = {
@@ -2019,7 +2182,12 @@ export class PromotionApp {
         reason: storeErrorReason(error).reason,
       };
     }
-    return { approvalId, created: true, reason: null };
+    return {
+      approvalId,
+      created: true,
+      reason: null,
+      ...(liveReport ? {} : { synthetic: true }),
+    };
   }
 
   /**
@@ -2446,6 +2614,8 @@ export class PromotionApp {
     if (serializationFailed)
       return {
         ...evaluation,
+        ok: false,
+        gateStatus: 'failure',
         reason: 'PUBLICATION_SERIALIZATION_FAILED',
         reasons: uniqueReasons([
           ...evaluation.reasons,
@@ -2458,6 +2628,8 @@ export class PromotionApp {
     if (!published)
       return {
         ...evaluation,
+        ok: false,
+        gateStatus: 'failure',
         reason: 'LEASE_LOST',
         reasons: uniqueReasons([...evaluation.reasons, 'LEASE_LOST']),
         dashboard: null,
@@ -2905,7 +3077,9 @@ export class PromotionApp {
           approval: null,
           gate: null,
         };
-      const gate = await this.reconcile({ reportId: command.reportId });
+      const gate = approval.synthetic
+        ? null
+        : await this.reconcile({ reportId: command.reportId });
       return {
         status: 'processed',
         deliveryId: delivery.deliveryId,

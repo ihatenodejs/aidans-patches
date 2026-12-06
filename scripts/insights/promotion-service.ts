@@ -131,12 +131,18 @@ An authenticated retry of an identical stored report returns its stored ID
 without revalidating its current state or granting approval. Failed ingestion
 attempts for the same envelope have a short, bounded retry cooldown.
 
-For production, configure buildEnrollmentPath (private operator-owned JSON
-with publicKeyPem) and buildArtifactDirectory, both outside the checkout. The
-directory contains <candidate-sha>/{statement.json,signature.txt,bundle.mpp,
-metadata.json,binding.json}, provisioned by an independent trusted builder.
-Missing or invalid artifacts fail closed. The build public key must differ from
-the report signer key; this service never generates or holds either private key.
+For production, configure buildEnrollmentPath (private service-owned 0600 JSON
+with publicKeyPem) and buildArtifactDirectory (absolute and outside the
+checkout). The directory contains <candidate-sha>/{statement.json,signature.txt,
+bundle.mpp,metadata.json,binding.json}, provisioned by an independent trusted
+builder. The build directory and package files may be root-owned for a separate
+builder, but must not be group/world-writable or symlinks; a same-UID builder
+may instead keep them service-owned and owner-only. Missing or invalid
+artifacts fail closed. derivation.bundlePath must name the compiled .mpp.
+Private configuration and enrollment files must be service-owned 0600 inside a
+root- or service-owned directory without group/world write. The build public
+key must differ from the report signer key; this service never generates or
+holds either private key.
 
 Options:
   --config <path>    Private JSON configuration (required for serve, revalidate and ingest).
@@ -477,6 +483,12 @@ function parseDerivationConfig(
           value.validatorVersion,
           'derivation.validatorVersion',
         );
+  const bundlePath = requireNonEmptyString(
+    value.bundlePath,
+    'derivation.bundlePath',
+  );
+  if (!bundlePath.endsWith('.mpp'))
+    throw invalid('derivation.bundlePath must name a compiled .mpp');
   return {
     repositoryRoot,
     ...(datasetPath === undefined ? {} : { datasetPath }),
@@ -484,10 +496,7 @@ function parseDerivationConfig(
       value.metadataPath,
       'derivation.metadataPath',
     ),
-    bundlePath: requireNonEmptyString(
-      value.bundlePath,
-      'derivation.bundlePath',
-    ),
+    bundlePath,
     targetBindingPath: requireNonEmptyString(
       value.targetBindingPath,
       'derivation.targetBindingPath',
@@ -679,7 +688,7 @@ export function loadPromotionServiceConfig(
     configPath,
     'Configuration file',
     MAX_CONFIG_BYTES,
-    false,
+    true,
     readProtectedFile,
   );
 
@@ -880,6 +889,8 @@ export function loadPromotionServiceConfig(
       raw.buildArtifactDirectory,
       'buildArtifactDirectory',
     );
+    if (!isAbsolute(buildArtifactDirectory))
+      throw invalid('buildArtifactDirectory must be absolute');
     let parsed: unknown;
     try {
       parsed = JSON.parse(buildText);
@@ -1141,19 +1152,74 @@ export interface PromotionStateResolverDependencies {
   ) => DerivedPromotionCandidateInputs;
 }
 
+export interface PromotionProtectedDirectoryEntry {
+  readonly isDirectory: boolean;
+  readonly uid: number;
+  readonly mode: number;
+}
+
+/**
+ * Protected directories may belong to root (operator configuration or an
+ * independent build authority) or to the service identity. Group and world
+ * write are always refused; a root-owned sticky directory such as `/tmp` stays
+ * valid as an ancestor.
+ */
+export function isProtectedDirectoryEntry(
+  entry: PromotionProtectedDirectoryEntry,
+  serviceUid: number | undefined = process.getuid?.(),
+): boolean {
+  const stickyRoot = entry.uid === 0 && (entry.mode & 0o1000) !== 0;
+  return (
+    entry.isDirectory &&
+    (serviceUid === undefined || entry.uid === 0 || entry.uid === serviceUid) &&
+    ((entry.mode & 0o022) === 0 || stickyRoot)
+  );
+}
+
+export interface PromotionProtectedFileEntry {
+  readonly isFile: boolean;
+  readonly uid: number;
+  readonly mode: number;
+  readonly nlink: number;
+  readonly size: number;
+}
+
+/**
+ * Private files (configuration, enrollment, secrets and submitted reports)
+ * must be service-owned and inaccessible to group and world. Build artifacts
+ * may be root-owned for a separate builder, but no file may be group or world
+ * writable and every file must be a single-link regular file.
+ */
+export function isProtectedFileEntry(
+  entry: PromotionProtectedFileEntry,
+  maximum: number,
+  privateOnly: boolean,
+  serviceUid: number | undefined = process.getuid?.(),
+): boolean {
+  const ownerAccepted = privateOnly
+    ? serviceUid === undefined || entry.uid === serviceUid
+    : serviceUid === undefined || entry.uid === 0 || entry.uid === serviceUid;
+  return (
+    entry.isFile &&
+    ownerAccepted &&
+    entry.nlink === 1 &&
+    (entry.mode & (privateOnly ? 0o077 : 0o022)) === 0 &&
+    entry.size <= maximum
+  );
+}
+
 function protectedDirectory(path: string): string {
   const canonical = realpathSync(path);
   let current = canonical;
   for (;;) {
     const info = lstatSync(current);
-    const stickyRoot = info.uid === 0 && (info.mode & 0o1000) !== 0;
     if (
-      !info.isDirectory() ||
-      (info.uid !== 0 && info.uid !== process.getuid?.()) ||
-      ((info.mode & 0o022) !== 0 && !stickyRoot)
+      !isProtectedDirectoryEntry({
+        isDirectory: info.isDirectory(),
+        uid: info.uid,
+        mode: info.mode,
+      })
     )
-      throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
-    if (current === canonical && info.uid !== process.getuid?.())
       throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
     const parent = dirname(current);
     if (parent === current) return canonical;
@@ -1177,11 +1243,17 @@ function readProtectedArtifact(
   try {
     const info = fstatSync(fd);
     if (
-      !info.isFile() ||
-      info.uid !== process.getuid?.() ||
-      info.nlink !== 1 ||
-      (info.mode & (privateOnly ? 0o077 : 0o022)) !== 0 ||
-      info.size > maximum
+      !isProtectedFileEntry(
+        {
+          isFile: info.isFile(),
+          uid: info.uid,
+          mode: info.mode,
+          nlink: info.nlink,
+          size: info.size,
+        },
+        maximum,
+        privateOnly,
+      )
     )
       throw new Error('PROMOTION_ARTIFACT_FILE_INSECURE');
     const bytes = Buffer.alloc(info.size + 1);
@@ -1246,6 +1318,90 @@ function enrollmentGuard(config: PromotionServiceConfig): () => void {
   };
 }
 
+export interface PromotionBuildPackageLoadOptions {
+  /** Build-authority enrollment this package is read for. */
+  readonly enrollment: PromotionBuildArtifactInput['enrollment'];
+  /** Exact 40-hex revision; the package directory basename must match. */
+  readonly revision: string;
+  /** Reject a package that resolves inside this trusted checkout. */
+  readonly repositoryRoot?: string;
+}
+
+const BUILD_PACKAGE_LIMITS = {
+  statement: 64 * 1024,
+  signature: 1024,
+  bundle: 128 * 1024 * 1024,
+  metadata: 16 * 1024 * 1024,
+  targetBinding: 16 * 1024 * 1024,
+} as const;
+
+/**
+ * Read exactly one immutable build package from its protected revision
+ * directory. The immediate directory and every ancestor must be root- or
+ * service-owned with no group/world write; the five files must be regular,
+ * single-link, non-writable snapshots at the exact documented names. Symlinks
+ * fail closed. The bytes are read once and the statement is parsed here;
+ * signature verification remains the caller's responsibility.
+ *
+ * Exported for both the service and the separately provisioned build producer.
+ */
+export function loadPromotionBuildPackage(
+  directory: string,
+  options: PromotionBuildPackageLoadOptions,
+): PromotionBuildArtifactInput {
+  const { enrollment, revision, repositoryRoot } = options;
+  if (!/^[0-9a-f]{40}$/.test(revision))
+    throw new Error('PROMOTION_BUILD_ARTIFACTS_UNAVAILABLE');
+  if (
+    typeof directory !== 'string' ||
+    !isAbsolute(directory) ||
+    resolve(directory) !== directory ||
+    basename(directory) !== revision
+  )
+    throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+  if (
+    lstatSync(directory).isSymbolicLink() ||
+    protectedDirectory(directory) !== directory
+  )
+    throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
+  if (
+    repositoryRoot !== undefined &&
+    !outsideCheckout(directory, repositoryRoot)
+  )
+    throw new Error('PROMOTION_ARTIFACT_DIRECTORY_IN_CHECKOUT');
+  const read = (name: string, maximum: number) =>
+    readProtectedArtifact(join(directory, name), maximum);
+  const statementBytes = read('statement.json', BUILD_PACKAGE_LIMITS.statement);
+  let statement: PromotionBuildArtifactStatement;
+  try {
+    statement = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(statementBytes),
+    ) as PromotionBuildArtifactStatement;
+  } catch {
+    throw new Error('PROMOTION_BUILD_ARTIFACTS_UNAVAILABLE');
+  }
+  const signatureBytes = read('signature.txt', BUILD_PACKAGE_LIMITS.signature);
+  let signatureBase64: string;
+  try {
+    signatureBase64 = new TextDecoder('utf-8', { fatal: true })
+      .decode(signatureBytes)
+      .replace(/\n$/, '');
+  } catch {
+    throw new Error('PROMOTION_BUILD_ARTIFACTS_UNAVAILABLE');
+  }
+  return {
+    enrollment,
+    statement,
+    signatureBase64,
+    bundleBytes: read('bundle.mpp', BUILD_PACKAGE_LIMITS.bundle),
+    metadataBytes: read('metadata.json', BUILD_PACKAGE_LIMITS.metadata),
+    targetBindingBytes: read(
+      'binding.json',
+      BUILD_PACKAGE_LIMITS.targetBinding,
+    ),
+  };
+}
+
 function loadBuildArtifacts(
   config: PromotionServiceConfig,
   revision: string,
@@ -1261,30 +1417,11 @@ function loadBuildArtifacts(
   const root = protectedDirectory(config.buildArtifactDirectory);
   if (!outsideCheckout(root, config.derivation.repositoryRoot))
     throw new Error('PROMOTION_ARTIFACT_DIRECTORY_IN_CHECKOUT');
-  const directory = join(root, revision);
-  if (
-    lstatSync(directory).isSymbolicLink() ||
-    protectedDirectory(directory) !== directory
-  )
-    throw new Error('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
-  const read = (name: string, maximum: number) =>
-    readProtectedArtifact(join(directory, name), maximum);
-  const statement = JSON.parse(
-    new TextDecoder('utf-8', { fatal: true }).decode(
-      read('statement.json', 64 * 1024),
-    ),
-  ) as PromotionBuildArtifactStatement;
-  const signatureBase64 = new TextDecoder('utf-8', { fatal: true })
-    .decode(read('signature.txt', 1024))
-    .replace(/\n$/, '');
-  return {
+  return loadPromotionBuildPackage(join(root, revision), {
     enrollment: config.buildEnrollment,
-    statement,
-    signatureBase64,
-    bundleBytes: read('bundle.mpp', 128 * 1024 * 1024),
-    metadataBytes: read('metadata.json', 16 * 1024 * 1024),
-    targetBindingBytes: read('binding.json', 16 * 1024 * 1024),
-  };
+    revision,
+    repositoryRoot: config.derivation.repositoryRoot,
+  });
 }
 
 function latestReportFor(

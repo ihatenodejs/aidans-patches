@@ -165,8 +165,18 @@ function usage(totalTokens = 10): UsageRecord {
 function workerOutput(overrides: Partial<WorkerOutput> = {}): WorkerOutput {
   return {
     kind: 'observation-proposal',
-    proposals: [],
-    evidenceIds: [],
+    proposals: [
+      {
+        documentKind: 'observations',
+        document: {
+          documentType: 'observations',
+          schemaVersion: 1,
+          observations: [{ id: 'obs-controller-fixture-001' }],
+        },
+        evidenceIds: ['ev-001'],
+      },
+    ],
+    evidenceIds: ['ev-001'],
     requestedEvidence: [],
     uncertainty: { level: 'low', reasons: [] },
     noImpactReason: null,
@@ -274,6 +284,7 @@ interface HarnessOptions {
   limits?: Partial<ReviewConfig['limits']>;
   clock?: FakeClock;
   dryRun?: boolean;
+  validateOutput?: OutputValidator;
   onEvent?: (event: RunEvent) => void;
 }
 
@@ -287,7 +298,7 @@ async function runHarness(options: HarnessOptions) {
     tasks: options.tasks,
     provider: options.provider,
     buildPacket,
-    validateOutput,
+    validateOutput: options.validateOutput ?? validateOutput,
     dryRun: options.dryRun,
     onEvent: options.onEvent,
     clock,
@@ -329,6 +340,44 @@ describe('controller: dispatch and dedup', () => {
           'run-finished',
         ]),
       );
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('never auto-accepts a validator-approved output that violates the contract', async () => {
+    const task = makeTask('com.example.app');
+    const invalid = workerOutput({ proposals: [], evidenceIds: [] });
+    const provider = new ScriptedProvider().enqueue(
+      completedResult(JSON.stringify(invalid)),
+    );
+    const laxValidator: OutputValidator = (_task, rawOutput) => ({
+      status: 'valid',
+      output: JSON.parse(rawOutput) as WorkerOutput,
+      reasons: [],
+    });
+    const { report, storage } = await runHarness({
+      tasks: [task],
+      provider,
+      validateOutput: laxValidator,
+    });
+    try {
+      expect(report.accepted).toBe(0);
+      expect(report.failed).toBe(1);
+      expect(storage.getTask(task.taskKey.key)?.state).toBe('failed');
+      const ledger = storage.exportLedger() as {
+        results: Array<{ validationStatus: string }>;
+      };
+      expect(ledger.results[0]!.validationStatus).toBe(
+        'missing-required-field',
+      );
+      expect(
+        report.events.some(
+          (event) =>
+            event.kind === 'task-failed' &&
+            event.detail.includes('validation-failed'),
+        ),
+      ).toBe(true);
     } finally {
       storage.close();
     }
@@ -913,8 +962,13 @@ describe('controller: review routing', () => {
       proposals: [
         {
           documentKind: 'coverage',
-          document: { providers: [], status: 'removed' },
-          evidenceIds: [],
+          document: {
+            documentType: 'app-coverage',
+            schemaVersion: 1,
+            packageName: 'com.example.aaa',
+            coverage: [{ id: 'cov-com-example-aaa-001', status: 'removed' }],
+          },
+          evidenceIds: ['ev-001'],
         },
       ],
     });
@@ -922,8 +976,13 @@ describe('controller: review routing', () => {
       proposals: [
         {
           documentKind: 'observations',
-          document: { packageName: 'com.example.other' },
-          evidenceIds: [],
+          document: {
+            documentType: 'observations',
+            schemaVersion: 1,
+            packageName: 'com.example.other',
+            observations: [{ id: 'obs-controller-identity-001' }],
+          },
+          evidenceIds: ['ev-001'],
         },
       ],
     });
@@ -971,6 +1030,8 @@ describe('controller: review routing', () => {
     const task = makeTask('com.example.app');
     const absence = workerOutput({
       kind: 'no-change',
+      proposals: [],
+      evidenceIds: ['ev-001'],
       noImpactReason: 'no changed files in the reviewed range',
     });
     const provider = new ScriptedProvider()
@@ -1007,7 +1068,12 @@ describe('controller: review routing', () => {
 
   test('no-impact proposal is reviewed at sampling rate 0', async () => {
     const task = makeTask('com.example.app');
-    const noImpact = workerOutput({ kind: 'no-impact-proposal' });
+    const noImpact = workerOutput({
+      kind: 'no-impact-proposal',
+      proposals: [],
+      evidenceIds: ['ev-001'],
+      notes: 'the diff cannot affect accepted claims',
+    });
     const provider = new ScriptedProvider()
       .enqueue(completedResult(JSON.stringify(noImpact)))
       .enqueue(
@@ -1043,6 +1109,8 @@ describe('controller: review routing', () => {
     const task = makeTask('com.example.app');
     const insufficient = workerOutput({
       kind: 'needs-more-evidence',
+      proposals: [],
+      evidenceIds: [],
       requestedEvidence: ['registry-subset:com.example.app'],
     });
     const provider = new ScriptedProvider()
@@ -1091,6 +1159,8 @@ describe('controller: review routing', () => {
       });
       const insufficient = workerOutput({
         kind: 'needs-more-evidence',
+        proposals: [],
+        evidenceIds: [],
         requestedEvidence: ['diff-hunk:abc123'],
       });
       const provider = new ScriptedProvider()
@@ -1141,6 +1211,8 @@ describe('controller: review routing', () => {
     const task = makeTask('com.example.app');
     const insufficient = workerOutput({
       kind: 'needs-more-evidence',
+      proposals: [],
+      evidenceIds: [],
       requestedEvidence: ['source-snapshot:s1'],
     });
     const provider = new ScriptedProvider()

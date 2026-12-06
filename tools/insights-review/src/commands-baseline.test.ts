@@ -174,7 +174,10 @@ function workerOutputObject(requiredIds: string[]) {
     proposals: [
       {
         documentKind: 'observations',
-        document: { documentType: 'observations', observations: [] },
+        document: {
+          documentType: 'observations',
+          observations: [{ id: 'obs-baseline-fixture' }],
+        },
         evidenceIds: [...requiredIds],
       },
     ],

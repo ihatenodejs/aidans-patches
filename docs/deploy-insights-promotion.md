@@ -1,23 +1,25 @@
 # Deploying the insights promotion service
 
-Status: **templates only; not installed, started, enabled, or connected**. This
-document prepares an observe-only Debian/systemd deployment of the promotion
-webhook and gate service. It does not authorize a host, public endpoint, DNS
-record, certificate, firewall change, webhook connection, credential, provider
-call, unattended activation, merge, approval, release, publication, or deploy.
+Status: **observe-only deployment**. An `insights-promotion` service is running
+on `ovh` behind the reverse proxy at `https://gate.patch.p0ntus.com`, the GitHub
+App webhook is connected, and a signed synthetic push was accepted and
+reconciled to `REPORT_MISSING`. No production report exists, the gate is not
+enforcing, and this document still does not authorize a provider call,
+unattended activation, repository protection change, merge, approval, release,
+publication, or deploy.
 
 The GitHub App is installed for the single repository with its expected
-permissions. Its webhook is **not connected** and still has a placeholder URL.
-The service performs no inference. Production OMP execution remains
-`OMP_EXECUTION_BLOCKED`, and the promotion gate is not enforcing.
+permissions. The service performs no inference. Production OMP execution
+remains `OMP_EXECUTION_BLOCKED`.
 
 Canonical behavior and configuration are in
-[`insights-promotion.md`](insights-promotion.md). The deployment objective and
-acceptance criteria are in
-[plan 17](../plans/17-review-engine-deployment.md). Proposed repository
+[`insights-promotion.md`](insights-promotion.md). Proposed repository
 protections are in [`insights-ci-governance.md`](insights-ci-governance.md).
 
-## What is in the templates
+## Deployment files
+
+The repository contains reviewed templates; the observed `ovh` deployment uses
+the same shape with operator-provisioned paths, secrets and service identities.
 
 | Path                                                                       | Purpose                                                                |
 | -------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
@@ -45,9 +47,15 @@ installing anything.
   The service never writes the checkout. The release is owned by the service UID
   because Git rejects cross-owned repositories, but every write bit is removed
   and the unit mounts `/opt` read-only.
-- **Configuration and keys:** protected files under
-  `/etc/insights-promotion`, readable by the service identity where the loader
-  requires it.
+- **Configuration and keys:** `/etc/insights-promotion` is a root-owned
+  directory with group `insights-promotion` and mode `0750`; the service
+  traverses it as a group member. Private files inside are service-owned and
+  mode `0600`: `promotion-service.json`, `enrollment.json`,
+  `build-enrollment.json`, and the App private key. The loader accepts the
+  root-owned immediate directory but requires private files to be service-owned
+  and owner-only, and it rejects any group- or world-writable directory.
+  `promotion.env` stays `root:root` mode `0600` because systemd reads it as
+  root.
 - **State:** the template makes only `/var/lib/insights-promotion` writable to
   the service. It holds the SQLite ledger, the writer-lock directory with the
   owner-only report socket, an optional group handoff socket, and private
@@ -56,11 +64,21 @@ installing anything.
   `ReadWritePaths`, provision the configured group, and add
   `SupplementaryGroups=<group>` to the unit if it is not the service's primary
   group; do not widen the state directory.
-- **Build artifacts:** read-only to the service under
-  `/srv/insights-promotion/build-artifacts`, written by the separate build
-  authority.
-- **Network:** the service binds only `127.0.0.1:<port>`; a local reverse proxy
-  terminates public HTTPS. The service port is never exposed directly.
+- **Build artifacts:** `/srv/insights-promotion/build-artifacts` is root-owned
+  with group `insights-promotion` and mode `0750`, read-only to the service. The
+  separate build authority owns each `<revision-sha>` directory and the five
+  package files as `root:insights-promotion`; directories use `0750` and files
+  `0640`, never group- or world-writable. The loader accepts root-owned build
+  directories and files for that separate builder, but still requires exact
+  regular-file paths, snapshots the exact bytes, and rejects every symlink.
+- **Network:** the service binds only `127.0.0.1:<port>` (the example uses
+  `8787`); a local reverse proxy reaches that exact loopback port. If the
+  service is containerized, use a private Docker bridge and map the exact port
+  only to host `127.0.0.1` (or reach it only from the bridge). Never publish it
+  to `0.0.0.0` or a public interface.
+- **Health:** `GET /healthz` is HTTP-process liveness only. It returns
+  `{"status":"ok"}` when the local listener accepts requests; it does not run
+  validation, contact GitHub, prove a report exists, or indicate gate health.
 - **Concurrency:** one service instance only. The configuration requires
   `deploymentMode: "single-instance"` and the runtime takes an exclusive local
   SQLite writer lock. There is no cross-host fencing.
@@ -92,7 +110,8 @@ This is an explicit deployment prerequisite, not an optional convenience:
 - The proxy must not decompress, rewrite, re-encode, or buffer-transform the
   request body. The HMAC is verified over the exact bytes.
 - Bound the body at 1 MiB. The service also enforces its own maximum.
-- Do not publish `/healthz`; it is a local operator check.
+- Do not publish `/healthz`; it is a local liveness check, not a gate-health
+  signal.
 - Inbound policy: deny by default, allow public TCP 443 to the proxy, allow
   administration over SSH from the operator network, and deny the service port
   from every external interface. If applying an allowlist, restrict 443 to the
@@ -114,10 +133,10 @@ sudo ufw deny 8787/tcp
 sudo ufw enable
 ```
 
-The actual public hostname, DNS record, certificate, proxy installation, and
-GitHub webhook URL are **unresolved**. The App webhook remains a placeholder
-and must not be connected until the endpoint is verified and activation is
-separately approved.
+The observed endpoint is `https://gate.patch.p0ntus.com` with a connected App
+webhook. DNS, certificate, proxy and firewall state are operator-managed and
+not verified by this repository; re-verify them before any enforcement change.
+Any new endpoint or webhook connection requires separate human approval.
 
 ### GitHub and signing material
 
@@ -138,6 +157,11 @@ separately approved.
   `/srv/insights-promotion/build-artifacts/<revision-sha>/` with
   `statement.json`, `signature.txt`, `bundle.mpp`, `metadata.json`, and
   `binding.json`. The builder and signing authority are provisioned separately.
+  The `<revision-sha>` directory and files are `root:insights-promotion`
+  (directories `0750`, files `0640`), contain no group/world write, and are
+  never symlinks. The loader accepts that root ownership but requires the exact
+  file names and snapshots the exact bytes. A builder that runs as the service
+  UID may instead leave packages service-owned at `0700`/`0600`.
 - `derivation.targetBindingPath`, `derivation.modelConfigPath`, and
   `derivation.bundleVersion` refer to candidate-tracked values. The example
   names are placeholders; the repository does not yet track a canonical
@@ -228,10 +252,13 @@ service.
 ### 3. Install protected configuration and secrets
 
 The loader reads `promotion-service.json`, `enrollment.json`, the build
-enrollment, and the App private key as the service identity. The file owner
-must be the service UID, not root. Private files must be mode `0600`. Parent
-directories must be owned by root or the service and must not be group- or
-world-writable.
+enrollment, and the App private key as the service identity.
+`/etc/insights-promotion` is `root:insights-promotion` mode `0750`; the
+immediate directory may be root-owned because the loader accepts root or the
+service for directories.
+Private files must be owned by the service UID and mode `0600`; a root-owned
+private file is rejected. Parent directories must be root- or service-owned and
+must not be group- or world-writable.
 
 ```bash
 sudo install -o insights-promotion -g insights-promotion -m 0600 \
@@ -270,9 +297,11 @@ sudo chmod 0600 /etc/insights-promotion/promotion-service.json \
 
 Replace every placeholder, including the repository, App and installation IDs,
 bot and check App IDs, bundle version, provider identity digest, and the
-candidate-tracked derivation paths. Replace the example enrollment public keys
-with the separately provisioned producer and build keys. Never put a private
-key in an enrollment file.
+candidate-tracked derivation paths. `derivation.bundlePath` must name the
+compiled dataset `.mpp` (for example `patches-bundle.mpp`), not the
+`patches-bundle.json` release descriptor; the loader rejects any other suffix.
+Replace the example enrollment public keys with the separately provisioned
+producer and build keys. Never put a private key in an enrollment file.
 
 Then edit `/etc/insights-promotion/promotion.env` as root and replace the
 webhook-secret placeholder. Keep it `root:root` mode `0600`. The App private key
@@ -290,8 +319,10 @@ sudo install -o root -g root -m 0644 \
 sudo systemctl daemon-reload
 ```
 
-Do **not** run `systemctl start`, `systemctl enable`, or connect the webhook
-yet.
+On a new host, do **not** run `systemctl start`, `systemctl enable`, or connect
+the webhook until explicit approval. The observed `ovh` deployment is already
+running with the webhook connected in observe-only mode; keep the recovery
+timer disabled while the service runs.
 
 ## Check the installation
 
@@ -316,17 +347,21 @@ jq empty /etc/insights-promotion/promotion-service.json
 jq empty /etc/insights-promotion/enrollment.json
 jq empty /etc/insights-promotion/build-enrollment.json
 
-# The service identity can read configuration but cannot write it or the code.
+# The service identity can read configuration. The private files are
+# owner-writable 0600, so the unit mounts /etc read-only at runtime; the
+# directory itself is root:insights-promotion 0750.
 sudo -u insights-promotion test -r /etc/insights-promotion/promotion-service.json
 sudo -u insights-promotion test -r /etc/insights-promotion/github-app-private-key.pem
 sudo -u insights-promotion test -r /etc/insights-promotion/enrollment.json
 sudo -u insights-promotion test -r /etc/insights-promotion/build-enrollment.json
-sudo -u insights-promotion test ! -w /etc/insights-promotion/promotion-service.json
 sudo -u insights-promotion test ! -w /opt/aidans-patches-insights/current
 sudo -u insights-promotion test -r \
   /opt/aidans-patches-insights/current/node_modules/ajv/package.json
+stat -c '%U:%G %a' /etc/insights-promotion \
+  /etc/insights-promotion/promotion-service.json
 
-# State is writable; the code, config, and build artifacts are not.
+# State is writable; the running unit mounts code, config, and build artifacts
+# read-only.
 sudo -u insights-promotion test -w /var/lib/insights-promotion
 sudo -u insights-promotion test ! -w /srv/insights-promotion/build-artifacts
 namei -l /etc/insights-promotion/promotion-service.json
@@ -354,15 +389,21 @@ activation approval.
 
 ### What was verified for these templates
 
-The templates in this change were checked textually: the JSON examples parse,
-the unit files have valid section and directive structure, and no secret values
-are present. The configuration example was also loaded by
-`loadPromotionServiceConfig` with temporary path substitutions and the example
-public keys; that validates field shape, not real credentials, artifacts, or
-GitHub access. `systemd-analyze verify`, `systemd-analyze security`, a Linux
-startup, `shellcheck`, TLS issuance, DNS resolution, firewall rules, and GitHub
-webhook delivery were **not** run. `shellcheck` is not applicable because this
-change adds no shell scripts. Treat the commands above as the required target
+The repository templates were checked textually: the JSON examples parse, the
+unit files have valid section and directive structure, and no secret values are
+present. The configuration example was also loaded by
+`loadPromotionServiceConfig` with temporary path substitutions, owner-only file
+modes, and the example public keys; that validates field shape, not real
+credentials, artifacts, or GitHub access. Focused tests cover root-owned
+directory and file acceptance, writable and foreign-owner rejection,
+build-package round-trip loading, and the `.mpp` bundle-path requirement.
+`systemd-analyze verify`,
+`systemd-analyze security`, `shellcheck`, TLS issuance, DNS resolution, firewall
+rules, and GitHub webhook delivery were **not** run as part of that check.
+`shellcheck` is not applicable because this repository adds no shell scripts.
+The observed `ovh` deployment accepted a signed synthetic push and reconciled
+to `REPORT_MISSING`; that is not evidence of a production report, gate
+enforcement, or provider execution. Treat the commands above as required target
 host checks, not as completed evidence.
 
 ## Start, pause, resume, and stop
@@ -378,7 +419,8 @@ systemctl status insights-promotion.service
 # Follow logs. Do not paste secrets into logs or issues.
 journalctl -u insights-promotion.service -f
 
-# Local-only health check; never proxy this publicly.
+# Local-only liveness check; never proxy this publicly. `ok` means the HTTP
+# process accepts requests, not that the gate is healthy or enforcing.
 curl --fail --silent http://127.0.0.1:8787/healthz
 
 # Pause without disabling.
@@ -440,7 +482,9 @@ still required before both can run concurrently.
 ## Public endpoint, reverse proxy, and GitHub webhook
 
 Install the TLS-terminating proxy only after DNS and a certificate exist. The
-example configuration is
+observe-only `ovh` deployment already uses this shape at
+`https://gate.patch.p0ntus.com`. For any new host or reconfiguration, start from
+the example configuration in
 `tools/insights-review/deploy/reverse-proxy/nginx.conf.example`.
 
 ```bash
@@ -458,15 +502,16 @@ process. Do not publish the service port, the proxy's upstream error pages, or
 `POST /webhook` reach the service, and that the body and signature headers are
 preserved.
 
-Only after that verification, and only with explicit approval, configure the
-GitHub App webhook:
+The observed deployment has the GitHub App webhook connected in observe-only
+mode. Any new URL, event set, or activation change still requires explicit
+human approval:
 
-- Payload URL: `https://<public-host>/webhook`
+- Payload URL: `https://gate.patch.p0ntus.com/webhook`
 - Content type: `application/json`
 - Secret: exactly the value in `/etc/insights-promotion/promotion.env`
 - SSL verification: enabled
 - Events: `push` only for this service; other events are rejected or ignored
-- Active: leave disabled until activation approval
+- Active: connected for observe-only detection; the gate is not enforcing
 
 Do not assume a `GITHUB_TOKEN`-created pull request suppresses approval-required
 workflow runs. The host cannot satisfy a maintainer approval, merge, publish,
@@ -493,7 +538,7 @@ sudo sqlite3 /var/lib/insights-promotion/promotion.sqlite \
 
 Install the new release under a new immutable path as in the install steps,
 point `current` at it, then `sudo systemctl daemon-reload` and start the service.
-Verify the journal, local health endpoint, and the next revalidation before
+Verify the journal, local liveness endpoint, and the next revalidation before
 considering the update complete.
 
 Roll back code by repointing `current` to the previous release and starting the
@@ -561,23 +606,25 @@ The units enforce:
 - bounded restart attempts and timeouts;
 - no provider credentials, model flags, or inference path.
 
-Unresolved before any activation:
+Unresolved before any enforcement change:
 
-- **Public endpoint and TLS:** no hostname, DNS record, certificate, reverse
-  proxy, firewall rule, or GitHub webhook connection exists.
+- **Public endpoint and TLS:** the observe-only endpoint exists at
+  `https://gate.patch.p0ntus.com` and the GitHub webhook is connected. The
+  proxy still returns 404 for `/healthz`, exposes only the intended hostname
+  and `POST /webhook`, and preserves the raw body and signature headers; those
+  properties remain operator-verified, not repository-verified.
 - **Recovery concurrency:** the separate recovery unit uses the same writer lock
   as the service and cannot run concurrently; detection-level hourly recovery
   is not exposed as a CLI command.
-- **Configuration artifacts:** `target-binding.json`, `model.json`, build
-  packages, producer/build enrollments, and the trusted provider identity
+- **Configuration artifacts:** `target-binding.json`, `model.json`, production
+  build packages, producer/build enrollments, and the trusted provider identity
   digest are not provisioned. Production OMP execution is blocked.
 - **GitHub enforcement:** the `Insights Promotion Gate` check is not required,
   no strict up-to-date ruleset or merge-queue rule is applied, and the
   dashboard is a code path only.
 - **Authorization:** no provider spending, unattended activation, repository
-  protection change, deployment, publication, or merge is approved by this
-  document.
+  protection change, publication, or merge is approved by this document.
+  Further deployment or activation changes require separate human approval.
 
-Final deployment, activation, and any stable publication remain human-approved
-actions. Automation may prepare templates, dry-run evidence, and a draft
-change only.
+Final activation and any stable publication remain human-approved actions.
+Automation may prepare templates, dry-run evidence, and a draft change only.

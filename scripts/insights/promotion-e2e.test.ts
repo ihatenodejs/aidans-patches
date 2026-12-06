@@ -29,7 +29,6 @@ import type {
   GitHubRepositoryPermission,
 } from './promotion-github';
 import {
-  PROMOTION_ATTRIBUTION_VERSION,
   PromotionApp,
   promotionApprovalCommand,
   type PromotionGitHub,
@@ -37,7 +36,6 @@ import {
 } from './promotion-app';
 import {
   buildPromotionReport,
-  promotionReportDigest,
   signPromotionReport,
   type PromotionCurrentState,
   type PromotionReport,
@@ -553,14 +551,15 @@ async function approve(
   });
 }
 
-async function deliverMergeGroup(h: Harness, headSha: string, baseSha: string) {
+async function deliverMergeGroup(
+  h: Harness,
+  headSha: string,
+  baseSha: string,
+  deliveryId = '01234567-89ab-4cde-8f01-e2e000000002',
+) {
   const text = JSON.stringify(mergeGroupBody(headSha, baseSha));
   return h.app.handleWebhook({
-    headers: webhookHeaders(
-      'merge_group',
-      text,
-      '01234567-89ab-4cde-8f01-e2e000000002',
-    ),
+    headers: webhookHeaders('merge_group', text, deliveryId),
     rawBody: text,
   });
 }
@@ -898,7 +897,7 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
     }
   });
 
-  test('publishes success for an exact synthetic report and live approval', async () => {
+  test('publishes success after a group report is approved through the webhook', async () => {
     const h = harness();
     const groupSha = 'c'.repeat(40);
     const fixture = signedFixture({
@@ -911,12 +910,6 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
       },
     });
     h.setCurrent(fixture.report);
-    const report = h.store.appendReport(fixture.envelope, {
-      nowMs: NOW,
-      current: currentStateFrom(fixture.report),
-      expectedReportId: fixture.report.reportId,
-      expectedReportDigest: promotionReportDigest(fixture.report),
-    });
     await h.github.ensurePromotionDashboard({
       title: 'Promotion: dev → main',
       body: '',
@@ -940,47 +933,40 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
       treeSha: CANDIDATE,
       parents: [BASE, CANDIDATE],
     });
-    const command = promotionApprovalCommand(
-      fixture.report.reportId,
-      fixture.report.reviewedRelevantInputFingerprint,
-    );
-    h.github.issueComments.set(555, {
-      id: 555,
-      body: command,
-      user: { id: MAINTAINER_ID, login: MAINTAINER_LOGIN, type: 'User' },
-      createdAt: CREATED,
-      updatedAt: CREATED,
-      htmlUrl: `https://example.invalid/${REPOSITORY}/pull/${DASHBOARD}#issuecomment-555`,
-    });
-    h.store.appendApproval(
-      {
-        approvalId: 'ap-e2e-group',
-        reportId: report.reportId,
-        reportDigest: report.reportDigest,
-        reviewedRelevantInputFingerprint:
-          report.reviewedRelevantInputFingerprint,
-        actor: {
-          numericId: MAINTAINER_ID,
-          login: MAINTAINER_LOGIN,
-          permission: 'maintain',
-          kind: 'user',
-        },
-        sourceCommentId: 555,
-        commandDigest: sha256Hex(command),
-        approvedAtMs: NOW,
-        expiresAtMs: null,
-        attributionVersion: PROMOTION_ATTRIBUTION_VERSION,
-      },
-      {
-        nowMs: NOW,
-        current: currentStateFrom(fixture.report),
-        expectedReportId: report.reportId,
-        expectedReportDigest: report.reportDigest,
-      },
-    );
 
-    const result = await deliverMergeGroup(h, groupSha, BASE);
-    expect(result.status).toBe('processed');
+    await h.app.ingestReport(fixture.envelope, {
+      queueRef: MERGE_GROUP_REF,
+    });
+    expect(h.store.listReports()).toHaveLength(1);
+
+    // The group event records the authenticated delivery and publishes the
+    // unapproved failure; it cannot attach an approval by itself.
+    const pending = await deliverMergeGroup(h, groupSha, BASE);
+    expect(pending.status).toBe('processed');
+    expect(pending.gate?.ok).toBe(false);
+    expect(pending.gate?.gateStatus).toBe('failure');
+    expect(pending.gate?.reason).toBe('NO_APPROVAL');
+    expect(h.store.listApprovals()).toEqual([]);
+
+    // Approval must go through the signed issue_comment webhook, which finds
+    // the recorded merge_group delivery, re-verifies queue membership and
+    // resolves the synthetic queue context before appending anything.
+    const approved = await approve(h, fixture.report);
+    expect(approved.status).toBe('processed');
+    expect(approved.approval?.created).toBe(true);
+    expect(approved.gate).toBeNull();
+    expect(h.store.listApprovals(fixture.report.reportId)).toHaveLength(1);
+
+    // A subsequent checks_requested delivery re-evaluates the exact group and
+    // publishes success on that synthetic head.
+    const result = await deliverMergeGroup(
+      h,
+      groupSha,
+      BASE,
+      '01234567-89ab-4cde-8f01-e2e000000003',
+    );
+    expect(result.status).toBe('duplicate');
+    expect(result.reason).toBe('coalescing-key');
     expect(result.gate?.ok).toBe(true);
     expect(result.gate?.gateStatus).toBe('success');
     expect(result.gate?.reason).toBe('AUTHORIZED');

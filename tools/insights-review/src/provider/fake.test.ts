@@ -63,6 +63,10 @@ describe('createFakeProvider', () => {
     expect(output.kind).toBe('observation-proposal');
     expect(output.proposals).toHaveLength(1);
     expect(output.proposals[0].evidenceIds).toEqual(['ev-001']);
+    expect(output.proposals[0].document).toMatchObject({
+      documentType: 'observations',
+      observations: [{ id: 'obs-fake-001' }],
+    });
     expect(output.evidenceIds).toEqual(['ev-001']);
     await provider.dispose();
   });
@@ -73,6 +77,36 @@ describe('createFakeProvider', () => {
     const output = JSON.parse(result.rawOutput!);
     expect(output.decision).toBe('accept');
     expect(output.reasons.length).toBeGreaterThan(0);
+    await provider.dispose();
+  });
+
+  test('emits a non-empty coverage candidate for the analyst role', async () => {
+    const provider = createFakeProvider();
+    const result = await provider.run(request('analyst'));
+    const output = JSON.parse(result.rawOutput!);
+    expect(output.kind).toBe('coverage-proposal');
+    expect(output.proposals[0].document).toMatchObject({
+      documentType: 'coverage-candidates',
+      candidates: [{ id: 'cand-fake-001' }],
+    });
+    await provider.dispose();
+  });
+
+  test('requests evidence when the packet has no indexed evidence', async () => {
+    const provider = createFakeProvider();
+    const emptyPacket: EvidencePacket = { ...packet, evidenceIndex: [] };
+    const emptyRequest: ProviderJobRequest = {
+      ...request('extractor'),
+      envelope: {
+        ...request('extractor').envelope,
+        packetJson: JSON.stringify(emptyPacket),
+      },
+    };
+    const result = await provider.run(emptyRequest);
+    const output = JSON.parse(result.rawOutput!);
+    expect(output.kind).toBe('needs-more-evidence');
+    expect(output.proposals).toEqual([]);
+    expect(output.requestedEvidence.length).toBeGreaterThan(0);
     await provider.dispose();
   });
 

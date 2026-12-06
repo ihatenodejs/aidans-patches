@@ -1611,7 +1611,11 @@ function workerOutputObject(requiredIds: string[], rawMarker: string | null) {
     proposals: [
       {
         documentKind: 'observations',
-        document: { documentType: 'observations', observations: [] },
+        document: {
+          documentType: 'observations',
+          schemaVersion: 1,
+          observations: [{ id: 'obs-synthetic-benchmark-001' }],
+        },
         evidenceIds: [...requiredIds],
       },
     ],
