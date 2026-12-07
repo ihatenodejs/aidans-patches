@@ -855,6 +855,44 @@ describe('merge-group candidate derivation and production', () => {
   });
 });
 
+const DELETED_SOURCE_PATH = 'patches/src/main/kotlin/shared/DeletedFixture.kt';
+
+describe('deleted promotion inputs', () => {
+  test('binds a deleted source to the base bytes and candidate absence', () => {
+    const repo = fixture('promotion-deleted-source');
+    seed(repo);
+    repo.write(DELETED_SOURCE_PATH, 'object DeletedFixture\n');
+    const base = repo.commit('base with deletable source');
+    repo.branch('dev');
+    repo.checkout('dev');
+    repo.write(SOURCE_PATH, 'class App { /* candidate */ }\n');
+    repo.remove(DELETED_SOURCE_PATH);
+    const candidate = repo.commit('delete source');
+
+    const derived = derivePromotionCandidateInputs(
+      options(repo, {
+        expectedBaseRevision: base,
+        expectedCandidateRevision: candidate,
+      }),
+    );
+    expect(derived.removedInputs).toEqual([
+      {
+        path: DELETED_SOURCE_PATH,
+        kind: 'source',
+        sha256: sha256Hex('object DeletedFixture\n'),
+        deleted: true,
+      },
+    ]);
+    expect(
+      derived.inputs.some((entry) => entry.path === DELETED_SOURCE_PATH),
+    ).toBe(false);
+    expect(derived.changedPaths).toContainEqual({
+      path: DELETED_SOURCE_PATH,
+      change: 'deleted',
+    });
+  });
+});
+
 describe('trusted promotion candidate inputs', () => {
   test('pins every fixed, source, research and policy lookup at exact refs', () => {
     const repo = fixture('promotion-inputs');

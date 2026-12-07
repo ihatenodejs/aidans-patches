@@ -1607,7 +1607,7 @@ export function createPromotionCurrentStateResolver(
       baseRevision: derived.baseRevision,
       intendedUse: config.intendedUse,
       reviewProvider: config.reviewProvider,
-      inputs: derived.inputs,
+      inputs: [...derived.inputs, ...(derived.removedInputs ?? [])],
       metadata: {
         path: derived.metadata.path,
         sha256: derived.metadata.sha256,

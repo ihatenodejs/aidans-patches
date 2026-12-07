@@ -395,6 +395,60 @@ describe('merge-group queue ref validation', () => {
   });
 });
 
+describe('deleted promotion inputs', () => {
+  test('binds a removed source to base bytes and rejects a candidate file', async () => {
+    const removedPath = 'patches/src/main/kotlin/Old.kt';
+    const baseContent = 'class Old\n';
+    const baseSha = sha256Hex(baseContent);
+    const baseResolver = makeResolver({
+      bytes: { [removedPath]: baseContent },
+    });
+    const resolver: PromotionProducerResolver = {
+      ...baseResolver,
+      readBlob(revision, path) {
+        if (path === removedPath && revision === CANDIDATE)
+          throw new Error('missing blob');
+        return baseResolver.readBlob(revision, path);
+      },
+      readBaseBlob(revision, path) {
+        if (revision !== BASE) throw new Error('wrong base revision');
+        if (path !== removedPath) throw new Error('missing base blob');
+        return new TextEncoder().encode(baseContent);
+      },
+    };
+    const envelope = await producePromotionReportEnvelope(
+      options({
+        resolver,
+        removedInputs: [
+          {
+            path: removedPath,
+            kind: 'source',
+            sha256: baseSha,
+            deleted: true,
+          },
+        ],
+      }),
+    );
+    expect(envelope.report.relevantInputs).toContainEqual({
+      path: removedPath,
+      kind: 'source',
+      sha256: baseSha,
+      deleted: true,
+    });
+    expect(envelope.report.relevantInputFingerprint).toBe(
+      promotionRelevantInputFingerprint([
+        ...INPUTS,
+        {
+          path: removedPath,
+          kind: 'source',
+          sha256: baseSha,
+          deleted: true,
+        },
+      ]),
+    );
+  });
+});
+
 describe('trusted promotion producer', () => {
   test('passes only selected, verified base and candidate evidence to the adapter', async () => {
     const registry = 'insights/registry/providers.json';
