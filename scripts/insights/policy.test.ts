@@ -76,6 +76,10 @@ const approvedBaselineDocuments: Record<string, string> = {
     'b164278511da02fb7f2230c335a07870a5ee587cf106af0415a88b8e724d71bb',
   'apps/com.adobe.reader/coverage-candidates.json':
     '3ea118d6357247e8af5ec38a86a2ac6ca269d8351cf8d2e1c516e1bbd1cac786',
+  'apps/com.ashtoncofer.Buzz/1.72.0/observations.json':
+    'd68402d05546e6e05945fbcff0d0694ea822bc28f9f85b7d7df961d8f74550f8',
+  'apps/com.ashtoncofer.Buzz/coverage-candidates.json':
+    'ea576da48f682dda804c9e0d21442b1cadd97b005326c415a8dc60561706a416',
   'apps/com.avinside/10.2606.1/observations.json':
     '6316849dedaaa7cc2f3669fae2f3d47938210ea49d12dbd8b13035f2ca7966bb',
   'apps/com.avinside/coverage-candidates.json':
@@ -92,6 +96,10 @@ const approvedBaselineDocuments: Record<string, string> = {
     'be329642008b60eb364e01bd2bffc93d7587cdf41f981c270945b1e9a8c234be',
   'apps/com.eab.se/coverage-candidates.json':
     '75859507508b3f39ba931b364e1e7efe187038de7d5e91654e7945425bf546b8',
+  'apps/com.groundspeak.geocaching.intro/10.24.0/observations.json':
+    'da1ef2be1c203d277850e81dae8752087f5baa18d5e702786d14a9c9cc0e83bc',
+  'apps/com.groundspeak.geocaching.intro/coverage-candidates.json':
+    'ea29a385e5af271746097cd29a818d9d214655dfcef5ab8cb60ff7673c650925',
   'apps/com.instructure.candroid/8.12.0/observations.json':
     'c9f732c6f56142361ef386958c4ed7eabbedfeed60253824f5a7462c55d9388d',
   'apps/com.instructure.candroid/coverage-candidates.json':

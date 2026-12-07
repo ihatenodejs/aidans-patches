@@ -1,0 +1,225 @@
+{
+  "decisions": [],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Pinned documentation for the stated app version; no artifact was inspected for this record.",
+      "artifact": null,
+      "author": "AI research assistant",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The cited documentation states the version and describes the component; the claim is documentary and does not establish artifact verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 83,
+            "start": 82
+          },
+          "note": "Documentation describes first-party Firebase Analytics and Google Measurement event dispatch.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 9,
+            "start": 9
+          },
+          "note": "Documented package and supported version.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.24.0-001",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-07T16:09:00.354Z",
+      "scopeFingerprint": "646cbe93a6f8371a9de24148dbe355e775ef8f7db757e82bc199c856a9b4d7b9",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Pinned documentation for the stated app version; no artifact was inspected for this record.",
+      "artifact": null,
+      "author": "AI research assistant",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The cited documentation states the version and describes the component; the claim is documentary and does not establish artifact verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 84,
+            "start": 84
+          },
+          "note": "Documentation describes Firebase Crashlytics and the internal crash wrapper.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 9,
+            "start": 9
+          },
+          "note": "Documented package and supported version.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.24.0-002",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-07T16:09:00.354Z",
+      "scopeFingerprint": "29fd968d96c0d9808d30545493b565196945f15d9b28ba45dd42b4abc9939fa8",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Pinned documentation for the stated app version; no artifact was inspected for this record.",
+      "artifact": null,
+      "author": "AI research assistant",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The cited documentation states the version and describes the component; the claim is documentary and does not establish artifact verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 85,
+            "start": 85
+          },
+          "note": "Documentation describes Firebase Performance and In-App Messaging.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 9,
+            "start": 9
+          },
+          "note": "Documented package and supported version.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.24.0-003",
+      "implementationId": "firebase-performance",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-07T16:09:00.354Z",
+      "scopeFingerprint": "03b675da0a7ea71b6caf6b8078ea8824159787dad45e77895339795761ba6621",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Pinned documentation for the stated app version; no artifact was inspected for this record.",
+      "artifact": null,
+      "author": "AI research assistant",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The cited documentation states the version and describes the component; the claim is documentary and does not establish artifact verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 86,
+            "start": 86
+          },
+          "note": "Documentation describes Google Play Advertising ID consumption by Google Measurement.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 9,
+            "start": 9
+          },
+          "note": "Documented package and supported version.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.24.0-004",
+      "implementationId": "google-advertising-id",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-07T16:09:00.354Z",
+      "scopeFingerprint": "cb53f7588c651d6b72f72e1215f5510bcd34dc4ab98cde445ebe4b61ee854e9a",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Pinned documentation for the stated app version; no artifact was inspected for this record.",
+      "artifact": null,
+      "author": "AI research assistant",
+      "catalogRevision": null,
+      "category": "marketing",
+      "confidenceRationale": "The cited documentation states the version and describes the component; the claim is documentary and does not establish artifact verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 88,
+            "start": 88
+          },
+          "note": "Documentation describes Iterable marketing automation event and profile APIs.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-07",
+          "commit": "001f646032f7404223961c7f099232dd6417ab24",
+          "kind": "documented-source",
+          "lines": {
+            "end": 9,
+            "start": 9
+          },
+          "note": "Documented package and supported version.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.24.0-005",
+      "implementationId": "iterable",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-07T16:09:00.354Z",
+      "scopeFingerprint": "7de0be84d6fb931159188c5a88a92952e2107a57c492b6fde89715366a37c5f3",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.groundspeak.geocaching.intro",
+  "schemaVersion": 1,
+  "versionCode": null,
+  "versionName": "10.24.0"
+}
