@@ -99,7 +99,7 @@ const approvedBaselineDocuments: Record<string, string> = {
   'apps/com.groundspeak.geocaching.intro/10.24.0/observations.json':
     'f3c8ce1d395e3f8fc94d13bfc85b994c9870b0532a89594aad417119d8daca89',
   'apps/com.groundspeak.geocaching.intro/coverage-candidates.json':
-    '331aacf9ddfa2465a0b99943c382c15f718ae01821e8bc8de503e1580e13e3d9',
+    'e593b22c87cfdf13444fb7937cf36043a521315e070641614807ca488525e60a',
   'apps/com.instructure.candroid/8.12.0/observations.json':
     'c9f732c6f56142361ef386958c4ed7eabbedfeed60253824f5a7462c55d9388d',
   'apps/com.instructure.candroid/coverage-candidates.json':
