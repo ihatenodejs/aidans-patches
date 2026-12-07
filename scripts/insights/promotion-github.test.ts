@@ -1194,6 +1194,40 @@ describe('comments, checks, and dashboard', () => {
     expect(created.checkRun.id).toBe(56);
   });
 
+  test('accepts GitHub Actions checks with null output title and summary', async () => {
+    const h = harness((call) => {
+      const pathname = new URL(call.url).pathname;
+      if (
+        call.method === 'GET' &&
+        pathname.endsWith(`/commits/${headSha}/check-runs`)
+      )
+        return responseJson({
+          total_count: 1,
+          check_runs: [
+            checkRunFixture({
+              id: 77,
+              name: 'Test & Build Gate',
+              app: { id: 15368, slug: 'github-actions' },
+              status: 'completed',
+              conclusion: 'success',
+              output: { title: null, summary: null, text: null },
+            }),
+          ],
+        });
+      return undefined;
+    });
+
+    const runs = await h.client.listCheckRuns(headSha);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      id: 77,
+      name: 'Test & Build Gate',
+      appId: 15368,
+      conclusion: 'success',
+      output: { title: '', summary: '' },
+    });
+  });
+
   test('publishes group failure without modifying a newer foreign success', async () => {
     const h = harness((call) => {
       const pathname = new URL(call.url).pathname;
