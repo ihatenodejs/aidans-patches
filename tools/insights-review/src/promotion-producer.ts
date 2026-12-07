@@ -373,6 +373,37 @@ export interface PromotionCoverageRequest {
   readonly provenance: 'trusted-compiled-metadata';
 }
 
+/**
+ * Paths that carry app, research or local-artifact meaning. A candidate with
+ * no compiled target change may use a deterministic repository-level
+ * no-impact report only when every changed relevant input is tooling-only;
+ * app, research and local-artifact changes still require a real review.
+ */
+const NO_IMPACT_NON_TOOLING_PREFIXES = [
+  'insights/',
+  'patches/',
+  'extensions/',
+  'apk/',
+  'analysis/',
+] as const;
+
+const NO_IMPACT_TOOLING_KINDS: ReadonlySet<PromotionInputKind> = new Set([
+  'source',
+  'workflow',
+]);
+
+export function isNoImpactToolingOnly(
+  inputs: readonly PromotionInput[],
+): boolean {
+  return inputs.every((input) => {
+    if (!NO_IMPACT_TOOLING_KINDS.has(input.kind)) return false;
+    return !NO_IMPACT_NON_TOOLING_PREFIXES.some(
+      (prefix) =>
+        input.path === prefix.slice(0, -1) || input.path.startsWith(prefix),
+    );
+  });
+}
+
 export type PromotionReviewDecision = 'accept' | 'reject' | 'defer' | 'failed';
 
 /** One frozen proposer/reviewer dispatch. Digests are recomputed by the producer. */
@@ -2661,6 +2692,15 @@ export async function producePromotionReportEnvelope(
     options.coverage === undefined
       ? []
       : normalizeCoverageTargets(options.coverage.targets, 'coverage');
+  if (
+    intendedUse === 'real-approval' &&
+    coverageTargets.length === 0 &&
+    !isNoImpactToolingOnly(computed)
+  )
+    fail(
+      'COVERAGE_INCOMPLETE',
+      'no-impact reports require tooling-only changed inputs',
+    );
   if (intendedUse === 'real-approval' && !options.reviewDispatchLog)
     fail(
       'DISPATCH_LOG_UNAVAILABLE',
