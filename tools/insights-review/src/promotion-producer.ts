@@ -1224,8 +1224,6 @@ export function createPromotionReviewEngineAdapter(
     async review(input) {
       if (input === null || typeof input !== 'object')
         fail('REVIEW_FAILED', 'review input is malformed');
-      if (!input.coverage)
-        fail('COVERAGE_INCOMPLETE', 'target coverage is required');
       if (!(input.metadataBytes instanceof Uint8Array))
         fail('REVIEW_FAILED', 'candidate metadata bytes are missing');
       if (!(input.baseMetadataBytes instanceof Uint8Array))
@@ -1245,6 +1243,62 @@ export function createPromotionReviewEngineAdapter(
             `review evidence is not UTF-8 text: ${entry.path}`,
           );
         }
+      }
+      if (input.coverage === null) {
+        const noImpactIdentity = sha256Hex(
+          canonicalJson({
+            schemaVersion: 1,
+            kind: 'insights-promotion-no-impact-review',
+            target: input.target,
+            candidateRevision: input.candidateRevision,
+            baseRevision: input.baseRevision,
+            metadataSha256: input.metadata.sha256,
+            baseMetadataSha256: input.baseMetadataSha256,
+            sourceClosureFingerprint: input.sourceClosure.fingerprint,
+            registrySubsetDigest: input.registrySubsetDigest,
+            buildProvenance: input.buildProvenance,
+            relevantInputs: input.relevantInputs,
+          }),
+        );
+        const context: PromotionReviewCoverageContext = {
+          target: input.target,
+          candidateRevision: input.candidateRevision,
+          baseRevision: input.baseRevision,
+          metadataSha256: input.metadata.sha256,
+          baseMetadataSha256: input.baseMetadataSha256,
+          registrySubsetDigest: input.registrySubsetDigest,
+          bundle: input.bundle,
+          targetFingerprint: input.targetFingerprint,
+          sourceClosureFingerprint: input.sourceClosure.fingerprint,
+          validationResultDigest: input.validation.resultDigest,
+          promptPolicyDigest: input.promptPolicyDigest,
+          schemaPolicyDigest: input.schemaPolicyDigest,
+          modelConfigDigest: input.modelConfigDigest,
+          enforcementPolicyDigest: input.enforcementPolicyDigest,
+          buildProvenance: input.buildProvenance,
+          evidence: input.evidence,
+          coverageIdentity: noImpactIdentity,
+        };
+        const dispatch: PromotionReviewTaskDispatch[] = [];
+        return {
+          provider: {
+            kind: options.provider.kind,
+            production,
+            identityDigest,
+          },
+          evidenceDigest: promotionReviewEvidenceDigest(context, dispatch),
+          dispatch,
+          research: {
+            status: 'completed',
+            agent: 'producer:no-impact',
+            result:
+              'No compiled target changed between base and candidate. ' +
+              'Deterministic repository-level no-impact review; source and ' +
+              'validation digests are bound, and the separate human promotion ' +
+              'approval remains required.',
+            verdictRefs: [],
+          },
+        };
       }
       const coverageTargets = normalizeCoverageTargets(
         input.coverage.targets,
@@ -2607,11 +2661,6 @@ export async function producePromotionReportEnvelope(
     options.coverage === undefined
       ? []
       : normalizeCoverageTargets(options.coverage.targets, 'coverage');
-  if (intendedUse === 'real-approval' && coverageTargets.length === 0)
-    fail(
-      'COVERAGE_INCOMPLETE',
-      'real approval requires a non-empty compiled target mapping',
-    );
   if (intendedUse === 'real-approval' && !options.reviewDispatchLog)
     fail(
       'DISPATCH_LOG_UNAVAILABLE',

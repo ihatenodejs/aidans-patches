@@ -598,7 +598,7 @@ describe('authenticated promotion build artifacts', () => {
     await expect(
       producePromotionReportEnvelope(producer),
     ).rejects.toMatchObject({
-      code: 'COVERAGE_INCOMPLETE',
+      code: 'DISPATCH_LOG_UNAVAILABLE',
     });
     await expect(
       producePromotionReportEnvelope({ ...producer, resolver }),
