@@ -196,12 +196,12 @@ Any new endpoint or webhook connection requires separate human approval.
   never symlinks. The loader accepts that root ownership but requires the exact
   file names and snapshots the exact bytes. A builder that runs as the service
   UID may instead leave packages service-owned at `0700`/`0600`.
-- `derivation.targetBindingPath`, `derivation.modelConfigPath`, and
-  `derivation.bundleVersion` refer to candidate-tracked values. The example
-  names are placeholders; the repository does not yet track a canonical
-  `tools/insights-review/target-binding.json` or
-  `tools/insights-review/config/model.json`. Provision them through the
-  reviewed build/report path before expecting revalidation to succeed.
+- `derivation.targetBindingPath` refers to a build-package value, and
+  `derivation.modelConfigPath` tracks
+  `tools/insights-review/config/model.json`. `derivation.bundleVersion` must be
+  set to the compiled bundle version for the candidate. Provision the target
+  binding and signed build packages through the reviewed build/report path
+  before expecting revalidation to succeed.
 - `reviewProviderIdentityDigest` is the lowercase SHA-256 of the exact trusted
   production OMP provider identity bytes. The zero digest in the example is a
   placeholder and must not be treated as authorization.
