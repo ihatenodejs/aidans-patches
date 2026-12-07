@@ -97,9 +97,9 @@ const approvedBaselineDocuments: Record<string, string> = {
   'apps/com.eab.se/coverage-candidates.json':
     '75859507508b3f39ba931b364e1e7efe187038de7d5e91654e7945425bf546b8',
   'apps/com.groundspeak.geocaching.intro/10.24.0/observations.json':
-    'da1ef2be1c203d277850e81dae8752087f5baa18d5e702786d14a9c9cc0e83bc',
+    'f3c8ce1d395e3f8fc94d13bfc85b994c9870b0532a89594aad417119d8daca89',
   'apps/com.groundspeak.geocaching.intro/coverage-candidates.json':
-    'ea29a385e5af271746097cd29a818d9d214655dfcef5ab8cb60ff7673c650925',
+    '331aacf9ddfa2465a0b99943c382c15f718ae01821e8bc8de503e1580e13e3d9',
   'apps/com.instructure.candroid/8.12.0/observations.json':
     'c9f732c6f56142361ef386958c4ed7eabbedfeed60253824f5a7462c55d9388d',
   'apps/com.instructure.candroid/coverage-candidates.json':
