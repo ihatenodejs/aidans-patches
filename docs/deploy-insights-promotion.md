@@ -85,6 +85,39 @@ installing anything.
 - **Inference:** disabled by construction. The service does not invoke a
   provider, and the units carry no provider credentials or model flags.
 
+## Report production host
+
+The promotion service never runs a model. A separate trusted producer host owns
+the report signer key and the OMP provider configuration. It runs two commands
+in order:
+
+```bash
+bun scripts/insights/promotion-build-producer.ts --config <build-config>
+bun scripts/insights/promotion-report-producer.ts --config <report-config>
+```
+
+The first command signs the already-built candidate and base packages for the
+independent builder authority. The second derives every candidate input from
+pinned Git revisions, verifies the enrolled build packages, runs the review
+engine through the selected provider, and writes one signed envelope. Both
+configs and the signer key are owner-only files outside the checkout.
+
+`intendedUse: "real-approval"` requires signed candidate and base packages, an
+OMP review provider, a protected Linux handoff config, finite provider limits,
+and a non-empty target set from trusted metadata. `intendedUse:
+"controlled-test"` may use the fake provider and Git-only provenance but produces
+a non-approvable envelope. The report producer never writes GitHub state,
+approves a report, merges, releases or deploys.
+
+Submit the result through the service's private socket, not HTTP:
+
+```bash
+bun scripts/insights/promotion-service.ts submit --socket <socket> --report <envelope.json>
+```
+
+The service still requires live maintainer approval and its own current-state
+revalidation before publishing a success.
+
 ## Prerequisites
 
 Complete every item before any start or enable action.
