@@ -44,8 +44,6 @@ import { verifyPromotionBuildArtifacts } from '../../tools/insights-review/src/p
 import { loadPromotionBuildPackage } from './promotion-service';
 import { loadConfig } from '../../tools/insights-review/src/config';
 import { createFakeProvider } from '../../tools/insights-review/src/provider/fake';
-import { createAttendedBrokerProvider } from '../../tools/insights-review/src/provider/attended-broker-provider';
-import { loadLinuxHandoffOperatorConfig } from '../../tools/insights-review/src/provider/linux-handoff-config';
 import type {
   ReviewConfig,
   ReviewProvider,
