@@ -1,14 +1,15 @@
 # Insights promotion gate: implementation and configuration
 
-Status: **observe-only deployment; not ready to enforce**.
+Status: **deployed and enforcing on `main`**.
 
-Branch synchronization: `dev` was merged with the live `main` head `bff0452` and now descends from it. The synchronization is merge-only for the research tree; it does not authorize promotion or change the gate state. The repository
+Branch synchronization: `dev` includes the live `main` head `ff73a41`. The synchronization is merge-only for the research tree; it does not authorize promotion or change the gate state. The repository
 contains report and GitHub App components, authenticated build artifact
 verification, and a single-instance webhook service with local report ingestion
 and periodic reconciliation. The service is deployed on `ovh` at
-`https://gate.patch.p0ntus.com`; the GitHub App webhook is connected and a
-signed synthetic push was accepted. Production report generation remains
-blocked, no report exists, and no merge or approval has been performed.
+`https://gate.patch.p0ntus.com`; the GitHub App webhook is active. The `main`
+ruleset requires the pinned `Insights Promotion Gate` check with strict
+up-to-date enforcement, and the verification ruleset requires
+`Test & Build Gate`. A maintainer-approved report and merge have completed.
 
 Canonical policy is in [`../insights/AGENTS.md`](../insights/AGENTS.md) and
 [`../.github/AGENTS.md`](../.github/AGENTS.md); proposed repository protections
