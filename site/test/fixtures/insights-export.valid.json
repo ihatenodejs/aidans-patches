@@ -1,0 +1,365 @@
+{
+  "schemaVersion": 1,
+  "kind": "insights-public-research",
+  "dataset": {
+    "revision": {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "digests": {
+      "observations": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "coverage": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "registry": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "manifest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  },
+  "bundle": {
+    "version": "1.4.2",
+    "digest": "9999999999999999999999999999999999999999999999999999999999999999",
+    "channel": "stable",
+    "published": true,
+    "verified": true
+  },
+  "methodology": {
+    "url": "https://github.com/ihatenodejs/aidans-patches/blob/main/insights/methodology.md",
+    "version": "2026-12-01"
+  },
+  "redaction": {
+    "status": "complete",
+    "manifestSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "policyVersion": "redaction-v1"
+  },
+  "findings": [
+    {
+      "id": "obs-com-example-reader-3.0.0-001",
+      "packageName": "com.example.reader",
+      "version": "3.0.0",
+      "versionCode": 300,
+      "variant": "base",
+      "implementation": {
+        "id": "impl-analytics",
+        "name": "Example Analytics",
+        "provider": "Example Provider",
+        "category": "analytics",
+        "party": "third-party"
+      },
+      "presence": "runtime-observed",
+      "evidence": {
+        "scope": "runtime",
+        "citations": [
+          {
+            "id": "ev-observation",
+            "kind": "artifact-dynamic",
+            "url": "https://github.com/ihatenodejs/aidans-patches/blob/main/insights/README.md",
+            "label": "Runtime observation report"
+          }
+        ]
+      },
+      "coverage": {
+        "patch": {
+          "patchId": "disable-analytics",
+          "name": "Disable analytics",
+          "optionPredicate": {
+            "network": true
+          }
+        },
+        "status": "targeted",
+        "targetedCategories": ["analytics"],
+        "verification": "scoped-behavior-tested"
+      },
+      "review": {
+        "status": "authenticated-independent",
+        "authenticated": true,
+        "independent": true,
+        "reviewerId": "reviewer-alpha",
+        "reviewedDatasetCommit": "0123456789abcdef0123456789abcdef01234567",
+        "decidedAt": "2026-12-01T00:00:00Z",
+        "attestationSha256": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+      },
+      "redaction": {
+        "status": "complete",
+        "manifestSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "id": "obs-com-example-reader-3.0.0-000",
+      "packageName": "com.example.reader",
+      "version": "3.0.0",
+      "versionCode": 300,
+      "variant": "base",
+      "implementation": {
+        "id": "impl-analytics",
+        "name": "Example Analytics",
+        "provider": "Example Provider",
+        "category": "analytics",
+        "party": "third-party"
+      },
+      "presence": "runtime-observed",
+      "evidence": {
+        "scope": "runtime",
+        "citations": [
+          {
+            "id": "ev-observation",
+            "kind": "artifact-dynamic",
+            "url": "https://github.com/ihatenodejs/aidans-patches/blob/main/insights/README.md",
+            "label": "Runtime observation report"
+          }
+        ]
+      },
+      "coverage": {
+        "patch": {
+          "patchId": "disable-analytics",
+          "name": "Disable analytics",
+          "optionPredicate": {
+            "network": true
+          }
+        },
+        "status": "targeted",
+        "targetedCategories": ["analytics"],
+        "verification": "scoped-behavior-tested"
+      },
+      "review": {
+        "status": "authenticated-independent",
+        "authenticated": true,
+        "independent": true,
+        "reviewerId": "reviewer-alpha",
+        "reviewedDatasetCommit": "0123456789abcdef0123456789abcdef01234567",
+        "decidedAt": "2026-12-01T00:00:00Z",
+        "attestationSha256": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+      },
+      "redaction": {
+        "status": "complete",
+        "manifestSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "id": "obs-com-example-reader-3.0.0-002",
+      "packageName": "com.example.reader",
+      "version": "3.0.0",
+      "versionCode": 300,
+      "variant": "base",
+      "implementation": null,
+      "presence": "unknown",
+      "evidence": {
+        "scope": "static",
+        "citations": [
+          {
+            "id": "ev-scan",
+            "kind": "artifact-static",
+            "url": "https://github.com/ihatenodejs/aidans-patches/blob/main/insights/README.md",
+            "label": "Static scan with unresolved implementation"
+          }
+        ]
+      },
+      "coverage": {
+        "patch": {
+          "patchId": "disable-analytics",
+          "name": "Disable analytics",
+          "optionPredicate": {
+            "network": false
+          }
+        },
+        "status": "partial",
+        "targetedCategories": ["analytics"],
+        "verification": "documented"
+      },
+      "review": {
+        "status": "authenticated-independent",
+        "authenticated": true,
+        "independent": true,
+        "reviewerId": "reviewer-beta",
+        "reviewedDatasetCommit": "0123456789abcdef0123456789abcdef01234567",
+        "decidedAt": "2026-12-01T00:00:00Z",
+        "attestationSha256": "234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1"
+      },
+      "redaction": {
+        "status": "complete",
+        "manifestSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "id": "obs-com-example-reader-3.0.0-003",
+      "packageName": "com.example.reader",
+      "version": "3.0.0",
+      "versionCode": 301,
+      "variant": "arm64",
+      "implementation": {
+        "id": "impl-crash",
+        "name": "Example Crash Reporter",
+        "provider": "Other Provider",
+        "category": "diagnostics",
+        "party": "third-party"
+      },
+      "presence": "static-detected",
+      "evidence": {
+        "scope": "static",
+        "citations": [
+          {
+            "id": "ev-static",
+            "kind": "artifact-static",
+            "url": "https://github.com/ihatenodejs/aidans-patches/blob/main/insights/README.md",
+            "label": "Static artifact observation"
+          }
+        ]
+      },
+      "coverage": {
+        "patch": null,
+        "status": "unknown",
+        "targetedCategories": [],
+        "verification": "unknown"
+      },
+      "review": {
+        "status": "authenticated-independent",
+        "authenticated": true,
+        "independent": true,
+        "reviewerId": "reviewer-alpha",
+        "reviewedDatasetCommit": "0123456789abcdef0123456789abcdef01234567",
+        "decidedAt": "2026-12-01T00:00:00Z",
+        "attestationSha256": "34567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef12"
+      },
+      "redaction": {
+        "status": "complete",
+        "manifestSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "id": "obs-com-example-reader-1.9.0-001",
+      "packageName": "com.example.reader",
+      "version": "1.9.0",
+      "versionCode": null,
+      "variant": null,
+      "implementation": {
+        "id": "impl-analytics",
+        "name": "Example Analytics",
+        "provider": "Example Provider",
+        "category": "analytics",
+        "party": "third-party"
+      },
+      "presence": "not-detected-in-scope",
+      "evidence": {
+        "scope": "documented",
+        "citations": [
+          {
+            "id": "ev-doc",
+            "kind": "documented-source",
+            "url": "https://github.com/ihatenodejs/aidans-patches/blob/main/insights/README.md",
+            "label": "Historical documentation"
+          }
+        ]
+      },
+      "coverage": {
+        "patch": {
+          "patchId": "disable-analytics",
+          "name": "Disable analytics",
+          "optionPredicate": null
+        },
+        "status": "targeted",
+        "targetedCategories": ["analytics"],
+        "verification": "documented"
+      },
+      "review": {
+        "status": "authenticated-independent",
+        "authenticated": true,
+        "independent": true,
+        "reviewerId": "reviewer-beta",
+        "reviewedDatasetCommit": "0123456789abcdef0123456789abcdef01234567",
+        "decidedAt": "2026-12-01T00:00:00Z",
+        "attestationSha256": "4567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef123"
+      },
+      "redaction": {
+        "status": "complete",
+        "manifestSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "id": "obs-com-example-reader-3.0.0-unauth",
+      "packageName": "com.example.reader",
+      "version": "3.0.0",
+      "versionCode": 300,
+      "variant": "base",
+      "implementation": {
+        "id": "impl-analytics",
+        "name": "Example Analytics",
+        "provider": "Example Provider",
+        "category": "analytics",
+        "party": "third-party"
+      },
+      "presence": "runtime-observed",
+      "evidence": {
+        "scope": "runtime",
+        "citations": [
+          {
+            "id": "ev-unauth",
+            "kind": "artifact-dynamic",
+            "url": "https://github.com/ihatenodejs/aidans-patches/blob/main/insights/README.md",
+            "label": "Unreviewed observation"
+          }
+        ]
+      },
+      "coverage": {
+        "patch": null,
+        "status": "unknown",
+        "targetedCategories": [],
+        "verification": "unknown"
+      },
+      "review": {
+        "status": "unauthenticated",
+        "authenticated": false,
+        "independent": false,
+        "reviewerId": null,
+        "reviewedDatasetCommit": null,
+        "decidedAt": null,
+        "attestationSha256": null
+      },
+      "redaction": {
+        "status": "complete",
+        "manifestSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "id": "obs-com-example-reader-3.0.0-redact",
+      "packageName": "com.example.reader",
+      "version": "3.0.0",
+      "versionCode": 300,
+      "variant": "base",
+      "implementation": {
+        "id": "impl-analytics",
+        "name": "Example Analytics",
+        "provider": "Example Provider",
+        "category": "analytics",
+        "party": "third-party"
+      },
+      "presence": "runtime-observed",
+      "evidence": {
+        "scope": "runtime",
+        "citations": [
+          {
+            "id": "ev-redact",
+            "kind": "artifact-dynamic",
+            "url": "https://github.com/ihatenodejs/aidans-patches/blob/main/insights/README.md",
+            "label": "Observation awaiting redaction"
+          }
+        ]
+      },
+      "coverage": {
+        "patch": null,
+        "status": "unknown",
+        "targetedCategories": [],
+        "verification": "unknown"
+      },
+      "review": {
+        "status": "authenticated-independent",
+        "authenticated": true,
+        "independent": true,
+        "reviewerId": "reviewer-alpha",
+        "reviewedDatasetCommit": "0123456789abcdef0123456789abcdef01234567",
+        "decidedAt": "2026-12-01T00:00:00Z",
+        "attestationSha256": "567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234"
+      },
+      "redaction": {
+        "status": "failed",
+        "manifestSha256": null
+      }
+    }
+  ]
+}
