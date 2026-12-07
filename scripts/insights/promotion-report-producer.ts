@@ -34,6 +34,7 @@ import type {
 import { producePromotionReportEnvelope } from '../../tools/insights-review/src/promotion-producer';
 import { createPromotionReviewDispatchLog } from './promotion-inputs';
 import {
+  changedCoverageTargets,
   createGitPromotionProducerResolver,
   createPromotionValidatorAdapter,
   derivePromotionCandidateInputs,
@@ -597,6 +598,15 @@ export async function producePromotionReport(
       ? { controlledTestOnlyGitBuild: config.intendedUse === 'controlled-test' }
       : { buildArtifacts: build.candidate }),
   });
+  const coverageTargets =
+    build === undefined
+      ? derivation.coverageTargets
+      : changedCoverageTargets(
+          build.base.metadataBytes,
+          build.candidate.metadataBytes,
+        );
+  if (config.intendedUse === 'real-approval' && coverageTargets.length === 0)
+    fail('real-approval requires at least one changed target to review');
   const provider = await (dependencies.createProvider ?? defaultProvider)(
     reviewConfig,
     config.review,
@@ -639,7 +649,7 @@ export async function producePromotionReport(
       validator,
       reviewEngine: engine,
       coverage: {
-        targets: derivation.coverageTargets,
+        targets: coverageTargets,
         provenance: 'trusted-compiled-metadata',
       },
       reviewDispatchLog: createPromotionReviewDispatchLog(

@@ -1385,9 +1385,18 @@ export interface GitHubCheckRun {
 function parseCheckOutput(value: unknown): GitHubCheckOutput | null {
   if (value === null || value === undefined) return null;
   const output = record(value, 'check run output');
+  // GitHub Actions check runs commonly report null title/summary. Those
+  // fields are optional in check-run output; only a wrong non-null type is
+  // invalid.
   return {
-    title: stringField(output, 'title', 'check run output'),
-    summary: stringField(output, 'summary', 'check run output'),
+    title:
+      output.title === null || output.title === undefined
+        ? ''
+        : stringField(output, 'title', 'check run output'),
+    summary:
+      output.summary === null || output.summary === undefined
+        ? ''
+        : stringField(output, 'summary', 'check run output'),
     text: typeof output.text === 'string' ? output.text : undefined,
   };
 }

@@ -1300,7 +1300,7 @@ describe('trusted promotion producer', () => {
       }),
     );
     expect(undeclared.code).toBe('COVERAGE_INCOMPLETE');
-    expect(undeclared.message).toMatch(/compiled metadata declarations/);
+    expect(undeclared.message).toMatch(/not declared by the compiled metadata/);
   });
 
   test('keeps an adapter-declared OMP identity non-approvable under controlled use', async () => {
