@@ -68,5 +68,22 @@ describe('App Detail HTML Output Tests', () => {
       html.includes('data-trigger-about-dialog'),
       'Show more button must be present in markup',
     );
+
+    // App X-Ray is integrated into the app detail page, before compatible patches
+    const xrayIndex = html.indexOf('id="app-xray"');
+    assert.ok(xrayIndex >= 0, 'App X-Ray section must be present');
+    assert.ok(html.includes('App X-Ray'), 'App X-Ray heading must be present');
+    assert.ok(
+      xrayIndex < html.indexOf('id="improvements-heading"'),
+      'App X-Ray must appear before compatible patches',
+    );
+    assert.ok(
+      html.includes('Research not published'),
+      'Without a published export the X-Ray must show the not-published state',
+    );
+    assert.ok(
+      !html.includes('Example Analytics'),
+      'Fixture research must never render in the production build',
+    );
   });
 });

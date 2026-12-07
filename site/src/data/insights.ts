@@ -1,4 +1,5 @@
 import type { App, Patch } from './types';
+import { matchesOptionPredicate, type OptionValue } from './option-predicate';
 
 /**
  * Versioned, sanitized public research export consumed by the site data layer.
@@ -56,7 +57,7 @@ export type ReviewStatus =
   | 'stale'
   | 'expired';
 
-export type OptionValue = string | number | boolean;
+export type { OptionValue } from './option-predicate';
 
 export interface PublicDatasetRevision {
   readonly commit: string;
@@ -1392,48 +1393,6 @@ function resolvePatch(
   return appScoped.length === 1 ? appScoped[0]! : null;
 }
 
-function matchesOptionPredicate(
-  predicate: Readonly<Record<string, OptionValue>> | null,
-  patch: Patch | null,
-  selection: InsightsSelection,
-): boolean | 'unknown' | null {
-  if (predicate === null) return true;
-  if (patch === null) return 'unknown';
-  const overrides = selection.patchOptions?.[patch.name];
-  let result: boolean | 'unknown' = true;
-  for (const key of Object.keys(predicate).sort(compareUtf8)) {
-    const declared = patch.options.find((option) => option.key === key);
-    if (declared === undefined) return 'unknown';
-    const expected = predicate[key]!;
-    const selected =
-      overrides !== undefined &&
-      Object.prototype.hasOwnProperty.call(overrides, key)
-        ? overrides[key]!
-        : declared.default;
-    const declaredValue =
-      declared.type === 'boolean'
-        ? typeof selected === 'boolean'
-        : typeof selected === 'string';
-    const expectedValue =
-      declared.type === 'boolean'
-        ? typeof expected === 'boolean'
-        : typeof expected === 'string';
-    // An undeclared value type or out-of-enum string is unknown, not a
-    // measured mismatch.
-    if (!declaredValue || !expectedValue) return 'unknown';
-    if (
-      typeof selected === 'string' &&
-      declared.values !== null &&
-      (!declared.values.includes(selected) ||
-        typeof expected !== 'string' ||
-        !declared.values.includes(expected))
-    )
-      return 'unknown';
-    if (selected !== expected) result = false;
-  }
-  return result;
-}
-
 function resolveOptions(
   finding: PublicResearchFinding,
   appId: string | null,
@@ -1447,7 +1406,7 @@ function resolveOptions(
     patch,
     optionMatch: matchesOptionPredicate(
       reference.optionPredicate,
-      patch,
+      patch === null ? null : { name: patch.name, options: patch.options },
       selection,
     ),
   };

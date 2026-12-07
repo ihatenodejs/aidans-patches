@@ -1,0 +1,195 @@
+---
+import type { App, Patch } from '../data/types';
+import type {
+  InsightsArtifactView,
+  InsightsVersionView,
+} from '../data/insights';
+import {
+  declaredCodesLabel,
+  researchStateLabel,
+  targetSupportDescription,
+  targetSupportLabel,
+  variantLabel,
+  versionCodeMatchLabel,
+} from '../data/app-xray';
+import AppXrayFindings from './AppXrayFindings.astro';
+
+interface Props {
+  app: App;
+  patches: Patch[];
+  version: InsightsVersionView;
+  versionIndex: number;
+  isDefault: boolean;
+}
+
+const { app, patches, version, versionIndex, isDefault } = Astro.props;
+const variantSelectId = `app-xray-variant-${versionIndex}`;
+const defaultVariantIndex = Math.max(
+  0,
+  version.variants.findIndex(
+    (variant) => variant.variant === version.selectedVariant,
+  ),
+);
+
+function artifactOptionLabel(artifact: InsightsArtifactView): string {
+  const code =
+    artifact.versionCode === null
+      ? 'Version code unknown'
+      : `Version code ${artifact.versionCode}`;
+  const declared = artifact.declared ? ', declared target' : '';
+  return `${code}${declared} (${versionCodeMatchLabel(artifact.versionCodeMatch)})`;
+}
+
+const supportClasses =
+  version.support === 'supported'
+    ? 'border-emerald-700/40 bg-emerald-950/30 text-emerald-300'
+    : version.support === 'historical'
+      ? 'border-amber-700/40 bg-amber-950/30 text-amber-300'
+      : 'border-white/[0.12] bg-white/[0.03] text-zinc-300';
+---
+
+<section
+  data-xray-version-panel={versionIndex}
+  data-xray-selection-label={`version ${version.version}`}
+  hidden={!isDefault}
+  aria-label={`Research for version ${version.version}`}
+  class="space-y-4"
+>
+  <div class="flex flex-wrap items-center gap-2">
+    <h3 class="font-sans text-base font-semibold tracking-tight text-white">
+      Version {version.version}
+    </h3>
+    <span
+      class:list={[
+        'border px-2 py-0.5 font-mono text-[9px] uppercase tracking-wide',
+        supportClasses,
+      ]}
+    >
+      {targetSupportLabel(version.support)}
+    </span>
+    <span class="font-mono text-[10px] text-zinc-300">
+      {researchStateLabel(version.researchState)}
+    </span>
+    {version.withheld > 0 && (
+      <span class="font-mono text-[10px] text-amber-300">
+        {version.withheld} withheld
+      </span>
+    )}
+  </div>
+
+  <p class="max-w-3xl text-xs leading-relaxed text-zinc-400">
+    {targetSupportDescription(version.support)}
+  </p>
+
+  <div class="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-zinc-400">
+    <span>{declaredCodesLabel(version.declaredVersionCodes)}</span>
+    <span>Variant: {version.selectedVariant ?? 'not recorded'}</span>
+    <span>
+      Version code:{' '}
+      {version.selectedVersionCode === null
+        ? 'unknown'
+        : version.selectedVersionCode}
+    </span>
+  </div>
+
+  {version.variants.length > 1 && (
+    <div class="flex flex-col gap-1.5">
+      <label
+        for={variantSelectId}
+        class="font-mono text-[10px] uppercase tracking-wider text-zinc-300"
+      >
+        Artifact variant
+      </label>
+      <select
+        id={variantSelectId}
+        data-xray-variant
+        disabled
+        class="w-full max-w-sm border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+      >
+        {version.variants.map((variant, index) => (
+          <option
+            value={String(index)}
+            selected={index === defaultVariantIndex}
+          >
+            {variantLabel(variant.variant)}
+          </option>
+        ))}
+      </select>
+    </div>
+  )}
+
+  {version.variants.map((variant, variantIndex) => {
+    const artifactSelectId = `app-xray-artifact-${versionIndex}-${variantIndex}`;
+    const variantAccepted = variant.artifacts.reduce(
+      (total, artifact) => total + artifact.findings.length,
+      0,
+    );
+    const defaultArtifactIndex = Math.max(
+      0,
+      variant.artifacts.findIndex(
+        (artifact) => artifact.versionCode === variant.selectedVersionCode,
+      ),
+    );
+    return (
+      <div
+        data-xray-variant-panel={variantIndex}
+        role="group"
+        hidden={variantIndex !== defaultVariantIndex}
+        aria-label={`${variantLabel(variant.variant)} research`}
+        class="space-y-3 border-t border-white/[0.08] pt-4"
+      >
+        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h4 class="font-sans text-sm font-semibold text-zinc-100">
+            {variantLabel(variant.variant)}
+          </h4>
+          <span class="font-mono text-[10px] text-zinc-400">
+            Variant total: {variantAccepted} accepted · {variant.withheld}{' '}
+            withheld
+          </span>
+        </div>
+
+        {variant.artifacts.length > 1 && (
+          <div class="flex flex-col gap-1.5">
+            <label
+              for={artifactSelectId}
+              class="font-mono text-[10px] uppercase tracking-wider text-zinc-300"
+            >
+              Version code
+            </label>
+            <select
+              id={artifactSelectId}
+              data-xray-artifact
+              disabled
+              class="w-full max-w-md border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+            >
+              {variant.artifacts.map((artifact, artifactIndex) => (
+                <option
+                  value={String(artifactIndex)}
+                  selected={artifactIndex === defaultArtifactIndex}
+                >
+                  {artifactOptionLabel(artifact)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {variant.artifacts.map((artifact, artifactIndex) => (
+          <div
+            data-xray-artifact-panel={artifactIndex}
+            role="group"
+            hidden={artifactIndex !== defaultArtifactIndex}
+            aria-label={`${artifactOptionLabel(artifact)} research`}
+          >
+            <AppXrayFindings
+              app={app}
+              patches={patches}
+              artifact={artifact}
+              idPrefix={`app-xray-${versionIndex}-${variantIndex}-${artifactIndex}`}
+            />
+          </div>
+        ))}
+      </div>
+    );
+  })}
+</section>
