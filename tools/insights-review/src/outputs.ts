@@ -593,6 +593,28 @@ export function validateWorkerOutput(
 
   const packagePrefix = `apps/${task.identity.packageName}/`;
   const knownPaths = new Set(packet.evidenceIndex.map((entry) => entry.path));
+  // A selected trusted evidence document may cite a docs path in its own
+  // evidence array. Allow that exact citation; the docs content is not
+  // snapshotted, but the path is referenced by evidence already in the packet.
+  for (const snapshot of packet.sourceSnapshots) {
+    if (snapshot.truncated) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(snapshot.content);
+    } catch {
+      continue;
+    }
+    const references: string[] = [];
+    collectCitationPaths(parsed, references);
+    for (const reference of references) {
+      if (
+        reference.startsWith('docs/') &&
+        !isUnsafePath(reference) &&
+        !knownPaths.has(reference)
+      )
+        knownPaths.add(reference);
+    }
+  }
   for (let index = 0; index < proposals.length; index += 1) {
     const proposal = proposals[index]!;
     const document = proposal.document as Record<string, unknown>;

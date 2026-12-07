@@ -205,6 +205,68 @@ function coverageTargets(
   });
 }
 
+/**
+ * Candidate targets whose compiled declaration differs from the exact base:
+ * added targets, changed version-code maps, or changed patch sets. Removed
+ * targets are not reviewable in the candidate and are intentionally omitted;
+ * the changed-target enforcement stage handles removals separately.
+ */
+export function changedCoverageTargets(
+  baseMetadataBytes: Uint8Array,
+  candidateMetadataBytes: Uint8Array,
+): PromotionCoverageTarget[] {
+  const profile = (inventory: MetadataInventory) => {
+    const unique = new Map<
+      string,
+      {
+        packageName: string;
+        version: string | null;
+        versionCodes: string;
+        patchNames: Set<string>;
+      }
+    >();
+    for (const target of inventory.targets) {
+      const key = JSON.stringify([target.packageName, target.version]);
+      const existing = unique.get(key);
+      if (existing === undefined) {
+        unique.set(key, {
+          packageName: target.packageName,
+          version: target.version,
+          versionCodes: canonicalJson(target.versionCodes),
+          patchNames: new Set(target.patchNames),
+        });
+        continue;
+      }
+      for (const name of target.patchNames) existing.patchNames.add(name);
+      const codes = canonicalJson(target.versionCodes);
+      if (existing.versionCodes !== codes) existing.versionCodes = '*mixed*';
+    }
+    return unique;
+  };
+  const base = profile(parseMetadata(baseMetadataBytes));
+  const candidate = profile(parseMetadata(candidateMetadataBytes));
+  const changed: PromotionCoverageTarget[] = [];
+  for (const [key, entry] of candidate) {
+    const previous = base.get(key);
+    if (previous === undefined) {
+      changed.push({ packageName: entry.packageName, version: entry.version });
+      continue;
+    }
+    const patchNames = [...entry.patchNames].sort(comparePaths);
+    const previousPatchNames = [...previous.patchNames].sort(comparePaths);
+    if (
+      entry.versionCodes !== previous.versionCodes ||
+      canonicalJson(patchNames) !== canonicalJson(previousPatchNames)
+    )
+      changed.push({ packageName: entry.packageName, version: entry.version });
+  }
+  return changed.sort((a, b) => {
+    const packageOrder = comparePaths(a.packageName, b.packageName);
+    if (packageOrder !== 0) return packageOrder;
+    return comparePaths(JSON.stringify(a.version), JSON.stringify(b.version));
+  });
+}
+
 function path(value: unknown, label: string): string {
   try {
     return assertDatasetRelativePath(value, label);
