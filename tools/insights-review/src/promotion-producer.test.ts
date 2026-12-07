@@ -1201,6 +1201,49 @@ describe('trusted promotion producer', () => {
     expect(forged.code).toBe('BUILD_IDENTITY_UNAVAILABLE');
   });
 
+  test('produces a deterministic no-impact review without target coverage', async () => {
+    const engine = createPromotionReviewEngineAdapter({
+      provider: {
+        kind: 'omp',
+        run: () => {
+          throw new Error('no-impact review must not call the provider');
+        },
+        dispose: async () => undefined,
+      },
+      version: 'review-engine-no-impact',
+      digest: sha256Hex('review-engine-no-impact'),
+      limits: {
+        maxRequests: 1,
+        maxToolCalls: 0,
+        maxOutputTokens: 1000,
+        wallTimeMs: 1000,
+      },
+    });
+    const envelope = await producePromotionReportEnvelope(
+      options({
+        reviewEngine: engine,
+        coverage: {
+          targets: [],
+          provenance: 'trusted-compiled-metadata',
+        },
+        reviewDispatchLog: {
+          append: () => {
+            throw new Error('no-impact review must not dispatch');
+          },
+        },
+      }),
+    );
+    expect(envelope.report.research.agent).toBe('producer:no-impact');
+    expect(envelope.report.research.verdictRefs).toEqual([]);
+    expect(envelope.report.research.result).toContain(
+      'No compiled target changed',
+    );
+    expect(envelope.report.reviewProvider).toMatchObject({
+      kind: 'omp',
+      production: true,
+    });
+  });
+
   test('persists explicit failures and never fabricates coverage without evidence', async () => {
     const records: PromotionReviewDispatchRecord[] = [];
     const engine = createPromotionReviewEngineAdapter({
