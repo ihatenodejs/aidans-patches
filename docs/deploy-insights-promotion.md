@@ -85,6 +85,40 @@ installing anything.
 - **Inference:** disabled by construction. The service does not invoke a
   provider, and the units carry no provider credentials or model flags.
 
+## Report production host
+
+The promotion service never runs a model. A separate trusted producer host owns
+the report signer key and the OMP provider configuration. It runs two commands
+in order:
+
+```bash
+bun scripts/insights/promotion-build-producer.ts --config <build-config>
+bun scripts/insights/promotion-report-producer.ts --config <report-config>
+```
+
+The first command signs the already-built candidate and base packages for the
+independent builder authority. The second derives every candidate input from
+pinned Git revisions, verifies the enrolled build packages, runs the review
+engine through the selected provider, and writes one signed envelope. Both
+configs and the signer key are owner-only files outside the checkout.
+
+`intendedUse: "real-approval"` requires signed candidate and base packages, an
+OMP review provider, a verified OS sandbox boundary (the macOS Seatbelt broker
+or the provisioned Linux handoff), finite provider limits, and a non-empty
+target set from trusted metadata. `intendedUse:
+"controlled-test"` may use the fake provider and Git-only provenance but produces
+a non-approvable envelope. The report producer never writes GitHub state,
+approves a report, merges, releases or deploys.
+
+Submit the result through the service's private socket, not HTTP:
+
+```bash
+bun scripts/insights/promotion-service.ts submit --socket <socket> --report <envelope.json>
+```
+
+The service still requires live maintainer approval and its own current-state
+revalidation before publishing a success.
+
 ## Prerequisites
 
 Complete every item before any start or enable action.
@@ -162,12 +196,12 @@ Any new endpoint or webhook connection requires separate human approval.
   never symlinks. The loader accepts that root ownership but requires the exact
   file names and snapshots the exact bytes. A builder that runs as the service
   UID may instead leave packages service-owned at `0700`/`0600`.
-- `derivation.targetBindingPath`, `derivation.modelConfigPath`, and
-  `derivation.bundleVersion` refer to candidate-tracked values. The example
-  names are placeholders; the repository does not yet track a canonical
-  `tools/insights-review/target-binding.json` or
-  `tools/insights-review/config/model.json`. Provision them through the
-  reviewed build/report path before expecting revalidation to succeed.
+- `derivation.targetBindingPath` refers to a build-package value, and
+  `derivation.modelConfigPath` tracks
+  `tools/insights-review/config/model.json`. `derivation.bundleVersion` must be
+  set to the compiled bundle version for the candidate. Provision the target
+  binding and signed build packages through the reviewed build/report path
+  before expecting revalidation to succeed.
 - `reviewProviderIdentityDigest` is the lowercase SHA-256 of the exact trusted
   production OMP provider identity bytes. The zero digest in the example is a
   placeholder and must not be treated as authorization.

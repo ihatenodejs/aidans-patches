@@ -290,14 +290,21 @@ export async function createAttendedBrokerProvider(
         }
         // Linux requires an existing broker parent traversable by the worker.
         const brokerParentDirectory = realpathSync(requestedParent);
+        let brokerDirectory = brokerParentDirectory;
         if (deps.linuxHandoff === undefined) {
-          jobDir = mkdtempSync(join(brokerParentDirectory, 'job-'));
+          // Keep the broker socket and the writable job directory disjoint: the
+          // Seatbelt profile grants each separately and refuses nested grants.
+          brokerDirectory = join(brokerParentDirectory, 'broker');
+          const jobParent = join(brokerParentDirectory, 'jobs');
+          mkdirSync(brokerDirectory, { recursive: true, mode: 0o700 });
+          mkdirSync(jobParent, { recursive: true, mode: 0o700 });
+          jobDir = mkdtempSync(join(jobParent, 'job-'));
         }
         broker = await startBroker({
           model: model.id,
           apiKey: credential.apiKey,
           fetch: upstreamFetch,
-          parentDirectory: brokerParentDirectory,
+          parentDirectory: brokerDirectory,
           upstreamIdleTimeoutMs: null,
           signal: controller.signal,
           ...(deps.linuxHandoff === undefined
