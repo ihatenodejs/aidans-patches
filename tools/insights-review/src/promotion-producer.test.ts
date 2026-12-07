@@ -9,12 +9,14 @@ import {
 } from './promotion-report';
 import type {
   PromotionCurrentState,
+  PromotionInput,
   PromotionReport,
   PromotionValidationResult,
 } from './promotion-report';
 import type { ReviewProvider } from './types';
 import {
   createPromotionReviewEngineAdapter,
+  isNoImpactToolingOnly,
   isPromotionQueueRef,
   producePromotionReportEnvelope,
   PromotionProducerError,
@@ -1199,6 +1201,60 @@ describe('trusted promotion producer', () => {
       }),
     );
     expect(forged.code).toBe('BUILD_IDENTITY_UNAVAILABLE');
+  });
+
+  test('allows no-impact only for tooling-only changed inputs', () => {
+    const input = (
+      path: string,
+      kind: PromotionInput['kind'],
+    ): PromotionInput => ({
+      path,
+      kind,
+      sha256: sha256Hex(path),
+    });
+    expect(isNoImpactToolingOnly([])).toBe(true);
+    expect(
+      isNoImpactToolingOnly([input('scripts/insights/promotion.ts', 'source')]),
+    ).toBe(true);
+    expect(
+      isNoImpactToolingOnly([input('site/src/data/insights.ts', 'source')]),
+    ).toBe(true);
+    expect(
+      isNoImpactToolingOnly([input('docs/insights-promotion.md', 'source')]),
+    ).toBe(true);
+    expect(
+      isNoImpactToolingOnly([
+        input('.github/workflows/apk-lab-tests.yml', 'workflow'),
+      ]),
+    ).toBe(true);
+    expect(
+      isNoImpactToolingOnly([
+        input('insights/methodology.md', 'research-delta'),
+      ]),
+    ).toBe(false);
+    expect(
+      isNoImpactToolingOnly([
+        input('insights/registry/providers.json', 'registry'),
+      ]),
+    ).toBe(false);
+    expect(
+      isNoImpactToolingOnly([
+        input('patches/src/main/kotlin/App.kt', 'source'),
+      ]),
+    ).toBe(false);
+    expect(
+      isNoImpactToolingOnly([
+        input('extensions/extension/src/main/java/App.java', 'source'),
+      ]),
+    ).toBe(false);
+    expect(
+      isNoImpactToolingOnly([input('patches-list.json', 'compiled-metadata')]),
+    ).toBe(false);
+    expect(
+      isNoImpactToolingOnly([
+        input('scripts/insights/promotion.ts', 'research-delta'),
+      ]),
+    ).toBe(false);
   });
 
   test('produces a deterministic no-impact review without target coverage', async () => {
