@@ -28,16 +28,114 @@ describe('insights registry', () => {
 
   test('retains the intended inventory and taxonomy', () => {
     expect(providers.providers.map((entry) => entry.id)).toEqual([
+      'adjoe',
+      'adjust',
+      'airship',
+      'amazon',
+      'amplitude',
+      'applovin',
+      'appsflyer',
+      'bidmachine',
+      'blaze',
+      'braintree',
+      'branch',
+      'braze',
+      'brightcove',
+      'datadog',
+      'digital-turbine',
+      'fullstory',
+      'gainsight',
       'google',
+      'huawei',
+      'inbrain',
+      'instana',
+      'ironsource',
+      'iterable',
+      'jailmonkey',
+      'kochava',
       'meta',
+      'microsoft',
+      'mintegral',
+      'mitek',
+      'moloco',
+      'mparticle',
+      'new-relic',
+      'noknok',
+      'notifee',
+      'onesignal',
+      'onetrust',
+      'pendo',
+      'qualtrics',
+      'rokt',
+      'rootbeer',
+      'segment',
+      'sentry',
       'sidelineswap',
+      'thanks',
+      'threatmetrix',
+      'unity',
+      'vungle',
     ]);
     expect(implementations.implementations.map((entry) => entry.id)).toEqual([
+      'adjoe',
+      'adjust',
+      'airship',
+      'amazon-publisher-services',
+      'amplitude',
+      'appcenter',
+      'applovin-max',
+      'appsflyer',
+      'bidmachine',
+      'blaze',
+      'braintree',
+      'branch',
+      'braze',
+      'brightcove',
+      'canvas-cookie-consent',
+      'datadog-rum',
+      'digital-turbine-fyber',
       'facebook-app-events',
       'firebase-analytics',
       'firebase-crashlytics',
       'firebase-performance',
+      'fullstory',
+      'gainsight-px',
+      'google-advertising-id',
+      'google-analytics',
+      'google-install-referrer',
+      'google-mobile-ads',
+      'huawei-ad-id',
+      'inbrain',
+      'instana',
+      'ironsource',
+      'iterable',
+      'jailmonkey',
+      'kochava',
+      'meta-audience-network',
+      'mintegral',
+      'misnap-iad',
+      'moloco',
+      'mparticle',
+      'new-relic',
+      'noknok-play-integrity',
+      'notifee',
+      'onesignal',
+      'onetrust',
+      'pandata',
+      'pendo',
+      'qualtrics',
+      'rokt',
+      'rootbeer',
+      'segment',
+      'sentry',
       'sidelineswap-analytics',
+      'thanks',
+      'threatmetrix',
+      'tripledot-analytics',
+      'unity-ads',
+      'unity-analytics',
+      'unity-levelplay',
+      'vungle',
     ]);
     const taxonomy = JSON.parse(readRegistry('taxonomy'));
     expect(
@@ -131,10 +229,16 @@ describe('insights registry', () => {
     );
 
     const conflictingImplementations = structuredClone(implementations);
-    conflictingImplementations.implementations[2].aliases.unshift({
+    const conflicting = conflictingImplementations.implementations.find(
+      (entry) => entry.id === 'firebase-crashlytics',
+    )!;
+    conflicting.aliases.push({
       type: 'implementation',
       value: 'firebase analytics',
     });
+    conflicting.aliases.sort((a, b) =>
+      a.type < b.type ? -1 : a.type > b.type ? 1 : a.value < b.value ? -1 : 1,
+    );
     expect(() => createRegistry(providers, conflictingImplementations)).toThrow(
       /implementation.*(duplicate|collision)/i,
     );
@@ -142,10 +246,16 @@ describe('insights registry', () => {
 
   test('returns typed candidates for cross-namespace ambiguity', () => {
     const ambiguous = structuredClone(implementations);
-    ambiguous.implementations[0].aliases.push({
+    const ambiguousImplementation = ambiguous.implementations.find(
+      (entry) => entry.id === 'facebook-app-events',
+    )!;
+    ambiguousImplementation.aliases.push({
       type: 'implementation',
       value: 'google',
     });
+    ambiguousImplementation.aliases.sort((a, b) =>
+      a.type < b.type ? -1 : a.type > b.type ? 1 : a.value < b.value ? -1 : 1,
+    );
     const registry = createRegistry(providers, ambiguous);
     expect(
       registry
