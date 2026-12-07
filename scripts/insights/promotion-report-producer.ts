@@ -81,6 +81,8 @@ export interface PromotionReportProducerReviewConfig {
   readonly limits: ProviderLimits;
   /** Protected Linux handoff config for attended-broker. */
   readonly linuxHandoffConfigPath?: string;
+  /** Operator OMP agent directory containing auth storage and models.db. */
+  readonly agentDir?: string;
 }
 
 export interface PromotionReportProducerConfig {
@@ -393,6 +395,9 @@ function parseConfig(raw: unknown): PromotionReportProducerConfig {
               'review.linuxHandoffConfigPath',
             ),
           }),
+      ...(review.agentDir === undefined
+        ? {}
+        : { agentDir: absolute(review.agentDir, 'review.agentDir') }),
     },
     dispatchLogFile: absolute(entry.dispatchLogFile, 'dispatchLogFile'),
     outputFile: absolute(entry.outputFile, 'outputFile'),
@@ -422,9 +427,16 @@ async function defaultProvider(
   review: PromotionReportProducerReviewConfig,
 ): Promise<ReviewProvider> {
   if (review.provider === 'fake') return createFakeProvider();
-  if (review.linuxHandoffConfigPath === undefined)
-    fail('attended provider requires a Linux handoff config');
-  const handoff = loadLinuxHandoffOperatorConfig(review.linuxHandoffConfigPath);
+  // Load the OMP provider only for an actual attended run: it imports the
+  // coding-agent SDK, which ordinary root script tests must not require.
+  const { createAttendedBrokerProvider } =
+    await import('../../tools/insights-review/src/provider/attended-broker-provider');
+  const handoff =
+    review.linuxHandoffConfigPath === undefined
+      ? undefined
+      : (
+          await import('../../tools/insights-review/src/provider/linux-handoff-config')
+        ).loadLinuxHandoffOperatorConfig(review.linuxHandoffConfigPath);
   return createAttendedBrokerProvider(
     config,
     {
@@ -432,8 +444,13 @@ async function defaultProvider(
       authorizedAtIso: new Date().toISOString(),
     },
     {
-      brokerParentDirectory: handoff.brokerParentDirectory,
-      linuxHandoff: handoff.linuxHandoff,
+      ...(review.agentDir === undefined ? {} : { agentDir: review.agentDir }),
+      ...(handoff === undefined
+        ? {}
+        : {
+            brokerParentDirectory: handoff.brokerParentDirectory,
+            linuxHandoff: handoff.linuxHandoff,
+          }),
     },
   );
 }
@@ -605,6 +622,7 @@ export async function producePromotionReport(
       target: config.target,
       resolver,
       candidateInputs: derivation.inputs,
+      removedInputs: derivation.removedInputs,
       ...(config.derivation.datasetPath === undefined
         ? {}
         : { datasetPath: config.derivation.datasetPath }),
