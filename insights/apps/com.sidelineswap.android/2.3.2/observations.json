@@ -1,0 +1,53 @@
+{
+  "decisions": [],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Pinned documentation for the stated app version; no artifact was inspected for this record.",
+      "artifact": null,
+      "author": "AI research assistant",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The cited documentation states the version and describes the component; the claim is documentary and does not establish artifact verification.",
+      "evidence": [
+        {
+          "asOf": "2026-11-27",
+          "commit": "58b0c02ec9e0658d85fc6c0079acf9f78632166b",
+          "kind": "documented-source",
+          "lines": {
+            "end": 146,
+            "start": 144
+          },
+          "note": "Documentation lists Firebase Analytics and AppMeasurement.",
+          "path": "docs/sidelineswap/architecture.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-11-27",
+          "commit": "58b0c02ec9e0658d85fc6c0079acf9f78632166b",
+          "kind": "documented-source",
+          "lines": {
+            "end": 8,
+            "start": 7
+          },
+          "note": "Documented package, version and version code.",
+          "path": "docs/sidelineswap/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-sidelineswap-android-2.3.2-001",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-11-27T08:39:10Z",
+      "scopeFingerprint": "eb3e1c1336947004d5f009848ae8f2dfbe4b8c2ee2c937d8bce2fac64dea3701",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.sidelineswap.android",
+  "schemaVersion": 1,
+  "versionCode": 1251,
+  "versionName": "2.3.2"
+}

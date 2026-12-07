@@ -1,0 +1,92 @@
+{
+  "documentType": "implementation-registry",
+  "implementations": [
+    {
+      "aliases": [
+        {
+          "type": "implementation",
+          "value": "facebook app events"
+        }
+      ],
+      "category": "analytics",
+      "description": "Meta's Facebook App Events analytics implementation.",
+      "id": "facebook-app-events",
+      "ownership": "provider",
+      "providerId": "meta",
+      "signatureDigests": []
+    },
+    {
+      "aliases": [
+        {
+          "type": "implementation",
+          "value": "android app measurement"
+        },
+        {
+          "type": "implementation",
+          "value": "app measurement"
+        },
+        {
+          "type": "implementation",
+          "value": "app-measurement"
+        },
+        {
+          "type": "implementation",
+          "value": "appmeasurement"
+        },
+        {
+          "type": "implementation",
+          "value": "firebase analytics"
+        }
+      ],
+      "category": "analytics",
+      "description": "Firebase Analytics; AppMeasurement is an Android-specific alias.",
+      "id": "firebase-analytics",
+      "ownership": "provider",
+      "providerId": "google",
+      "signatureDigests": []
+    },
+    {
+      "aliases": [
+        {
+          "type": "implementation",
+          "value": "firebase crashlytics"
+        }
+      ],
+      "category": "diagnostics",
+      "description": "Firebase Crashlytics crash reporting implementation.",
+      "id": "firebase-crashlytics",
+      "ownership": "provider",
+      "providerId": "google",
+      "signatureDigests": []
+    },
+    {
+      "aliases": [
+        {
+          "type": "implementation",
+          "value": "firebase performance"
+        }
+      ],
+      "category": "diagnostics",
+      "description": "Firebase Performance Monitoring implementation.",
+      "id": "firebase-performance",
+      "ownership": "provider",
+      "providerId": "google",
+      "signatureDigests": []
+    },
+    {
+      "aliases": [
+        {
+          "type": "implementation",
+          "value": "sidelineswap analytics"
+        }
+      ],
+      "category": "analytics",
+      "description": "SidelineSwap's first-party analytics implementation.",
+      "id": "sidelineswap-analytics",
+      "ownership": "first-party",
+      "providerId": null,
+      "signatureDigests": []
+    }
+  ],
+  "schemaVersion": 1
+}

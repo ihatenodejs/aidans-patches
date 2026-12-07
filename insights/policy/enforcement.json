@@ -1,0 +1,24 @@
+{
+  "approvalNote": "Maintainer Aidan approved this seed baseline and enforcement policy in-session on 2026-11-27. This record binds to the exact digests listed in baselineMetadataSha256 and baselineDocuments; the policy verifies only when those digests match the referenced file bytes exactly. It takes repository-binding effect when committed; while uncommitted it is worktree-local. Any later dataset or metadata change requires maintainer re-approval or a scoped, approved exception recorded here; expired or over-broad exceptions fail closed rather than being skipped.",
+  "approvedAt": "2026-11-27",
+  "approvedBy": "Aidan (maintainer)",
+  "baselineDocuments": {
+    "apps/com.adobe.reader/26.9.2.50367/observations.json": "b164278511da02fb7f2230c335a07870a5ee587cf106af0415a88b8e724d71bb",
+    "apps/com.adobe.reader/coverage-candidates.json": "3ea118d6357247e8af5ec38a86a2ac6ca269d8351cf8d2e1c516e1bbd1cac786",
+    "apps/com.sidelineswap.android/1.52.0/observations.json": "78eb07bbbe271db4a2ebfc2b056311be9bfcab08ff04a69cee6a3b93b6d47fd1",
+    "apps/com.sidelineswap.android/2.3.2/observations.json": "c95728b060d49489fd635be27fe0b7226c53de5bf8b8cff0f103cbca96d0e647",
+    "apps/com.sidelineswap.android/coverage-candidates.json": "6da5e11b8ac5f210c6e245442599ca97318fd2e3a8e485d111e3a38d4b905253",
+    "registry/implementations.json": "f5e4f1afa4f6b3cd1e27e87af29e5bb15221df0474afb2552022664539b6274d",
+    "registry/providers.json": "51671338140b54c8533be262f027662cdf2fe68397c994ac1d59c993cbc4e1f3",
+    "registry/taxonomy.json": "49320952ff5575dee93ca4a6ee6a2d0d862639cbcfd69f095e6e87d3639dd9b2"
+  },
+  "baselineMetadataSha256": "6af178e136ff9be82d9b00326f295987ecca04d366a09a65379b7fa1aa90ed18",
+  "exceptions": [],
+  "kind": "insights-enforcement-policy",
+  "policyVersion": 1,
+  "stages": {
+    "current": "error",
+    "historical": "warning",
+    "new": "error"
+  }
+}
