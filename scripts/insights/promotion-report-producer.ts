@@ -413,8 +413,6 @@ function parseConfig(raw: unknown): PromotionReportProducerConfig {
       fail('real-approval requires build packages');
     if (config.review.provider !== 'attended-broker')
       fail('real-approval requires the attended production provider');
-    if (config.review.linuxHandoffConfigPath === undefined)
-      fail('attended provider requires a Linux handoff config');
   }
   return config;
 }

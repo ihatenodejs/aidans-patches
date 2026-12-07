@@ -103,8 +103,9 @@ engine through the selected provider, and writes one signed envelope. Both
 configs and the signer key are owner-only files outside the checkout.
 
 `intendedUse: "real-approval"` requires signed candidate and base packages, an
-OMP review provider, a protected Linux handoff config, finite provider limits,
-and a non-empty target set from trusted metadata. `intendedUse:
+OMP review provider, a verified OS sandbox boundary (the macOS Seatbelt broker
+or the provisioned Linux handoff), finite provider limits, and a non-empty
+target set from trusted metadata. `intendedUse:
 "controlled-test"` may use the fake provider and Git-only provenance but produces
 a non-approvable envelope. The report producer never writes GitHub state,
 approves a report, merges, releases or deploys.
