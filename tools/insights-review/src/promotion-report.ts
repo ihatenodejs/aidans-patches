@@ -114,8 +114,13 @@ export interface PromotionInput {
   /** Repository-relative path; no traversal, absolute path or backslash. */
   readonly path: string;
   readonly kind: PromotionInputKind;
-  /** SHA-256 of the exact input bytes. */
+  /**
+   * SHA-256 of the exact candidate bytes, or of the exact base bytes when
+   * `deleted` is true. A deleted entry binds the removal, not a candidate file.
+   */
   readonly sha256: string;
+  /** The path existed at the base and is absent from the candidate. */
+  readonly deleted?: true;
 }
 
 export interface PromotionMetadataIdentity {
@@ -392,6 +397,11 @@ const TARGET_KEYS = [
   'channel',
 ] as const;
 const INPUT_KEYS = ['path', 'kind', 'sha256'] as const;
+const DELETABLE_INPUT_KINDS: Record<string, true> = {
+  source: true,
+  'research-delta': true,
+  workflow: true,
+};
 const METADATA_KEYS = ['path', 'sha256'] as const;
 const BUNDLE_KEYS = ['version', 'sha256'] as const;
 const SOURCE_CLOSURE_KEYS = [
@@ -618,13 +628,20 @@ function assertTarget(value: unknown): PromotionTarget {
 }
 
 function assertInput(value: unknown, label: string): PromotionInput {
-  const record = closedObject(value, label, INPUT_KEYS);
+  const record = closedObject(value, label, INPUT_KEYS, ['deleted']);
   if (!isPromotionInputKind(record.kind))
     throw new Error(`${label}.kind is not a recognized relevant input kind`);
+  if (record.deleted !== undefined) {
+    if (record.deleted !== true)
+      throw new Error(`${label}.deleted must be true when present`);
+    if (!Object.hasOwn(DELETABLE_INPUT_KINDS, record.kind))
+      throw new Error(`${label}.kind cannot be marked deleted`);
+  }
   return {
     path: assertPath(record.path, `${label}.path`),
     kind: record.kind,
     sha256: assertSha256Hex(record.sha256, `${label}.sha256`),
+    ...(record.deleted === true ? { deleted: true as const } : {}),
   };
 }
 
@@ -889,7 +906,12 @@ function relevantInputFingerprintFrom(
     canonicalJson({
       schemaVersion: PROMOTION_REPORT_SCHEMA_VERSION,
       kind: 'insights-promotion-relevant-inputs',
-      inputs: inputs.map(({ path, kind, sha256 }) => ({ path, kind, sha256 })),
+      inputs: inputs.map(({ path, kind, sha256, deleted }) => ({
+        path,
+        kind,
+        sha256,
+        ...(deleted === true ? { deleted: true } : {}),
+      })),
     }),
   );
 }

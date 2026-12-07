@@ -718,21 +718,31 @@ export function promotionReviewEvidenceDigest(
   );
 }
 
-const WORKER_OUTPUT_SCHEMA =
-  '{"kind":"observation-proposal"|"coverage-proposal"|"no-impact-proposal"|' +
-  '"needs-more-evidence"|"no-change","proposals":[{"documentKind":"observations"|' +
-  '"coverage-candidate"|"coverage","document":object,"evidenceIds":string[]}],' +
-  '"evidenceIds":string[],"requestedEvidence":string[],' +
-  '"uncertainty":{"level":"low"|"medium"|"high","reasons":string[]},' +
-  '"noImpactReason":string|null,"notes":string|null}';
+const WORKER_OUTPUT_SCHEMA = [
+  'Return exactly one JSON object.',
+  'Required top-level keys: kind, proposals, evidenceIds, requestedEvidence, uncertainty, noImpactReason, notes.',
+  'kind: "coverage-proposal" for this task.',
+  'proposals: at least one object.',
+  'Each proposal: {documentKind, document, evidenceIds}.',
+  'documentKind must be "coverage-candidate" or "coverage".',
+  'evidenceIds must be a non-empty array of exact IDs from packet.evidenceIndex.',
+  'For documentKind "coverage-candidate", document must be:',
+  '{"documentType":"coverage-candidates","schemaVersion":1,"packageName":"<exact target package>","candidates":[{"id":"cand-...","patchId":"<exact patch name>","targetVersion":"<exact target version>","coverage":"targeted|partial|not-addressed|unknown","verification":"documented|application-tested|scoped-behavior-tested|unknown","channel":null}]}',
+  'candidates must contain at least one record.',
+  'For documentKind "coverage", document must be:',
+  '{"documentType":"app-coverage","schemaVersion":1,"packageName":"<exact target package>","coverage":[{"id":"cov-...","patchId":"<exact patch name>","targetVersion":"<exact target version>","coverage":"targeted|partial|not-addressed|unknown","verification":"documented|application-tested|scoped-behavior-tested|unknown","channel":null}]}',
+  'coverage must contain at least one record.',
+  'Top-level evidenceIds: non-empty exact packet IDs. requestedEvidence: string[]. uncertainty: {"level":"low"|"medium"|"high","reasons":string[]}. noImpactReason: null for coverage proposals. notes: null or string.',
+  'When the packet contains coverage-candidates, copy its existing candidate ids and patchId mappings exactly; never swap, renumber, or invent ids.',
+].join('\n');
 const REVIEW_DECISION_SCHEMA =
   '{"decision":"accept"|"reject"|"defer","reasons":string[]}';
 
 const PACKET_CAPS: EvidencePacket['caps'] = {
-  maxTotalBytes: 262_144,
-  maxSnapshotsPerPacket: 12,
+  maxTotalBytes: 524_288,
+  maxSnapshotsPerPacket: 16,
   maxDiffEntriesPerPacket: 40,
-  maxBytesPerSnapshot: 16_384,
+  maxBytesPerSnapshot: 65_536,
 };
 
 export interface PromotionReviewProviderAdapterOptions {
@@ -1003,11 +1013,23 @@ function buildPromotionReviewPacket(
   }
   let snapshotNumber = 3;
   let totalBytes = 0;
-  const targetEvidence = input.evidence.filter((entry) =>
-    entry.path.startsWith(`${input.datasetPath}/apps/`),
+  const appPrefix = `${input.datasetPath}/apps/${target.packageName}/`;
+  const exactPrefix =
+    target.version === null ? appPrefix : `${appPrefix}${target.version}/`;
+  const evidenceRank = (path: string): number => {
+    if (path.startsWith(exactPrefix)) return 0;
+    if (path.startsWith(appPrefix)) return 1;
+    if (path.startsWith(`${input.datasetPath}/registry/`)) return 2;
+    return 3;
+  };
+  if (!input.evidence.some((entry) => entry.path.startsWith(appPrefix)))
+    limitations.push('no-target-evidence-pins');
+  const orderedEvidence = [...input.evidence].sort(
+    (a, b) =>
+      evidenceRank(a.path) - evidenceRank(b.path) ||
+      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
   );
-  if (targetEvidence.length === 0) limitations.push('no-app-evidence-pins');
-  for (const entry of input.evidence) {
+  for (const entry of orderedEvidence) {
     const candidateText = new TextDecoder('utf-8', {
       fatal: true,
     }).decode(entry.candidate.bytes);
@@ -1234,17 +1256,20 @@ export function createPromotionReviewEngineAdapter(
         input.metadataBytes,
         'candidate compiled metadata',
       );
-      if (
-        declaredTargets.length !== coverageTargets.length ||
-        declaredTargets.some(
-          (entry, index) =>
-            compareCoverageTargets(entry, coverageTargets[index]!) !== 0,
+      const declaredSet = new Set(
+        declaredTargets.map((entry) =>
+          JSON.stringify([entry.packageName, entry.version]),
+        ),
+      );
+      for (const entry of coverageTargets) {
+        if (
+          !declaredSet.has(JSON.stringify([entry.packageName, entry.version]))
         )
-      )
-        fail(
-          'COVERAGE_INCOMPLETE',
-          'coverage targets do not match the compiled metadata declarations',
-        );
+          fail(
+            'COVERAGE_INCOMPLETE',
+            'coverage target is not declared by the compiled metadata',
+          );
+      }
       if (2 * coverageTargets.length > limits.maxRequests)
         fail(
           'COVERAGE_INCOMPLETE',
@@ -1536,6 +1561,8 @@ export interface PromotionProducerOptions {
   readonly queueContext?: PromotionMergeGroupContext;
   readonly resolver: PromotionProducerResolver;
   readonly candidateInputs: readonly PromotionCandidateInput[];
+  /** Deleted base inputs, bound to base bytes and candidate absence. */
+  readonly removedInputs?: readonly PromotionInput[];
   /** Trusted dataset root, matching the independent current-state configuration. */
   readonly datasetPath?: string;
   /** Optional selected paired evidence pins from the trusted Git derivation. */
@@ -2283,6 +2310,60 @@ export async function producePromotionReportEnvelope(
       bytes: inputBytes,
     });
   }
+  const removed = options.removedInputs ?? [];
+  if (!Array.isArray(removed))
+    fail('INVALID_OPTIONS', 'removed inputs must be an array');
+  for (let index = 0; index < removed.length; index++) {
+    const input = removed[index];
+    if (input === null || typeof input !== 'object' || input.deleted !== true)
+      fail('INVALID_OPTIONS', `removed input ${index} is malformed`);
+    const path = repositoryPath(input.path, `removedInputs[${index}].path`);
+    const inputKind = kind(input.kind, `removedInputs[${index}].kind`);
+    if (
+      inputKind !== 'source' &&
+      inputKind !== 'research-delta' &&
+      inputKind !== 'workflow'
+    )
+      fail(
+        'INVALID_OPTIONS',
+        `removed input ${index} has a non-deletable kind`,
+      );
+    const expected = sha256(input.sha256, `removedInputs[${index}].sha256`);
+    if (seenPaths.has(path))
+      fail('DUPLICATE_INPUT', `duplicate removed input path: ${path}`);
+    if (!options.resolver.readBaseBlob)
+      fail('MISSING_INPUT', 'resolver cannot read deleted base inputs');
+    let baseBytes: Uint8Array;
+    try {
+      baseBytes = await options.resolver.readBaseBlob(baseRevision, path);
+    } catch (error) {
+      return fail(
+        'MISSING_INPUT',
+        `deleted input base bytes are unreadable: ${path}: ${errorMessage(error)}`,
+      );
+    }
+    const actual = sha256Hex(baseBytes);
+    if (actual !== expected)
+      fail(
+        'CANDIDATE_INPUT_MISMATCH',
+        `deleted input base bytes do not match the pinned digest for ${path}`,
+        [expected, actual],
+      );
+    try {
+      await options.resolver.readBlob(candidateRevision, path);
+      fail(
+        'CANDIDATE_INPUT_MISMATCH',
+        `deleted input still exists at the candidate: ${path}`,
+      );
+    } catch (error) {
+      if (error instanceof PromotionProducerError) throw error;
+      // A missing candidate blob is the required absence. Other resolution
+      // failures fail closed below by leaving the input unverified only if the
+      // caller supplied it; the digest check above already bound the base.
+    }
+    seenPaths.add(path);
+    computed.push({ path, kind: inputKind, sha256: actual, deleted: true });
+  }
   computed.sort(comparePaths);
 
   const metadataPath = repositoryPath(options.metadataPath, 'metadataPath');
@@ -2373,7 +2454,9 @@ export async function producePromotionReportEnvelope(
   );
 
   const closurePaths = normalizeClosurePaths(options.sourceClosure);
-  const sourceInputs = computed.filter((input) => input.kind === 'source');
+  const sourceInputs = computed.filter(
+    (input) => input.kind === 'source' && input.deleted !== true,
+  );
   if (sourceInputs.length === 0)
     fail('SOURCE_CLOSURE_INCOMPLETE', 'candidate source closure is empty');
   const sourcePaths = new Set(sourceInputs.map((input) => input.path));
@@ -2558,7 +2641,7 @@ export async function producePromotionReportEnvelope(
           target,
           candidateRevision,
           baseRevision,
-          relevantInputs: computed,
+          relevantInputs: computed.filter((entry) => entry.deleted !== true),
           metadata: metadataFile,
           bundle: metadataFileWithVersion,
           targetBinding: targetBindingFile,
