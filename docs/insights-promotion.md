@@ -1,6 +1,8 @@
 # Insights promotion gate: implementation and configuration
 
-Status: **observe-only deployment; not ready to enforce**. The repository
+Status: **observe-only deployment; not ready to enforce**.
+
+Branch synchronization: `dev` was merged with the live `main` head `bff0452` and now descends from it. The synchronization is merge-only for the research tree; it does not authorize promotion or change the gate state. The repository
 contains report and GitHub App components, authenticated build artifact
 verification, and a single-instance webhook service with local report ingestion
 and periodic reconciliation. The service is deployed on `ovh` at
