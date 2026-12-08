@@ -1,0 +1,241 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  DASHBOARD_LIMITS,
+  appXrayHref,
+  coverageBreakdownLabel,
+  presenceBreakdownLabel,
+} from '../data/insights-dashboard';
+import { categoryLabel, evidenceKindLabel, partyLabel } from '../data/app-xray';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const shown = model.implementations.slice(0, DASHBOARD_LIMITS.implementations);
+const omitted = model.implementations.length - shown.length;
+const idPrefix = `implementations-${model.id}`;
+---
+
+<section
+  id={idPrefix}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Detail and citations
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Implementation summaries
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Aggregated accepted evidence for each named implementation. Counts are
+      observations and distinct apps, not downloads or requests. Every app links
+      back to its version-specific App X-Ray.
+    </p>
+  </div>
+
+  {shown.length === 0 && model.unknownImplementation === null ? (
+    <div class="mt-4 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        No accepted implementation observation is available in this scope.
+      </p>
+    </div>
+  ) : (
+    <div class="mt-4 space-y-2">
+      {shown.map((implementation) => (
+        <details class="group border border-white/[0.08] bg-[#080808]">
+          <summary class="flex cursor-pointer flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3 font-sans text-xs text-zinc-100 hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30">
+            <span class="font-medium">
+              {implementation.name}
+              {implementation.provider !== null && (
+                <span class="ml-2 font-mono text-[9px] font-normal text-zinc-400">
+                  {implementation.provider}
+                </span>
+              )}
+            </span>
+            <span class="font-mono text-[10px] text-zinc-400">
+              {implementation.distinctAppCount} app
+              {implementation.distinctAppCount === 1 ? '' : 's'} ·{' '}
+              {implementation.observationCount} observation
+              {implementation.observationCount === 1 ? '' : 's'} ·{' '}
+              {categoryLabel(implementation.category)}
+            </span>
+          </summary>
+          <div class="space-y-3 border-t border-white/[0.06] px-4 py-3 text-[11px] leading-relaxed text-zinc-300">
+            <p>
+              {partyLabel(implementation.party)} · category{' '}
+              {categoryLabel(implementation.category)} · observed across{' '}
+              {implementation.distinctVersionCount} app-version
+              {implementation.distinctVersionCount === 1 ? '' : 's'}. This is
+              research coverage, not prevalence in traffic.
+            </p>
+            <div>
+              <h3 class="font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+                Apps with accepted observations
+              </h3>
+              <ul class="mt-1.5 grid grid-cols-1 gap-x-5 gap-y-1 sm:grid-cols-2">
+                {implementation.apps.map((app) => {
+                  const href = appXrayHref(app.appId);
+                  return (
+                    <li class="flex flex-wrap items-baseline gap-x-2">
+                      {href === null ? (
+                        <span class="text-zinc-200">{app.appName}</span>
+                      ) : (
+                        <a
+                          href={href}
+                          class="text-zinc-200 underline decoration-white/25 underline-offset-2 transition-colors hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+                        >
+                          {app.appName}
+                        </a>
+                      )}
+                      <span class="font-mono text-[9px] text-zinc-500">
+                        {app.packageName}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+            <p class="font-mono text-[10px] text-zinc-400">
+              Presence: {presenceBreakdownLabel(implementation.presence)}
+            </p>
+            <p class="font-mono text-[10px] text-zinc-400">
+              Coverage: {coverageBreakdownLabel(implementation.coverage)}
+            </p>
+            {implementation.patches.length > 0 && (
+              <div>
+                <h3 class="font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+                  Declared patch references
+                </h3>
+                <ul class="mt-1.5 space-y-1">
+                  {implementation.patches.map((patch) => (
+                    <li class="flex flex-wrap items-baseline gap-x-2">
+                      <span class="text-zinc-200">{patch.name}</span>
+                      {patch.patchId !== null && (
+                        <span class="font-mono text-[9px] text-zinc-500">
+                          {patch.patchId}
+                        </span>
+                      )}
+                      <span class="font-mono text-[9px] text-zinc-500">
+                        {patch.count} observation
+                        {patch.count === 1 ? '' : 's'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p class="mt-1 text-[10px] leading-relaxed text-zinc-500">
+                  A patch reference is declared coverage. It does not measure
+                  blocked or suppressed traffic.
+                </p>
+              </div>
+            )}
+            {implementation.citations.length > 0 && (
+              <div>
+                <h3 class="font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+                  Evidence citations
+                </h3>
+                <ul class="mt-1.5 space-y-1">
+                  {implementation.citations.map((citation) => (
+                    <li>
+                      <a
+                        href={citation.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-zinc-200 underline decoration-white/25 underline-offset-2 transition-colors hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+                      >
+                        {citation.label}
+                      </a>{' '}
+                      <span class="font-mono text-[9px] text-zinc-500">
+                        {evidenceKindLabel(citation.kind)} · opens in a new tab
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </details>
+      ))}
+
+      {model.unknownImplementation !== null && (
+        <details class="border border-amber-700/30 bg-amber-950/10">
+          <summary class="flex cursor-pointer flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3 font-sans text-xs text-amber-100 hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30">
+            <span class="font-medium">Unknown implementation</span>
+            <span class="font-mono text-[10px] text-amber-200/90">
+              {model.unknownImplementation.distinctAppCount} app
+              {model.unknownImplementation.distinctAppCount === 1
+                ? ''
+                : 's'} · {model.unknownImplementation.observationCount}{' '}
+              observation
+              {model.unknownImplementation.observationCount === 1 ? '' : 's'}
+            </span>
+          </summary>
+          <div class="space-y-2 border-t border-amber-700/20 px-4 py-3 text-[11px] leading-relaxed text-zinc-300">
+            <p>
+              These accepted observations did not resolve to a named
+              implementation. They are excluded from named prevalence and
+              provider counts and are never assigned to a provider.
+            </p>
+            <ul class="grid grid-cols-1 gap-x-5 gap-y-1 sm:grid-cols-2">
+              {model.unknownImplementation.apps.map((app) => {
+                const href = appXrayHref(app.appId);
+                return (
+                  <li class="flex flex-wrap items-baseline gap-x-2">
+                    {href === null ? (
+                      <span class="text-zinc-200">{app.appName}</span>
+                    ) : (
+                      <a
+                        href={href}
+                        class="text-zinc-200 underline decoration-white/25 underline-offset-2 hover:text-white"
+                      >
+                        {app.appName}
+                      </a>
+                    )}
+                    <span class="font-mono text-[9px] text-zinc-500">
+                      {app.packageName}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {model.unknownImplementation.citations.length > 0 && (
+              <ul class="space-y-1">
+                {model.unknownImplementation.citations.map((citation) => (
+                  <li>
+                    <a
+                      href={citation.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-zinc-200 underline decoration-white/25 underline-offset-2 hover:text-white"
+                    >
+                      {citation.label}
+                    </a>{' '}
+                    <span class="font-mono text-[9px] text-zinc-500">
+                      {evidenceKindLabel(citation.kind)} · opens in a new tab
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </details>
+      )}
+    </div>
+  )}
+
+  {omitted > 0 && (
+    <p class="mt-3 font-mono text-[9px] leading-relaxed text-amber-200/80">
+      Showing {shown.length} of {model.implementations.length} named
+      implementation summaries. {omitted} more are available in the downloadable
+      dataset.
+    </p>
+  )}
+</section>

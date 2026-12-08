@@ -1,0 +1,19 @@
+---
+import InsightsDashboard from '../components/InsightsDashboard.astro';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { getApps, getPatches } from '../data/repo';
+import { loadPublicInsightsView } from '../data/insights-public';
+
+const view = loadPublicInsightsView({
+  apps: getApps(),
+  patches: getPatches(),
+});
+---
+
+<BaseLayout
+  title="Beneath the Surface — Insights — Aidan's Morphe Patches"
+  description="Cross-application public research on app implementations, evidence coverage and declared patch scope across Aidan's Morphe Patches."
+  currentPath="/insights"
+>
+  <InsightsDashboard view={view} />
+</BaseLayout>

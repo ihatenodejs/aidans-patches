@@ -37,6 +37,31 @@ export const insightsFixtureApps: App[] = [
   },
 ];
 
+export const insightsFixtureUnresearchedApp: App = {
+  id: 'example-notes',
+  name: 'Example Notes',
+  packageName: 'com.example.notes',
+  apkFileType: 'APK',
+  appIconColor: '#654321',
+  targets: [
+    {
+      version: '1.0.0',
+      versionCodes: null,
+      isExperimental: false,
+      minSdk: 23,
+      description: null,
+    },
+  ],
+  supportedVersions: ['1.0.0'],
+  latestSupportedVersion: '1.0.0',
+  minSdk: 23,
+  signatures: null,
+  patchCount: 0,
+  playStoreUrl:
+    'https://play.google.com/store/apps/details?id=com.example.notes',
+  docsUrl: '/apps/example-notes',
+};
+
 export const insightsFixturePatches: Patch[] = [
   {
     id: 'disable-analytics',
@@ -79,5 +104,10 @@ export const insightsFixturePatches: Patch[] = [
 
 export const insightsFixtureMetadata = {
   apps: insightsFixtureApps,
+  patches: insightsFixturePatches,
+};
+
+export const insightsFixtureMetadataWithUnresearchedApp = {
+  apps: [...insightsFixtureApps, insightsFixtureUnresearchedApp],
   patches: insightsFixturePatches,
 };

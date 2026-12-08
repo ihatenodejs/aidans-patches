@@ -7,6 +7,7 @@ import {
   targetSupportLabel,
 } from '../data/app-xray';
 import AppXrayVersion from './AppXrayVersion.astro';
+import { insightsAppHref } from '../data/insights-dashboard';
 
 interface Props {
   app: App;
@@ -84,6 +85,21 @@ const defaultVersion = appView?.selectedVersion ?? null;
       coverage, not downloads, usage or blocked traffic. A missing observation
       is not evidence of absence.
     </p>
+
+    <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+      <a
+        href={insightsAppHref(app.packageName)}
+        class="inline-flex items-center gap-1 border border-white/[0.12] px-2 py-1 font-mono text-[10px] text-zinc-300 transition-colors hover:border-white/30 hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+      >
+        <span>View in global Insights</span>
+        <span aria-hidden="true">→</span>
+      </a>
+      <span class="text-[10px] leading-relaxed text-zinc-500">
+        Cross-app Atlas, matrix and prevalence when public research is
+        published. The app filter requires JavaScript. Never a traffic
+        measurement.
+      </span>
+    </div>
 
     {view === null ? (
       <div class="mt-5 border border-white/[0.08] bg-[#080808] p-4 sm:p-5">

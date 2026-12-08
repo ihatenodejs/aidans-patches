@@ -1,0 +1,418 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  MISSING_OBSERVATION_LABEL,
+  MISSING_OBSERVATION_NOTE,
+  PRESENCE_ABBREVIATIONS,
+  PRESENCE_ORDER,
+  appXrayHref,
+  buildDashboardMatrix,
+  presenceBreakdownLabel,
+} from '../data/insights-dashboard';
+import {
+  categoryLabel,
+  presenceDescription,
+  presenceLabel,
+} from '../data/app-xray';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const matrix = buildDashboardMatrix(model);
+const matrixCategoryOptions = model.filterOptions.categories.filter((option) =>
+  matrix.columns.some((column) => column.category === option.value),
+);
+const idPrefix = `matrix-${model.id}`;
+const legendId = `${idPrefix}-legend`;
+---
+
+<section
+  id={`matrix-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        App × implementation
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Privacy Matrix
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Evidence states by app and implementation. Cells count accepted
+      observations; a dash is missing research for that pair, not proof that the
+      implementation is absent.
+    </p>
+  </div>
+
+  <div
+    id={legendId}
+    class="mt-4 border border-white/[0.08] bg-black/20 px-4 py-3"
+  >
+    <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+      Legend
+    </p>
+    <dl class="mt-2 grid grid-cols-1 gap-x-6 gap-y-2 text-[11px] leading-relaxed sm:grid-cols-2 lg:grid-cols-3">
+      {PRESENCE_ORDER.map((presence) => (
+        <div class="flex gap-2">
+          <dt class="w-5 shrink-0 font-mono text-[10px] text-zinc-200">
+            {PRESENCE_ABBREVIATIONS[presence]}
+          </dt>
+          <dd class="text-zinc-400">
+            <span class="text-zinc-200">{presenceLabel(presence)}</span> —{' '}
+            {presenceDescription(presence)}
+          </dd>
+        </div>
+      ))}
+      <div class="flex gap-2">
+        <dt class="w-5 shrink-0 font-mono text-[10px] text-zinc-200">—</dt>
+        <dd class="text-zinc-400">
+          <span class="text-zinc-200">{MISSING_OBSERVATION_LABEL}</span>.{' '}
+          {MISSING_OBSERVATION_NOTE}
+        </dd>
+      </div>
+    </dl>
+    <p class="mt-2 text-[10px] leading-relaxed text-zinc-500">
+      A state letter is followed by its observation count. Letters never encode
+      a privacy score.
+    </p>
+  </div>
+
+  <fieldset
+    hidden
+    data-insights-controls
+    class="mt-4 border border-white/[0.08] bg-black/20 p-4"
+  >
+    <legend class="px-1 font-mono text-[10px] uppercase tracking-wider text-zinc-300">
+      Narrow the matrix
+    </legend>
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <label
+        for={`${idPrefix}-filter-app`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        App
+        <select
+          id={`${idPrefix}-filter-app`}
+          data-matrix-app
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="all">All apps</option>
+          {matrix.rows.map((row) => (
+            <option value={row.packageName}>{row.appName}</option>
+          ))}
+        </select>
+      </label>
+      <label
+        for={`${idPrefix}-filter-category`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        Column category
+        <select
+          id={`${idPrefix}-filter-category`}
+          data-matrix-category
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="all">All categories</option>
+          {matrixCategoryOptions.map((option) => (
+            <option value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+      <label
+        for={`${idPrefix}-sort`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        Sort rows
+        <select
+          id={`${idPrefix}-sort`}
+          data-matrix-sort
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="observations">Most observations</option>
+          <option value="implementations">Most implementations</option>
+          <option value="name">App name (A–Z)</option>
+        </select>
+      </label>
+      <div class="flex items-end">
+        <button
+          type="button"
+          data-matrix-clear
+          class="border border-white/[0.14] px-2.5 py-1 font-mono text-[10px] uppercase tracking-wide text-zinc-300 transition-colors hover:border-white/30 hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+        >
+          Clear controls
+        </button>
+      </div>
+    </div>
+    <noscript>
+      <p class="mt-3 text-[11px] leading-relaxed text-amber-200">
+        Matrix filters and sorting require JavaScript. The full matrix remains
+        readable below.
+      </p>
+    </noscript>
+  </fieldset>
+
+  <p
+    class="mt-4 font-mono text-[10px] text-zinc-400"
+    role="status"
+    aria-live="polite"
+    data-matrix-count
+  >
+    Showing {matrix.rows.length} of {matrix.appCount} apps and{' '}
+    {matrix.columns.length} of {matrix.implementationCount} implementation
+    columns.
+  </p>
+  <p
+    hidden
+    data-matrix-empty
+    class="mt-2 border border-amber-700/30 bg-amber-950/20 px-3 py-2 text-[11px] leading-relaxed text-amber-200"
+  >
+    No app or implementation matches these controls. That is a display result,
+    not evidence of absence.
+  </p>
+
+  <div
+    class="mt-3 hidden overflow-x-auto border border-white/[0.08] md:block"
+    role="region"
+    tabindex="0"
+    aria-label="Privacy Matrix table, scroll horizontally if needed"
+  >
+    <table class="w-full min-w-[58rem] border-collapse text-left text-xs">
+      <caption class="sr-only">
+        Presence evidence for apps and implementations in{model.label}.
+        Abbreviations D documented, S statically detected, R runtime observed, N
+        not detected in scope, U unknown; a dash means no accepted observation
+        for that pair.
+      </caption>
+      <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+        <tr>
+          <th
+            scope="col"
+            class="sticky left-0 z-10 bg-[#080808] px-3 py-2 font-medium"
+          >
+            App
+          </th>
+          {matrix.columns.map((column) => (
+            <th
+              scope="col"
+              data-matrix-column
+              data-column-key={column.key}
+              data-column-category={column.category}
+              class="min-w-24 px-3 py-2 align-top font-medium"
+            >
+              <span class="block text-[10px] normal-case tracking-normal text-zinc-200">
+                {column.label}
+              </span>
+              <span class="mt-0.5 block text-[9px] normal-case tracking-normal text-zinc-500">
+                {column.provider ?? 'Provider unknown'}
+              </span>
+              <span class="mt-0.5 block text-[9px] normal-case tracking-normal text-zinc-500">
+                {column.category === 'unknown'
+                  ? 'Unknown implementation'
+                  : categoryLabel(column.category)}
+                {' · '}
+                {column.observationCount} obs
+              </span>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-white/[0.07]">
+        {matrix.rows.map((row) => {
+          const href = appXrayHref(row.appId);
+          return (
+            <tr
+              data-matrix-row
+              data-app={row.packageName}
+              data-sort-observations={row.observationCount}
+              data-sort-implementations={row.implementationCount}
+              data-sort-name={row.appName}
+            >
+              <th
+                scope="row"
+                class="sticky left-0 z-10 bg-[#080808] px-3 py-2.5 align-top font-normal"
+              >
+                {href === null ? (
+                  <span class="text-zinc-200">{row.appName}</span>
+                ) : (
+                  <a
+                    href={href}
+                    class="text-zinc-100 underline decoration-white/25 underline-offset-2 transition-colors hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+                  >
+                    {row.appName}
+                  </a>
+                )}
+                <span class="mt-0.5 block font-mono text-[9px] text-zinc-500">
+                  {row.packageName}
+                </span>
+                {!row.hasResearch && (
+                  <span class="mt-1 block font-mono text-[9px] text-amber-300/90">
+                    No accepted research
+                  </span>
+                )}
+              </th>
+              {matrix.columns.map((column) => {
+                const cell = row.cells[column.key] ?? null;
+                return (
+                  <td
+                    data-matrix-cell
+                    data-column-key={column.key}
+                    data-column-category={column.category}
+                    data-observations={cell?.observationCount ?? 0}
+                    style={
+                      cell === null
+                        ? undefined
+                        : `background-color: rgba(255, 255, 255, ${(0.03 + Math.min(cell.observationCount, 4) * 0.025).toFixed(3)})`
+                    }
+                    title={
+                      cell === null
+                        ? `${MISSING_OBSERVATION_LABEL}. ${MISSING_OBSERVATION_NOTE}`
+                        : `${cell.ariaLabel}. ${cell.observationCount} observation${
+                            cell.observationCount === 1 ? '' : 's'
+                          }. Coverage: ${cell.coverage.targeted} targeted, ${cell.coverage.partial} partial, ${cell.coverage.notAddressed} not addressed, ${cell.coverage.unknown} unknown.`
+                    }
+                    class:list={[
+                      'px-3 py-2.5 align-top font-mono text-[10px]',
+                      cell === null ? 'text-zinc-600' : 'text-zinc-200',
+                    ]}
+                  >
+                    {cell === null ? (
+                      <>
+                        <span aria-hidden="true">—</span>
+                        <span class="sr-only">
+                          No accepted observation in scope; not evidence of
+                          absence.
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span aria-hidden="true">{cell.label}</span>
+                        <span class="sr-only">{cell.ariaLabel}</span>
+                      </>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          );
+        })}
+      </tbody>
+      <tfoot class="border-t border-white/[0.1] bg-white/[0.02] font-mono text-[9px] text-zinc-400">
+        <tr>
+          <th scope="row" class="px-3 py-2 text-left font-medium">
+            Shown observation total
+          </th>
+          {matrix.columns.map((column) => (
+            <td
+              data-matrix-footer
+              data-column-key={column.key}
+              data-column-category={column.category}
+              class="px-3 py-2"
+            >
+              {matrix.columnObservationTotals[column.key] ?? 0}
+            </td>
+          ))}
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+
+  <div class="mt-3 space-y-2 md:hidden" data-matrix-mobile>
+    {matrix.rows.map((row) => {
+      const href = appXrayHref(row.appId);
+      const observed = matrix.columns.filter(
+        (column) => row.cells[column.key] != null,
+      );
+      return (
+        <article
+          data-matrix-mobile-row
+          data-app={row.packageName}
+          data-sort-observations={row.observationCount}
+          data-sort-implementations={row.implementationCount}
+          data-sort-name={row.appName}
+          class="border border-white/[0.08] bg-[#080808] p-3"
+        >
+          <h3 class="font-sans text-xs font-medium text-zinc-100">
+            {href === null ? (
+              row.appName
+            ) : (
+              <a
+                href={href}
+                class="underline decoration-white/25 underline-offset-2 hover:text-white"
+              >
+                {row.appName}
+              </a>
+            )}
+          </h3>
+          <p class="mt-0.5 font-mono text-[9px] text-zinc-500">
+            {row.packageName} · {row.observationCount} accepted observation
+            {row.observationCount === 1 ? '' : 's'}
+            {!row.hasResearch && ' · no accepted research'}
+          </p>
+          {observed.length === 0 ? (
+            <p class="mt-2 text-[11px] leading-relaxed text-zinc-400">
+              No accepted observation for this app in any shown implementation
+              column. This is not evidence of absence.
+            </p>
+          ) : (
+            <ul class="mt-2 space-y-1">
+              {observed.map((column) => {
+                const cell = row.cells[column.key]!;
+                return (
+                  <li
+                    data-matrix-mobile-item
+                    data-column-key={column.key}
+                    data-column-category={column.category}
+                    class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[11px]"
+                  >
+                    <span class="text-zinc-200">{column.label}</span>
+                    <span class="font-mono text-[10px] text-zinc-400">
+                      {cell.label} · {cell.observationCount} obs
+                    </span>
+                    <span class="w-full text-[10px] leading-relaxed text-zinc-500">
+                      {presenceBreakdownLabel(cell.presence)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {matrix.columns.length - observed.length > 0 && (
+            <p class="mt-2 text-[10px] leading-relaxed text-zinc-500">
+              Additional implementation columns shown in this matrix have no
+              accepted observation for this app. Not an absence claim.
+            </p>
+          )}
+        </article>
+      );
+    })}
+  </div>
+
+  {(matrix.omittedApps > 0 || matrix.omittedImplementations > 0) && (
+    <p class="mt-3 font-mono text-[9px] leading-relaxed text-amber-200/80">
+      Matrix legibility cap: showing {matrix.rows.length} of {matrix.appCount}{' '}
+      apps and {matrix.columns.length} of {matrix.implementationCount}{' '}
+      implementation columns.
+      {matrix.omittedApps > 0 &&
+        ` ${matrix.omittedApps} app${matrix.omittedApps === 1 ? '' : 's'} omitted.`}
+      {matrix.omittedImplementations > 0 &&
+        ` ${matrix.omittedImplementations} implementation${
+          matrix.omittedImplementations === 1 ? '' : 's'
+        } omitted.`}{' '}
+      The downloadable dataset contains every accepted observation.
+    </p>
+  )}
+
+  <p class="mt-3 max-w-4xl text-[11px] leading-relaxed text-zinc-400">
+    Presence states are evidence definitions, not risk levels. “Not detected in
+    scope” is bounded by the reviewed artifact and method scope; it is not
+    general absence. “Unknown” is missing evidence, not a negative result.
+  </p>
+</section>

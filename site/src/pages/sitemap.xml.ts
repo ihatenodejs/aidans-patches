@@ -14,6 +14,7 @@ export const GET: APIRoute = ({ site }) => {
       priority: '0.8',
     })),
     { path: '/status', changefreq: 'hourly', priority: '0.8' },
+    { path: '/insights', changefreq: 'weekly', priority: '0.7' },
   ];
   const urls = routes
     .map(

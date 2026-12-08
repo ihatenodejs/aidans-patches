@@ -1,0 +1,119 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  coverageBreakdownLabel,
+  presenceBreakdownLabel,
+} from '../data/insights-dashboard';
+import InsightsAtlas from './InsightsAtlas.astro';
+import InsightsCompare from './InsightsCompare.astro';
+import InsightsImplementationDetails from './InsightsImplementationDetails.astro';
+import InsightsMatrix from './InsightsMatrix.astro';
+import InsightsPrevalence from './InsightsPrevalence.astro';
+import InsightsProviderEcosystem from './InsightsProviderEcosystem.astro';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+---
+
+<div class="border-b border-white/[0.08]">
+  <div class="px-5 py-5 sm:px-8 sm:py-6">
+    <div class="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+      <h2 class="font-sans text-base font-semibold tracking-tight text-white">
+        {model.label}
+      </h2>
+      <p class="max-w-xl text-[11px] leading-relaxed text-zinc-400">
+        {model.description}
+      </p>
+    </div>
+
+    <dl class="mt-3 grid grid-cols-2 gap-3 border border-white/[0.08] bg-black/20 px-4 py-3 sm:grid-cols-3 lg:grid-cols-6">
+      <div>
+        <dt class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          Accepted observations
+        </dt>
+        <dd class="mt-1 font-mono text-sm text-zinc-100">
+          {model.findings.length}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          Apps with research
+        </dt>
+        <dd class="mt-1 font-mono text-sm text-zinc-100">
+          {model.researchApps}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          Catalog apps in scope
+        </dt>
+        <dd class="mt-1 font-mono text-sm text-zinc-100">
+          {model.catalogAppsInScope}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          Named implementations
+        </dt>
+        <dd class="mt-1 font-mono text-sm text-zinc-100">
+          {model.implementations.length}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          Provider buckets
+        </dt>
+        <dd class="mt-1 font-mono text-sm text-zinc-100">
+          {model.providers.length}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          Unresolved observations
+        </dt>
+        <dd class="mt-1 font-mono text-sm text-zinc-100">
+          {model.unknownImplementation?.observationCount ?? 0}
+        </dd>
+      </div>
+    </dl>
+
+    <div class="mt-2 flex flex-wrap gap-x-6 gap-y-1 font-mono text-[9px] leading-relaxed text-zinc-500">
+      <span>Presence: {presenceBreakdownLabel(model.presence)}</span>
+      <span>Coverage: {coverageBreakdownLabel(model.coverage)}</span>
+    </div>
+  </div>
+
+  {model.findings.length === 0 ? (
+    <div class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9">
+      <div class="border border-white/[0.08] bg-[#080808] p-4">
+        <h3 class="font-sans text-sm font-semibold text-white">
+          No accepted observations in this scope
+        </h3>
+        <p class="mt-2 max-w-3xl text-xs leading-relaxed text-zinc-300">
+          {model.catalogAppsInScope} catalog app
+          {model.catalogAppsInScope === 1 ? '' : 's'} are in this scope, but no
+          accepted observation is attached to them. No chart, matrix cell or
+          provider count is fabricated, and this is not evidence that the apps
+          are free of third-party implementations.
+        </p>
+        <p class="mt-2 max-w-3xl text-[11px] leading-relaxed text-zinc-400">
+          Choose “All researched versions” above to include historical
+          observations when available. Withheld observations remain excluded
+          from every count.
+        </p>
+      </div>
+    </div>
+  ) : (
+    <>
+      <InsightsAtlas model={model} />
+      <InsightsMatrix model={model} />
+      <InsightsPrevalence model={model} />
+      <InsightsProviderEcosystem model={model} />
+      <InsightsCompare model={model} />
+      <InsightsImplementationDetails model={model} />
+    </>
+  )}
+</div>
