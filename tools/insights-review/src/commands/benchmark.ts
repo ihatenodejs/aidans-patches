@@ -20,10 +20,11 @@
 //     through inert providers, never runs the sandbox probe, never calls a
 //     provider factory, and does not require --authorize-real-execution.
 //   - Without --authorize-real-execution only --mode smoke with the fake
-//     provider is allowed. Real execution additionally requires
+//     provider is allowed. Real collect/smoke execution additionally requires
 //     provider.kind === 'omp' and config.benchmarkGate (the operator approval
-//     record); without the gate record there is no approval identity to carry
-//     into the runner inputs and the command fails closed.
+//     record). Attended-smoke is the explicit non-gateable experiment: it
+//     requires --authorize-real-execution but may run with no benchmarkGate,
+//     carrying `operator-attended-smoke` as its provenance identity.
 //   - Before collect/smoke provider work the sandbox probe runs the ACTUAL
 //     worker profile text (the exact buildWorkerSandboxProfile output the
 //     ordinary adapter applies per job); any status other than `restricted`
@@ -2230,11 +2231,11 @@ export async function benchmarkCommand(
   if (mode !== 'attended-smoke')
     assertAuthorized(mode, config.provider.kind, authorized);
   const gate = config.benchmarkGate;
-  if (gate === null) {
+  if (gate === null && mode !== 'attended-smoke') {
     throw failWith(
       'BENCHMARK_GATE_REQUIRED',
-      'the benchmark command requires config.benchmarkGate (the operator approval record); ' +
-        'without it there is no approval identity to carry into the runner inputs',
+      'collect and smoke require config.benchmarkGate (the operator approval record); ' +
+        'attended-smoke is the explicit non-gateable experiment and may run without it',
     );
   }
   assertOutNotGuarded(out, config);
@@ -2308,8 +2309,8 @@ export async function benchmarkCommand(
     generatedAtIso,
   };
   const approval: BenchmarkRunInput['approval'] = {
-    approvedBy: gate.approvedBy,
-    approvedAtIso: gate.approvedAtIso,
+    approvedBy: gate?.approvedBy ?? 'operator-attended-smoke',
+    approvedAtIso: gate?.approvedAtIso ?? generatedAtIso,
     approvedCaseIds: [...BENCHMARK_CASE_IDS],
     approvedSelectors: matrix.map((member) => member.selector),
   };
@@ -2466,6 +2467,8 @@ export async function benchmarkCommand(
           role: member.role,
           selector: member.selector,
           providerKind: provider.kind,
+          approvedBy: approval.approvedBy,
+          approvedAtIso: approval.approvedAtIso,
           usageKind: synthetic
             ? 'synthetic-not-model-tokens'
             : 'provider-reported',
@@ -2569,8 +2572,8 @@ export async function benchmarkCommand(
       mode,
       providerKind: config.provider.kind,
       authorizedRealExecution: authorized,
-      approvedBy: gate.approvedBy,
-      approvedAtIso: gate.approvedAtIso,
+      approvedBy: approval.approvedBy,
+      approvedAtIso: approval.approvedAtIso,
       datasetCommit: bundles.datasetCommit,
       datasetCommitBasis: bundles.datasetCommitBasis,
       matrix: {
