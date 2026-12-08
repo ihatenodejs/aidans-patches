@@ -26,7 +26,7 @@ import {
   unlinkSync,
   writeSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { canonicalJson } from './canonical';
 
 export const PUBLICATION_POINTER_SCHEMA_VERSION = 1 as const;
@@ -1045,15 +1045,53 @@ export function writePublicationPointerFile(
 }
 
 const usage = `Usage: bun scripts/insights/publication-pointer.ts verify --pointer <path> [options]
+       bun scripts/insights/publication-pointer.ts create --config <path> --output <path> [--previous <path>]
 
-  --pointer <path>         Pointer document to verify (required)
-  --previous <path>        Immediately previous pointer for chain verification
-  --expected-sha256 <hex>  Pinned SHA-256 of the pointer document
-  --export-sha256 <hex>    Pinned sanitized export SHA-256
-  --help                   Show this help
+  verify:
+    --pointer <path>         Pointer document to verify (required)
+    --previous <path>        Immediately previous pointer for chain verification
+    --expected-sha256 <hex>  Pinned SHA-256 of the pointer document
+    --export-sha256 <hex>    Pinned sanitized export SHA-256
 
-Read-only: verifies local canonical JSON and writes nothing. Exit codes: 0
-verified, 1 rejected or usage. No network, credentials or bundle mutation.`;
+  create:
+    --config <path>          Canonical JSON pointer draft (required)
+    --output <path>          Explicit absolute pointer output path (required)
+    --previous <path>        Immediately previous verified pointer (optional)
+
+  --help                     Show this help
+
+verify reads only. create validates the draft and its predecessor, then writes
+canonical owner-only JSON atomically. No default paths, network, credentials or
+bundle mutation. Exit codes: 0 success, 1 rejected or usage.`;
+
+function readCanonicalJsonFile(path: string, label: string): unknown {
+  const target = safeAbsolutePath(path);
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  if (stat === undefined)
+    fail('invalid-pointer-file', `${label} does not exist`);
+  if (stat.isSymbolicLink() || !stat.isFile())
+    fail('unsafe-file', `${label} must be a regular file, not a symlink`);
+  const text = readFileSync(target, 'utf8');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    fail('invalid-pointer-file', `${label} is not valid JSON`);
+  }
+  try {
+    if (text !== canonicalJson(parsed))
+      fail('invalid-pointer-file', `${label} must be stored as canonical JSON`);
+  } catch (error) {
+    if (error instanceof PublicationPointerError) throw error;
+    fail(
+      'invalid-pointer-file',
+      `${label} is not a canonical JSON document: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  return parsed;
+}
 
 function parseArguments(argv: string[]): {
   pointer: string;
@@ -1101,31 +1139,107 @@ function parseArguments(argv: string[]): {
   };
 }
 
+function parseCreateArguments(argv: string[]): {
+  config: string;
+  output: string;
+  previous?: string;
+} {
+  if (argv[0] !== 'create')
+    fail('invalid-document', 'create requires the create command');
+  const args = argv.slice(1);
+  let config: string | undefined;
+  let output: string | undefined;
+  let previous: string | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const argument = args[index];
+    if (argument === '--help' || argument === '-h') {
+      console.log(usage);
+      process.exit(0);
+    }
+    if (
+      argument === '--config' ||
+      argument === '--output' ||
+      argument === '--previous'
+    ) {
+      const value = args[++index];
+      if (value === undefined || value.startsWith('--'))
+        fail('invalid-document', `${argument} requires a value`);
+      if (argument === '--config') config = value;
+      else if (argument === '--output') output = value;
+      else previous = value;
+      continue;
+    }
+    fail('invalid-document', `unknown argument ${argument}`);
+  }
+  if (config === undefined)
+    fail('invalid-document', 'create requires --config');
+  if (output === undefined)
+    fail('invalid-document', 'create requires --output');
+  const outputTarget = safeAbsolutePath(output);
+  if (resolve(outputTarget) === resolve(config))
+    fail('unsafe-path', 'pointer output must differ from the draft config');
+  if (previous !== undefined && resolve(outputTarget) === resolve(previous))
+    fail('unsafe-path', 'pointer output must differ from the previous pointer');
+  return { config, output, previous };
+}
+
+function createFromCli(argv: string[]): void {
+  const options = parseCreateArguments(argv);
+  const draft = readCanonicalJsonFile(options.config, 'pointer config');
+  const previous =
+    options.previous === undefined
+      ? undefined
+      : readPublicationPointerFile(options.previous);
+  if (previous !== undefined && !previous.ok)
+    fail(previous.code, `previous pointer is invalid: ${previous.message}`);
+  const created = createPublicationPointer(
+    draft,
+    previous === undefined ? {} : { previous: previous.document },
+  );
+  if (!created.ok) fail(created.code, created.message);
+  const written = writePublicationPointerFile(options.output, created.document);
+  console.log(
+    canonicalJson({
+      ok: true,
+      path: written.path,
+      sha256: written.sha256,
+      previousPointerSha256: created.document.previousPointerSha256,
+    }),
+  );
+}
+
 if (import.meta.main) {
   try {
-    const options = parseArguments(process.argv.slice(2));
-    let expectation = options.expectation;
-    if (options.previous !== undefined) {
-      const previous = readPublicationPointerFile(options.previous);
-      if (!previous.ok)
-        fail(previous.code, `previous pointer is invalid: ${previous.message}`);
-      expectation = { ...expectation, previousPointer: previous.document };
-    }
-    const result = readPublicationPointerFile(options.pointer, expectation);
-    if (!result.ok) {
-      console.error(result.message);
-      process.exitCode = 1;
+    if (process.argv[2] === 'create') {
+      createFromCli(process.argv.slice(2));
     } else {
-      console.log(
-        canonicalJson({
-          ok: true,
-          sha256: result.sha256,
-          dataset: result.document.dataset,
-          bundle: result.document.bundle,
-          export: result.document.export,
-          previousPointerSha256: result.document.previousPointerSha256,
-        }),
-      );
+      const options = parseArguments(process.argv.slice(2));
+      let expectation = options.expectation;
+      if (options.previous !== undefined) {
+        const previous = readPublicationPointerFile(options.previous);
+        if (!previous.ok)
+          fail(
+            previous.code,
+            `previous pointer is invalid: ${previous.message}`,
+          );
+        expectation = { ...expectation, previousPointer: previous.document };
+      }
+      const result = readPublicationPointerFile(options.pointer, expectation);
+      if (!result.ok) {
+        console.error(result.message);
+        process.exitCode = 1;
+      } else {
+        console.log(
+          canonicalJson({
+            ok: true,
+            sha256: result.sha256,
+            dataset: result.document.dataset,
+            bundle: result.document.bundle,
+            export: result.document.export,
+            previousPointerSha256: result.document.previousPointerSha256,
+          }),
+        );
+      }
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

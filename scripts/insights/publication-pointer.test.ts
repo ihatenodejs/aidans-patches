@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -24,6 +25,7 @@ import {
   type PublicationPointerErrorCode,
   type PublicationPointerVerification,
 } from './publication-pointer';
+import { canonicalJson } from './canonical';
 
 const cli = fileURLToPath(new URL('./publication-pointer.ts', import.meta.url));
 const workspaces: string[] = [];
@@ -611,5 +613,77 @@ describe('publication pointer files', () => {
       { encoding: 'utf8' },
     );
     expect(rejected.status).toBe(1);
+  });
+
+  test('creates through the CLI with a verified predecessor', () => {
+    const root = workspace();
+    const first = expectSuccess(createPublicationPointer(draft()));
+    const previousPath = join(root, 'previous.json');
+    writePublicationPointerFile(previousPath, first.document);
+
+    const configPath = join(root, 'draft.json');
+    writeFileSync(
+      configPath,
+      canonicalJson(draftAt('publication-2', '2026-12-07T13:00:00.000Z')),
+      'utf8',
+    );
+    const outputPath = join(root, 'pointer.json');
+    const created = spawnSync(
+      process.execPath,
+      [
+        cli,
+        'create',
+        '--config',
+        configPath,
+        '--output',
+        outputPath,
+        '--previous',
+        previousPath,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(created.status).toBe(0);
+    const verified = expectSuccess(readPublicationPointerFile(outputPath));
+    expect(verified.document.previousPointerSha256).toBe(first.sha256);
+    expect(verified.document.publication.id).toBe('publication-2');
+  });
+
+  test('create CLI rejects an invalid predecessor without writing', () => {
+    const root = workspace();
+    const first = expectSuccess(createPublicationPointer(draft()));
+    const previousPath = join(root, 'previous.json');
+    writePublicationPointerFile(previousPath, first.document);
+    const configPath = join(root, 'draft.json');
+    writeFileSync(
+      configPath,
+      canonicalJson(draftAt('publication-2', '2026-12-07T13:00:00.000Z')),
+      'utf8',
+    );
+    const tamperedPath = join(root, 'tampered.json');
+    writeFileSync(
+      tamperedPath,
+      canonicalJson({
+        ...first.document,
+        bundle: { ...first.document.bundle, verified: false },
+      }),
+      'utf8',
+    );
+    const outputPath = join(root, 'pointer.json');
+    const rejected = spawnSync(
+      process.execPath,
+      [
+        cli,
+        'create',
+        '--config',
+        configPath,
+        '--output',
+        outputPath,
+        '--previous',
+        tamperedPath,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(rejected.status).toBe(1);
+    expect(existsSync(outputPath)).toBe(false);
   });
 });
