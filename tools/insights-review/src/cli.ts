@@ -114,9 +114,11 @@ const COMMANDS: Record<string, CommandEntry> = {
         'Runs the plan-08 benchmark collection. --mode collect executes the full configured\n' +
         '(role, selector) matrix; --mode smoke runs the three fixed cases once with the first\n' +
         'member (primary extractor selector). Without --authorize-real-execution only\n' +
-        '--mode smoke with the fake provider is allowed; real execution additionally requires\n' +
-        "provider.kind === 'omp', the applicable sandbox checks to pass, and\n" +
-        'config.benchmarkGate. Budget stops at the $30 approved ceiling (BENCHMARK_BUDGET_STOP).\n' +
+        '--mode smoke with the fake provider is allowed; real collect/smoke execution\n' +
+        "additionally requires provider.kind === 'omp', the applicable sandbox checks to\n" +
+        'pass, and config.benchmarkGate. Attended-smoke requires --authorize-real-execution\n' +
+        'but is explicitly non-gateable and may run with benchmarkGate: null. Budget stops at\n' +
+        'the $30 approved ceiling (BENCHMARK_BUDGET_STOP).\n' +
         'Linux attended smoke accepts a broker-owned 0600 JSON file with exactly these keys:\n' +
         'sudoPath, runtimePath, handoffEntryPath, guardPath, codeRoot, workerEntryPath,\n' +
         'brokerParentDirectory, workerUid and workerGid. Paths must be canonical and absolute;\n' +

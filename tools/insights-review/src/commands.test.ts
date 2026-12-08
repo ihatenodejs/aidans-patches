@@ -2568,6 +2568,34 @@ describe('benchmark command', () => {
     expect(spy.created).toBe(0);
   });
 
+  test('attended smoke may run without a benchmarkGate record', async () => {
+    const fixture = benchmarkFixture();
+    fixture.config.benchmarkGate = null;
+    const selector = fixture.config.provider.roles.extractor.selector;
+    const spy = benchmarkProviderSpy('fake', null, null, {
+      extractor: selector,
+    });
+    const { code, out } = await runBenchmarkCommand(
+      fixture,
+      [
+        '--mode',
+        'attended-smoke',
+        '--authorize-real-execution',
+        '--case',
+        'adobe-reader-documentation',
+        '--role',
+        'extractor',
+        '--selector',
+        selector,
+      ],
+      spy.deps,
+    );
+    const summary = parseSingleJson(out).result as { approvedBy?: string };
+    expect(code).toBe(0);
+    expect(spy.created).toBe(1);
+    expect(summary.approvedBy).toBe('operator-attended-smoke');
+  });
+
   test('fake smoke mode is allowed without the authorization flag', async () => {
     const fixture = benchmarkFixture(false, BENCHMARK_RAW_MARKER);
     const spy = benchmarkProviderSpy('fake', null, BENCHMARK_RAW_MARKER);
