@@ -1,6 +1,7 @@
 ---
 import type { InsightsView, WithheldReason } from '../data/insights';
 import { buildInsightsDownloads } from '../data/insights';
+import type { Patch } from '../data/types';
 import {
   DASHBOARD_SCOPES,
   buildDashboardScopes,
@@ -10,9 +11,11 @@ import InsightsScopePanel from './InsightsScopePanel.astro';
 interface Props {
   /** Null when no sanitized public export has been published for this build. */
   view: InsightsView | null;
+  /** Declared patch metadata used only to evaluate option predicates. */
+  patches?: readonly Patch[];
 }
 
-const { view } = Astro.props;
+const { view, patches = [] } = Astro.props;
 const available = view?.status === 'available' ? view : null;
 const unavailable = view?.status === 'unavailable' ? view : null;
 const downloads = available === null ? null : buildInsightsDownloads(available);
@@ -269,23 +272,44 @@ const withheldEntries =
                   combined.
                 </p>
               </div>
-              <label
-                hidden
-                data-insights-controls
-                for="insights-scope"
-                class="flex flex-col gap-1 text-[11px] text-zinc-300"
-              >
-                Observation scope
-                <select
-                  id="insights-scope"
-                  data-insights-scope
-                  class="min-w-52 border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+              <div class="flex flex-wrap items-start gap-3">
+                <div hidden data-insights-controls class="flex flex-col gap-1">
+                  <button
+                    type="button"
+                    data-insights-share
+                    class="border border-white/[0.14] px-2.5 py-1 font-mono text-[10px] uppercase tracking-wide text-zinc-300 transition-colors hover:border-white/30 hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+                  >
+                    Copy shareable link
+                  </button>
+                  <span
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    data-insights-share-status
+                  ></span>
+                  <span class="max-w-52 text-[10px] leading-relaxed text-zinc-500">
+                    Copies the validated scope, filters and comparison. Browser
+                    back and forward restore them.
+                  </span>
+                </div>
+                <label
+                  hidden
+                  data-insights-controls
+                  for="insights-scope"
+                  class="flex flex-col gap-1 text-[11px] text-zinc-300"
                 >
-                  {DASHBOARD_SCOPES.map((scope) => (
-                    <option value={scope.id}>{scope.label}</option>
-                  ))}
-                </select>
-              </label>
+                  Observation scope
+                  <select
+                    id="insights-scope"
+                    data-insights-scope
+                    class="min-w-52 border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+                  >
+                    {DASHBOARD_SCOPES.map((scope) => (
+                      <option value={scope.id}>{scope.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
             </div>
             <noscript>
               <p class="px-5 pb-4 text-[11px] leading-relaxed text-amber-200 sm:px-8">
@@ -302,7 +326,11 @@ const withheldEntries =
                 role="group"
                 aria-label={`${model.label} observations`}
               >
-                <InsightsScopePanel model={model} />
+                <InsightsScopePanel
+                  view={available}
+                  model={model}
+                  patches={patches}
+                />
               </div>
             ))}
           </section>
