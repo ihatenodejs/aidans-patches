@@ -496,7 +496,8 @@ ${frontmatter}
 
   before(() => {
     mkdirSync(pages, { recursive: true });
-    const dashboard = '<InsightsDashboard view={view} />';
+    const dashboard =
+      '<InsightsDashboard view={view} patches={insightsFixtureMetadata.patches} />';
     writeFileSync(
       path.join(pages, 'index.astro'),
       page(
@@ -560,10 +561,15 @@ const view = buildInsightsView(escaped, insightsFixtureMetadata);`,
     for (const heading of [
       'Beneath the Surface',
       'Tracking Atlas',
+      'Version timeline and diff',
       'Privacy Matrix',
+      'Category fingerprint',
       'Implementation prevalence',
       'Provider ecosystem',
+      'Provider universe',
+      'Discovery calendar',
       'Compare implementations',
+      'Original vs patched coverage simulator',
       'Implementation summaries',
     ])
       assert.ok(output.includes(heading), `missing ${heading}`);
@@ -612,6 +618,40 @@ const view = buildInsightsView(escaped, insightsFixtureMetadata);`,
     );
     assert.ok(output.includes('Unknown implementation'));
     assert.ok(output.includes('Provider unknown'));
+
+    assert.ok(output.includes('data-version-diff-data'));
+    assert.ok(output.includes('data-version-from'));
+    assert.ok(output.includes('data-version-to'));
+    assert.ok(output.includes('data-version-diff-body'));
+    assert.ok(output.includes('App release date: not recorded'));
+    assert.ok(output.includes('No longer documented'));
+    assert.ok(output.includes('confirmed removal'));
+    assert.ok(output.includes('Category fingerprint'));
+    assert.ok(output.includes('not a privacy or risk score'));
+    assert.ok(output.includes('Provider universe'));
+    assert.ok(output.includes('not data flow'));
+    assert.ok(output.includes('Discovery calendar'));
+    assert.ok(output.includes('not app release dates'));
+    assert.ok(output.includes('data-simulator-data'));
+    assert.ok(output.includes('data-sim-option'));
+    assert.ok(output.includes('data-sim-summary="addressed"'));
+    assert.ok(output.includes('Original vs patched coverage simulator'));
+    assert.ok(output.includes('not a traffic measurement'));
+    assert.ok(output.includes('no bypass guidance'));
+    assert.ok(output.includes('Copy shareable link'));
+    assert.ok(output.includes('data-insights-share'));
+    assert.ok(output.includes('data-sim-group-state="addressed"'));
+    for (const label of [
+      'Version diff table',
+      'Category fingerprint counts',
+      'Provider relationship table',
+      'Recorded research dates',
+      'Coverage simulator groups',
+    ])
+      assert.ok(output.includes(label), `missing region ${label}`);
+    assert.ok(output.includes('<caption'));
+    assert.match(output, /<table[^>]*>/);
+    assert.ok(output.includes('data-insights-share-status'));
   });
 
   it('renders missing research as a distinct state, not a zero', () => {
@@ -653,6 +693,8 @@ const view = buildInsightsView(escaped, insightsFixtureMetadata);`,
     assert.ok(!unavailable.includes('Example Analytics'));
     assert.ok(!unavailable.includes('Download JSON'));
     assert.ok(!unavailable.includes('Privacy Matrix'));
+    assert.ok(!unavailable.includes('Version timeline and diff'));
+    assert.ok(!unavailable.includes('Original vs patched coverage simulator'));
 
     const notPublished = html('not-published');
     assert.ok(notPublished.includes('Public research is not published'));
@@ -660,5 +702,7 @@ const view = buildInsightsView(escaped, insightsFixtureMetadata);`,
     assert.ok(!notPublished.includes('Example Analytics'));
     assert.ok(!notPublished.includes('Download JSON'));
     assert.ok(!notPublished.includes('Privacy Matrix'));
+    assert.ok(!notPublished.includes('Version timeline and diff'));
+    assert.ok(!notPublished.includes('Original vs patched coverage simulator'));
   });
 });

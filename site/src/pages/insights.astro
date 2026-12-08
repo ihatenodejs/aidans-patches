@@ -15,5 +15,5 @@ const view = loadPublicInsightsView({
   description="Cross-application public research on app implementations, evidence coverage and declared patch scope across Aidan's Morphe Patches."
   currentPath="/insights"
 >
-  <InsightsDashboard view={view} />
+  <InsightsDashboard view={view} patches={getPatches()} />
 </BaseLayout>

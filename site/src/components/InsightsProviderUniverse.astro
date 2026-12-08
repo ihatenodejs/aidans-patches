@@ -1,0 +1,249 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  RELATIONSHIP_NOT_FLOW_NOTE,
+  buildProviderUniverse,
+} from '../data/insights-advanced';
+import { CATEGORY_COLORS } from '../data/app-xray';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const universe = buildProviderUniverse(model);
+const idPrefix = `universe-${model.id}`;
+const columnLabels = ['Category', 'Implementation', 'Provider'];
+const columnX = [8, 253, 498];
+const nodeWidth = 190;
+
+function truncate(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+---
+
+<section
+  id={`provider-universe-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Relationship map · not data flow
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Provider universe
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Category → implementation → provider relationships recorded in accepted
+      evidence. Ownership is the provider stored in the finding and is never
+      inferred from a package name.
+    </p>
+  </div>
+
+  <p class="mt-2 max-w-4xl text-[10px] leading-relaxed text-zinc-500">
+    {RELATIONSHIP_NOT_FLOW_NOTE}
+  </p>
+
+  {universe.nodes.length === 0 ? (
+    <div class="mt-5 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        No named implementation has an accepted observation in this scope, so no
+        relationship is drawn.
+        {universe.excludedUnresolvedObservations > 0 &&
+          ` ${universe.excludedUnresolvedObservations} observation${universe.excludedUnresolvedObservations === 1 ? '' : 's'} with unresolved implementation identity are not assigned to a category or provider.`}
+      </p>
+    </div>
+  ) : (
+    <>
+      <div class="mt-5 grid grid-cols-3 gap-2 border border-white/[0.08] bg-black/20 px-3 py-2">
+        <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          {universe.categoryCount} categor
+          {universe.categoryCount === 1 ? 'y' : 'ies'} shown
+        </p>
+        <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          {universe.rows.length} shown implementation
+          {universe.rows.length === 1 ? '' : 's'}
+        </p>
+        <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+          {universe.providerCount} provider bucket
+          {universe.providerCount === 1 ? '' : 's'} shown
+        </p>
+      </div>
+
+      <p class="mt-4 font-mono text-[9px] text-zinc-500 md:hidden">
+        Scroll the relationship diagram and table horizontally to see every
+        column.
+      </p>
+      <figure class="mt-3 overflow-x-auto border border-white/[0.08] bg-black/20 p-3">
+        <svg
+          viewBox={`0 0 ${universe.width} ${Math.max(universe.height, 80)}`}
+          role="img"
+          aria-labelledby={`${idPrefix}-title ${idPrefix}-desc`}
+          class="h-auto min-w-[44rem] w-full"
+        >
+          <title id={`${idPrefix}-title`}>Provider relationship map</title>
+          <desc id={`${idPrefix}-desc`}>
+            {universe.categoryCount} categories, {universe.rows.length}{' '}
+            implementations and {universe.providerCount} provider buckets
+            connected by recorded relationships. Arrows are not data flows or
+            traffic.
+          </desc>
+          {columnLabels.map((label, index) => (
+            <text
+              x={columnX[index]}
+              y="12"
+              fill="#a1a1aa"
+              font-size="9"
+              font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            >
+              {label}
+            </text>
+          ))}
+          {universe.links.map((link) => {
+            const middle = (link.x1 + link.x2) / 2;
+            return (
+              <path
+                d={`M ${link.x1} ${link.y1} C ${middle} ${link.y1}, ${middle} ${link.y2}, ${link.x2} ${link.y2}`}
+                fill="none"
+                stroke="rgba(255,255,255,0.2)"
+                stroke-width="1.2"
+              >
+                <title>{link.label}</title>
+              </path>
+            );
+          })}
+          {universe.nodes.map((node) => (
+            <g>
+              <rect
+                x={node.x}
+                y={node.y}
+                width={node.width}
+                height={node.height}
+                fill={
+                  node.kind === 'category' && node.category !== undefined
+                    ? `${CATEGORY_COLORS[node.category]}33`
+                    : '#0c0c0c'
+                }
+                stroke={
+                  node.unknownProvider
+                    ? 'rgba(251,191,36,0.65)'
+                    : node.kind === 'category' && node.category !== undefined
+                      ? CATEGORY_COLORS[node.category]
+                      : 'rgba(255,255,255,0.16)'
+                }
+                stroke-dasharray={node.unknownProvider ? '4 3' : undefined}
+              >
+                <title>{node.fullLabel}</title>
+              </rect>
+              <text
+                x={node.x + 8}
+                y={node.y + 18}
+                fill="#e4e4e7"
+                font-size="10"
+                font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+              >
+                {truncate(
+                  node.label,
+                  Math.max(8, Math.floor((nodeWidth - 16) / 6)),
+                )}
+              </text>
+            </g>
+          ))}
+        </svg>
+        <figcaption class="mt-2 font-mono text-[9px] leading-relaxed text-zinc-500">
+          {universe.rows.length} of {universe.implementationCount} named
+          implementation relationships shown. Dashed outline marks the unknown
+          provider bucket.
+          {universe.excludedUnresolvedObservations > 0 &&
+            ` ${universe.excludedUnresolvedObservations} unresolved observation${universe.excludedUnresolvedObservations === 1 ? ' is' : 's are'} excluded from these relationships.`}
+        </figcaption>
+      </figure>
+
+      <div
+        class="mt-4 overflow-x-auto border border-white/[0.08]"
+        role="region"
+        tabindex="0"
+        aria-label="Provider relationship table"
+      >
+        <table class="w-full min-w-[48rem] border-collapse text-left text-xs">
+          <caption class="sr-only">
+            Category, implementation and provider relationships in {model.label}
+            . Counts are accepted observations and distinct apps, not data flow
+            or traffic.
+          </caption>
+          <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+            <tr>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Category
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Implementation
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Provider
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Distinct apps
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Observations
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-white/[0.07]">
+            {universe.rows.map((row) => (
+              <tr>
+                <th
+                  scope="row"
+                  class="px-3 py-2.5 align-top font-normal text-zinc-300"
+                >
+                  <span class="inline-flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      class="h-2 w-2 shrink-0 rounded-full"
+                      style={`background-color:${CATEGORY_COLORS[row.category]}`}
+                    />
+                    {row.categoryLabel}
+                  </span>
+                </th>
+                <td class="px-3 py-2.5 align-top text-zinc-200">
+                  {row.implementationName}
+                </td>
+                <td class="px-3 py-2.5 align-top text-zinc-300">
+                  {row.provider ?? 'Provider unknown'}
+                </td>
+                <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-300">
+                  {row.distinctApps}
+                </td>
+                <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-300">
+                  {row.observations}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {universe.omittedImplementations > 0 && (
+        <p class="mt-3 font-mono text-[9px] leading-relaxed text-amber-200/80">
+          Showing {universe.rows.length} of {universe.implementationCount} named
+          implementations. {universe.omittedImplementations} more are listed in
+          the implementation summaries and the downloadable dataset.
+        </p>
+      )}
+
+      <p class="mt-3 max-w-4xl text-[11px] leading-relaxed text-zinc-400">
+        Provider ownership is the value recorded in evidence. A relationship is
+        not a request, a network flow, an installation or proof that a component
+        is active. Unknown implementations are never assigned to a named
+        provider.
+      </p>
+    </>
+  )}
+</section>

@@ -1,0 +1,366 @@
+---
+import type { InsightsAvailableView } from '../data/insights';
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  APP_RELEASE_DATE_NOTE,
+  VERSION_TRANSITION_ORDER,
+  buildVersionTimeline,
+  diffVersionSnapshots,
+  versionTransitionDescription,
+  versionTransitionLabel,
+  type VersionSnapshotImplementation,
+} from '../data/insights-advanced';
+import {
+  categoryLabel,
+  coverageLabel,
+  presenceLabel,
+  targetSupportLabel,
+} from '../data/app-xray';
+
+interface Props {
+  view: InsightsAvailableView;
+  model: DashboardScopeModel;
+}
+
+const { view, model } = Astro.props;
+const timeline = buildVersionTimeline(view, model.id);
+const snapshotsByKey = new Map(
+  timeline.snapshots.map((snapshot) => [snapshot.key, snapshot]),
+);
+const from = snapshotsByKey.get(timeline.defaultFromKey ?? '') ?? null;
+const to = snapshotsByKey.get(timeline.defaultToKey ?? '') ?? null;
+const initialDiff =
+  from !== null && to !== null && from.key !== to.key
+    ? diffVersionSnapshots(from, to)
+    : null;
+const idPrefix = `timeline-${model.id}`;
+const payload = {
+  snapshots: timeline.snapshots,
+};
+const payloadJson = JSON.stringify(payload)
+  .replace(/</g, '\\u003c')
+  .replace(/>/g, '\\u003e')
+  .replace(/&/g, '\\u0026');
+
+function snapshotLabel(snapshot: (typeof timeline.snapshots)[number]): string {
+  return `${snapshot.appName} ${snapshot.version} — ${targetSupportLabel(snapshot.support)}`;
+}
+
+function stateText(
+  implementation: VersionSnapshotImplementation | null,
+): string {
+  if (implementation === null) return 'No accepted observation';
+  const presence = implementation.presences
+    .map((state) => presenceLabel(state))
+    .join(', ');
+  const coverage = implementation.coverage
+    .map((state) => coverageLabel(state))
+    .join(', ');
+  return `${presence} · ${coverage} · ${implementation.observations} observation${
+    implementation.observations === 1 ? '' : 's'
+  }`;
+}
+---
+
+<section
+  id={`version-timeline-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        History · evidence transitions
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Version timeline and diff
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Research order across the versions in this scope. A version with no
+      accepted observation stays visible as unknown coverage instead of being
+      dropped.
+    </p>
+  </div>
+
+  <p class="mt-3 max-w-4xl text-[10px] leading-relaxed text-zinc-500">
+    {APP_RELEASE_DATE_NOTE}
+  </p>
+
+  {timeline.apps.length === 0 ? (
+    <div class="mt-5 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        No scoped version has a research snapshot. No timeline or transition is
+        inferred.
+      </p>
+    </div>
+  ) : (
+    <>
+      <ol class="mt-5 space-y-4">
+        {timeline.apps.map((app) => (
+          <li class="border border-white/[0.07] bg-[#080808] px-3 py-3">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <h3 class="font-sans text-xs font-medium text-zinc-100">
+                {app.appName}
+              </h3>
+              <span class="font-mono text-[9px] text-zinc-500">
+                {app.packageName} · {app.snapshots.length} researched version
+                {app.snapshots.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <ol class="mt-2 flex flex-wrap gap-2">
+              {app.snapshots.map((snapshot) => (
+                <li class="min-w-44 flex-1 border border-white/[0.08] bg-black/20 px-2.5 py-2">
+                  <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+                    <span class="font-mono text-[11px] text-zinc-100">
+                      {snapshot.version}
+                    </span>
+                    <span class="font-mono text-[9px] uppercase tracking-wide text-zinc-400">
+                      {targetSupportLabel(snapshot.support)}
+                    </span>
+                  </div>
+                  <p class="mt-1 font-mono text-[9px] leading-relaxed text-zinc-400">
+                    Research review:{' '}
+                    {snapshot.latestResearchDate ?? 'not recorded'}
+                    <br />
+                    App release date: not recorded
+                  </p>
+                  <p class="mt-1 text-[10px] leading-relaxed text-zinc-300">
+                    {snapshot.acceptedFindings} accepted observation
+                    {snapshot.acceptedFindings === 1 ? '' : 's'}
+                    {snapshot.withheld > 0
+                      ? ` · ${snapshot.withheld} withheld`
+                      : ''}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </li>
+        ))}
+      </ol>
+
+      {timeline.omittedApps > 0 && (
+        <p class="mt-3 font-mono text-[9px] leading-relaxed text-amber-200/80">
+          Showing {timeline.apps.length} of {timeline.totalApps} apps with
+          recorded research in this scope. {timeline.omittedApps} app
+          {timeline.omittedApps === 1 ? '' : 's'} omitted from the timeline
+          diagram; the downloaded dataset contains every accepted observation.
+        </p>
+      )}
+
+      {initialDiff === null ? (
+        <div class="mt-5 border border-white/[0.08] bg-black/20 p-4">
+          <h3 class="font-sans text-sm font-semibold text-white">
+            Diff viewer
+          </h3>
+          <p class="mt-2 text-xs leading-relaxed text-zinc-300">
+            At least two scoped version snapshots are needed to compare
+            transitions. A single snapshot is not compared with itself.
+          </p>
+        </div>
+      ) : (
+        <>
+          <script
+            type="application/json"
+            is:inline
+            data-version-diff-data
+            set:html={payloadJson}
+          ></script>
+          <fieldset
+            hidden
+            data-insights-controls
+            class="mt-5 border border-white/[0.08] bg-black/20 p-4"
+          >
+            <legend class="px-1 font-mono text-[10px] uppercase tracking-wider text-zinc-300">
+              Compare two version snapshots
+            </legend>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label
+                for={`${idPrefix}-from`}
+                class="flex flex-col gap-1 text-[11px] text-zinc-300"
+              >
+                Earlier snapshot
+                <select
+                  id={`${idPrefix}-from`}
+                  data-version-from
+                  data-version-scope={model.id}
+                  class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+                >
+                  {timeline.snapshots.map((snapshot) => (
+                    <option
+                      value={snapshot.key}
+                      selected={snapshot.key === timeline.defaultFromKey}
+                    >
+                      {snapshotLabel(snapshot)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label
+                for={`${idPrefix}-to`}
+                class="flex flex-col gap-1 text-[11px] text-zinc-300"
+              >
+                Later snapshot
+                <select
+                  id={`${idPrefix}-to`}
+                  data-version-to
+                  data-version-scope={model.id}
+                  class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+                >
+                  {timeline.snapshots.map((snapshot) => (
+                    <option
+                      value={snapshot.key}
+                      selected={snapshot.key === timeline.defaultToKey}
+                    >
+                      {snapshotLabel(snapshot)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <noscript>
+              <p class="mt-3 text-[11px] leading-relaxed text-amber-200">
+                Choosing another pair requires JavaScript. The default
+                comparison is shown below.
+              </p>
+            </noscript>
+          </fieldset>
+
+          <p
+            class="mt-4 font-mono text-[10px] leading-relaxed text-zinc-400"
+            role="status"
+            aria-live="polite"
+            data-version-diff-summary
+          >
+            Comparing {initialDiff.from.appName} {initialDiff.from.version} with{' '}
+            {initialDiff.to.appName} {initialDiff.to.version}:{' '}
+            {initialDiff.entries.length} implementation
+            {initialDiff.entries.length === 1 ? '' : 's'} (
+            {VERSION_TRANSITION_ORDER.filter(
+              (transition) => initialDiff.counts[transition] > 0,
+            )
+              .map(
+                (transition) =>
+                  `${versionTransitionLabel(transition)} ${initialDiff.counts[transition]}`,
+              )
+              .join(' · ') || 'no transitions'}
+            ).
+          </p>
+
+          <p class="mt-3 font-mono text-[9px] text-zinc-500 md:hidden">
+            Scroll the diff table horizontally to see every column.
+          </p>
+          <div
+            class="mt-3 overflow-x-auto border border-white/[0.08]"
+            role="region"
+            tabindex="0"
+            aria-label="Version diff table"
+          >
+            <table class="w-full min-w-[52rem] border-collapse text-left text-xs">
+              <caption class="sr-only">
+                Implementation transitions between two scoped version snapshots
+                in {model.label}. Missing observations are unknown coverage, not
+                proof of removal.
+              </caption>
+              <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+                <tr>
+                  <th scope="col" class="px-3 py-2 font-medium">
+                    Transition
+                  </th>
+                  <th scope="col" class="px-3 py-2 font-medium">
+                    Implementation
+                  </th>
+                  <th scope="col" class="px-3 py-2 font-medium">
+                    Before
+                  </th>
+                  <th scope="col" class="px-3 py-2 font-medium">
+                    After
+                  </th>
+                </tr>
+              </thead>
+              <tbody
+                class="divide-y divide-white/[0.07]"
+                data-version-diff-body
+              >
+                {initialDiff.entries.map((entry) => (
+                  <tr>
+                    <td class="px-3 py-2.5 align-top">
+                      <span class="flex flex-wrap gap-1">
+                        {entry.transitions.map((transition) => (
+                          <span
+                            class:list={[
+                              'inline-flex border px-1.5 py-0.5 font-mono text-[9px]',
+                              transition === 'added' &&
+                                'border-emerald-700/40 bg-emerald-950/20 text-emerald-200',
+                              transition === 'no-longer-observed' &&
+                                'border-amber-700/40 bg-amber-950/20 text-amber-200',
+                              transition === 'now-not-detected-in-scope' &&
+                                'border-sky-700/40 bg-sky-950/20 text-sky-200',
+                              transition === 'presence-unknown' &&
+                                'border-amber-700/40 bg-amber-950/20 text-amber-200',
+                              transition === 'presence-changed' &&
+                                'border-white/[0.14] text-zinc-200',
+                              transition === 'coverage-changed' &&
+                                'border-violet-700/40 bg-violet-950/20 text-violet-200',
+                              transition === 'unchanged' &&
+                                'border-white/[0.1] text-zinc-400',
+                            ]}
+                            title={versionTransitionDescription(transition)}
+                          >
+                            {versionTransitionLabel(transition)}
+                          </span>
+                        ))}
+                      </span>
+                    </td>
+                    <td class="px-3 py-2.5 align-top">
+                      <span class="block text-zinc-200">{entry.name}</span>
+                      <span class="mt-0.5 block font-mono text-[9px] text-zinc-500">
+                        {entry.provider ?? 'Provider unknown'} ·{' '}
+                        {entry.category === 'unknown'
+                          ? 'Unknown implementation'
+                          : categoryLabel(entry.category)}
+                      </span>
+                    </td>
+                    <td class="px-3 py-2.5 align-top text-[11px] leading-relaxed text-zinc-300">
+                      {stateText(entry.before)}
+                    </td>
+                    <td class="px-3 py-2.5 align-top text-[11px] leading-relaxed text-zinc-300">
+                      {stateText(entry.after)}
+                    </td>
+                  </tr>
+                ))}
+                {initialDiff.entries.length === 0 && (
+                  <tr>
+                    <td
+                      colspan="4"
+                      class="px-3 py-3 text-[11px] leading-relaxed text-zinc-400"
+                    >
+                      Neither snapshot has an accepted implementation
+                      observation. No transition is inferred.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      <div class="mt-3 space-y-1 text-[11px] leading-relaxed text-zinc-400">
+        <p>
+          Added means recorded only in the newer snapshot. No longer documented
+          means the newer snapshot has no accepted observation; it is not a
+          confirmed removal. Confirmed not detected in scope is bounded by the
+          reviewed artifact and method.
+        </p>
+        <p>
+          Presence states and declared coverage are shown separately. Coverage
+          is not measured traffic suppression.
+        </p>
+      </div>
+    </>
+  )}
+</section>

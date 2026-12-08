@@ -1,21 +1,30 @@
 ---
+import type { InsightsAvailableView } from '../data/insights';
 import type { DashboardScopeModel } from '../data/insights-dashboard';
+import type { Patch } from '../data/types';
 import {
   coverageBreakdownLabel,
   presenceBreakdownLabel,
 } from '../data/insights-dashboard';
 import InsightsAtlas from './InsightsAtlas.astro';
 import InsightsCompare from './InsightsCompare.astro';
+import InsightsCoverageSimulator from './InsightsCoverageSimulator.astro';
+import InsightsDiscoveryCalendar from './InsightsDiscoveryCalendar.astro';
+import InsightsFingerprint from './InsightsFingerprint.astro';
 import InsightsImplementationDetails from './InsightsImplementationDetails.astro';
 import InsightsMatrix from './InsightsMatrix.astro';
 import InsightsPrevalence from './InsightsPrevalence.astro';
 import InsightsProviderEcosystem from './InsightsProviderEcosystem.astro';
+import InsightsProviderUniverse from './InsightsProviderUniverse.astro';
+import InsightsVersionTimeline from './InsightsVersionTimeline.astro';
 
 interface Props {
+  view: InsightsAvailableView;
   model: DashboardScopeModel;
+  patches: readonly Patch[];
 }
 
-const { model } = Astro.props;
+const { view, model, patches } = Astro.props;
 ---
 
 <div class="border-b border-white/[0.08]">
@@ -109,10 +118,15 @@ const { model } = Astro.props;
   ) : (
     <>
       <InsightsAtlas model={model} />
+      <InsightsVersionTimeline view={view} model={model} />
       <InsightsMatrix model={model} />
+      <InsightsFingerprint model={model} />
       <InsightsPrevalence model={model} />
       <InsightsProviderEcosystem model={model} />
+      <InsightsProviderUniverse model={model} />
+      <InsightsDiscoveryCalendar model={model} />
       <InsightsCompare model={model} />
+      <InsightsCoverageSimulator view={view} model={model} patches={patches} />
       <InsightsImplementationDetails model={model} />
     </>
   )}

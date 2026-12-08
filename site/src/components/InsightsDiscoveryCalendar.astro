@@ -1,0 +1,210 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import { buildResearchCalendar } from '../data/insights-advanced';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const calendar = buildResearchCalendar(model);
+const idPrefix = `discovery-${model.id}`;
+const days = calendar.months.flatMap((month) => month.days);
+---
+
+<section
+  id={`discovery-calendar-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Recorded research dates
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Discovery calendar
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Accepted observations grouped by the date recorded on their independent
+      review. This is a research timeline, not an installation or usage
+      calendar.
+    </p>
+  </div>
+
+  <p class="mt-2 max-w-4xl text-[10px] leading-relaxed text-zinc-500">
+    {calendar.dateBasisNote} App release dates are not available in this public
+    dataset.
+  </p>
+
+  {calendar.months.length === 0 ? (
+    <div class="mt-5 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        No accepted observation has a recorded review date in this scope. No
+        calendar event is fabricated.
+      </p>
+    </div>
+  ) : (
+    <>
+      <div class="mt-4 grid grid-cols-2 gap-3 border border-white/[0.08] bg-black/20 px-4 py-3 sm:grid-cols-3">
+        <div>
+          <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+            Recorded days
+          </p>
+          <p class="mt-1 font-mono text-sm text-zinc-100">{days.length}</p>
+        </div>
+        <div>
+          <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+            Accepted observations
+          </p>
+          <p class="mt-1 font-mono text-sm text-zinc-100">
+            {calendar.totalObservations}
+          </p>
+        </div>
+        <div>
+          <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+            Months shown
+          </p>
+          <p class="mt-1 font-mono text-sm text-zinc-100">
+            {calendar.months.length} of {calendar.monthCount}
+          </p>
+        </div>
+      </div>
+
+      <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {calendar.months.map((month) => (
+          <div class="border border-white/[0.08] bg-black/20 p-3">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+              <h3 class="font-sans text-xs font-medium text-zinc-100">
+                {month.label}
+              </h3>
+              <span class="font-mono text-[9px] text-zinc-500">
+                {month.observations} observation
+                {month.observations === 1 ? '' : 's'} · {month.days.length} day
+                {month.days.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <table class="mt-2 w-full table-fixed border-collapse font-mono text-[9px]">
+              <caption class="sr-only">
+                Research review dates in {month.label}. Only days with accepted
+                observations are marked. Dates are not releases, installs or
+                traffic.
+              </caption>
+              <thead>
+                <tr>
+                  {calendar.weekdays.map((weekday) => (
+                    <th
+                      scope="col"
+                      class="pb-1 text-center font-normal text-zinc-500"
+                    >
+                      {weekday}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {month.weeks.map((week) => (
+                  <tr>
+                    {week.map((day) =>
+                      day === null ? (
+                        <td class="h-8 border border-transparent"></td>
+                      ) : (
+                        <td
+                          class="h-8 border border-sky-700/40 bg-sky-950/20 px-1 text-center align-middle text-zinc-200"
+                          title={`${day.date}: ${day.observations} accepted observation${
+                            day.observations === 1 ? '' : 's'
+                          } across ${day.distinctApps} app${
+                            day.distinctApps === 1 ? '' : 's'
+                          }. Research review date, not traffic.`}
+                        >
+                          <span aria-hidden="true">
+                            {day.day}
+                            <span class="ml-0.5 text-[8px] text-sky-200">
+                              ·{day.observations}
+                            </span>
+                          </span>
+                          <span class="sr-only">
+                            {day.date}: {day.observations} accepted observation
+                            {day.observations === 1 ? '' : 's'} across{' '}
+                            {day.distinctApps} app
+                            {day.distinctApps === 1 ? '' : 's'}.
+                          </span>
+                        </td>
+                      ),
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+
+      {calendar.omittedMonths > 0 && (
+        <p class="mt-3 font-mono text-[9px] leading-relaxed text-amber-200/80">
+          Showing the {calendar.months.length} most recent of{' '}
+          {calendar.monthCount} recorded months. {calendar.omittedMonths} older
+          month{calendar.omittedMonths === 1 ? '' : 's'} are omitted from the
+          calendar; the downloadable dataset retains every accepted observation.
+        </p>
+      )}
+
+      <p class="mt-4 font-mono text-[9px] text-zinc-500 md:hidden">
+        Scroll the exact date table horizontally to see every column.
+      </p>
+      <div
+        class="mt-4 overflow-x-auto border border-white/[0.08]"
+        role="region"
+        tabindex="0"
+        aria-label="Recorded research dates"
+      >
+        <table class="w-full min-w-[38rem] border-collapse text-left text-xs">
+          <caption class="sr-only">
+            Exact recorded research review dates and accepted observation counts
+            in {model.label}. These are not app releases, installs or traffic
+            events.
+          </caption>
+          <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+            <tr>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Research review date
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Accepted observations
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Distinct apps
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-white/[0.07]">
+            {days.map((day) => (
+              <tr>
+                <th scope="row" class="px-3 py-2 font-normal text-zinc-200">
+                  <time datetime={day.date}>{day.date}</time>
+                </th>
+                <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                  {day.observations}
+                </td>
+                <td class="px-3 py-2 font-mono text-[10px] text-zinc-300">
+                  {day.distinctApps}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <p class="mt-3 max-w-4xl text-[11px] leading-relaxed text-zinc-400">
+        A marked day means one or more accepted observations carry that review
+        date. It does not mean the app was installed, opened or used that day,
+        and it is not a traffic event. A day without a mark has no accepted
+        observation in this scope, not zero activity.
+      </p>
+    </>
+  )}
+</section>
