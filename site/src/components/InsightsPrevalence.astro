@@ -1,0 +1,167 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  DASHBOARD_LIMITS,
+  prevalencePercent,
+  presenceBreakdownLabel,
+} from '../data/insights-dashboard';
+import { categoryLabel } from '../data/app-xray';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const shown = model.implementations.slice(0, DASHBOARD_LIMITS.prevalence);
+const omitted = model.implementations.length - shown.length;
+const denominator = model.researchApps;
+---
+
+<section
+  id={`prevalence-${model.id}`}
+  aria-labelledby={`prevalence-${model.id}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Distinct apps · not traffic
+      </p>
+      <h2
+        id={`prevalence-${model.id}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Implementation prevalence
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Numerator: distinct apps with at least one accepted observation of the
+      implementation. Denominator: distinct apps with any accepted observation
+      in this scope. Neither measures users, installs or requests.
+    </p>
+  </div>
+
+  <div class="mt-4 grid grid-cols-2 gap-3 border border-white/[0.08] bg-black/20 px-4 py-3 sm:grid-cols-4">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+        Research denominator
+      </p>
+      <p class="mt-1 font-mono text-sm text-zinc-100">{denominator} apps</p>
+    </div>
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+        Catalog apps in scope
+      </p>
+      <p class="mt-1 font-mono text-sm text-zinc-100">
+        {model.catalogAppsInScope}
+      </p>
+    </div>
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+        Catalog apps without research
+      </p>
+      <p class="mt-1 font-mono text-sm text-zinc-100">
+        {model.catalogAppsWithoutResearch}
+      </p>
+    </div>
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+        Accepted observations
+      </p>
+      <p class="mt-1 font-mono text-sm text-zinc-100">
+        {model.findings.length}
+      </p>
+    </div>
+  </div>
+
+  <p class="mt-2 max-w-4xl text-[10px] leading-relaxed text-zinc-500">
+    {model.catalogAppsWithoutResearch > 0
+      ? `${model.catalogAppsWithoutResearch} catalog app${
+          model.catalogAppsWithoutResearch === 1 ? '' : 's'
+        } in this scope have no accepted research and are excluded from the denominator. That is missing coverage, not zero prevalence.`
+      : 'Every catalog app in this scope has at least one accepted observation.'}
+    {model.researchAppsOutsideCatalog > 0 &&
+      ` ${model.researchAppsOutsideCatalog} app${
+        model.researchAppsOutsideCatalog === 1 ? '' : 's'
+      } with accepted research are outside the current catalog and are counted in the research denominator.`}
+  </p>
+
+  {shown.length === 0 ? (
+    <div class="mt-5 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        No named implementation has an accepted observation in this scope. No
+        prevalence bar is shown; this is not evidence that apps contain no
+        implementations.
+      </p>
+    </div>
+  ) : (
+    <ol class="mt-5 space-y-3">
+      {shown.map((implementation) => {
+        const percent = prevalencePercent(
+          implementation.distinctAppCount,
+          denominator,
+        );
+        return (
+          <li class="border border-white/[0.07] bg-[#080808] px-3 py-2.5">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <div class="min-w-0">
+                <span class="font-sans text-xs font-medium text-zinc-100">
+                  {implementation.name}
+                </span>
+                <span class="ml-2 font-mono text-[9px] text-zinc-500">
+                  {implementation.provider ?? 'Provider unknown'}
+                  {' · '}
+                  {categoryLabel(implementation.category)}
+                </span>
+              </div>
+              <span class="shrink-0 font-mono text-[10px] text-zinc-300">
+                {implementation.distinctAppCount} / {denominator} apps
+              </span>
+            </div>
+            <div
+              class="mt-2 h-1.5 w-full overflow-hidden bg-white/[0.08]"
+              aria-hidden="true"
+            >
+              <div
+                class="h-full bg-zinc-300"
+                style={`width:${percent.toFixed(2)}%`}
+              ></div>
+            </div>
+            <p class="mt-1.5 font-mono text-[9px] leading-relaxed text-zinc-500">
+              {implementation.observationCount} accepted observation
+              {implementation.observationCount === 1 ? '' : 's'} across{' '}
+              {implementation.distinctVersionCount} app-version
+              {implementation.distinctVersionCount === 1 ? '' : 's'} ·{' '}
+              {presenceBreakdownLabel(implementation.presence)}
+            </p>
+          </li>
+        );
+      })}
+    </ol>
+  )}
+
+  {omitted > 0 && (
+    <p class="mt-3 font-mono text-[9px] leading-relaxed text-amber-200/80">
+      Showing the {shown.length} highest-prevalence named implementations of{' '}
+      {model.implementations.length}. {omitted} more are listed in the
+      implementation detail summaries and the downloadable dataset.
+    </p>
+  )}
+
+  {model.unknownImplementation !== null && (
+    <div class="mt-4 border border-amber-700/30 bg-amber-950/20 px-3 py-2.5">
+      <p class="font-mono text-[10px] uppercase tracking-wider text-amber-200">
+        Unknown implementations
+      </p>
+      <p class="mt-1 text-[11px] leading-relaxed text-zinc-300">
+        {model.unknownImplementation.observationCount} accepted observation
+        {model.unknownImplementation.observationCount === 1
+          ? ''
+          : 's'} across {model.unknownImplementation.distinctAppCount} app
+        {model.unknownImplementation.distinctAppCount === 1 ? '' : 's'} have no
+        resolved implementation identity. They are excluded from named
+        prevalence bars and are not assigned to any provider.
+      </p>
+    </div>
+  )}
+</section>

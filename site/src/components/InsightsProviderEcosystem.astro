@@ -1,0 +1,260 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  DASHBOARD_LIMITS,
+  buildProviderTreemap,
+} from '../data/insights-dashboard';
+import { categoryLabel } from '../data/app-xray';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const treemap = buildProviderTreemap(model.providers, {
+  maxProviders: DASHBOARD_LIMITS.providers,
+});
+const idPrefix = `ecosystem-${model.id}`;
+const shownProviders = model.providers.slice(0, DASHBOARD_LIMITS.providerTable);
+const omittedProviders = model.providers.length - shownProviders.length;
+const tileFills = [
+  '#1f2937',
+  '#27272a',
+  '#1e293b',
+  '#3f3f46',
+  '#334155',
+  '#2a2a2e',
+  '#172033',
+  '#44403c',
+];
+
+function providerName(provider: string | null): string {
+  return provider ?? 'Provider unknown';
+}
+
+function truncateLabel(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+---
+
+<section
+  id={`ecosystem-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Recorded ownership
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Provider ecosystem
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Tile area is the number of distinct apps with at least one accepted
+      observation from an implementation attributed to the provider. Ownership
+      is the provider recorded in evidence; it is never inferred.
+    </p>
+  </div>
+
+  <p class="mt-3 max-w-4xl text-[10px] leading-relaxed text-zinc-500">
+    An app with several implementations from the same provider is counted once
+    for that provider. An app can appear under more than one provider, so tile
+    areas can add up to more than the distinct-app research denominator. Unknown
+    ownership is kept in a separate bucket and is not assigned to a named
+    provider.
+  </p>
+
+  {treemap.tiles.length === 0 ? (
+    <div class="mt-5 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        No provider-attributed accepted observation exists in this scope.
+      </p>
+    </div>
+  ) : (
+    <figure class="mt-5">
+      <svg
+        viewBox={`0 0 ${treemap.width} ${treemap.height}`}
+        role="img"
+        aria-labelledby={`${idPrefix}-treemap-title ${idPrefix}-treemap-desc`}
+        class="h-auto w-full"
+      >
+        <title id={`${idPrefix}-treemap-title`}>
+          Provider ecosystem treemap
+        </title>
+        <desc id={`${idPrefix}-treemap-desc`}>
+          {treemap.tiles.length} provider tiles sized by distinct apps with
+          accepted observations. The table below gives exact counts and names.
+        </desc>
+        {treemap.tiles.map((tile, index) => {
+          const label = providerName(tile.provider);
+          const showLabel = tile.width >= 92 && tile.height >= 44;
+          const showCount = tile.width >= 72 && tile.height >= 28;
+          return (
+            <g>
+              <rect
+                x={tile.x + 1}
+                y={tile.y + 1}
+                width={Math.max(0, tile.width - 2)}
+                height={Math.max(0, tile.height - 2)}
+                fill={tileFills[index % tileFills.length]}
+                stroke={
+                  tile.provider === null
+                    ? 'rgba(251,191,36,0.65)'
+                    : 'rgba(255,255,255,0.18)'
+                }
+                stroke-dasharray={tile.provider === null ? '4 3' : undefined}
+              >
+                <title>
+                  {label}: {tile.apps} distinct app
+                  {tile.apps === 1 ? '' : 's'}
+                  {tile.provider === null
+                    ? ' (unknown ownership, including unresolved implementations)'
+                    : ''}
+                </title>
+              </rect>
+              {showLabel && (
+                <text
+                  x={tile.x + 8}
+                  y={tile.y + 17}
+                  fill="#f4f4f5"
+                  font-size="10"
+                  font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+                >
+                  {truncateLabel(
+                    label,
+                    Math.max(8, Math.floor(tile.width / 9)),
+                  )}
+                </text>
+              )}
+              {showCount && (
+                <text
+                  x={tile.x + 8}
+                  y={tile.y + 30}
+                  fill="#d4d4d8"
+                  font-size="8"
+                  font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+                >
+                  {tile.apps} app{tile.apps === 1 ? '' : 's'}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+      <figcaption class="mt-2 font-mono text-[9px] leading-relaxed text-zinc-500">
+        Top {treemap.tiles.length} of {treemap.providerCount} provider bucket
+        {treemap.providerCount === 1 ? '' : 's'} shown.
+        {treemap.omittedProviders > 0 &&
+          ` ${treemap.omittedProviders} omitted from the diagram; the table lists all providers.`}{' '}
+        Dashed outline marks the unknown-ownership bucket.
+      </figcaption>
+    </figure>
+  )}
+
+  <p class="mt-4 font-mono text-[9px] text-zinc-500 md:hidden">
+    Scroll the table horizontally to see every column.
+  </p>
+  <div
+    class="mt-4 overflow-x-auto border border-white/[0.08]"
+    role="region"
+    tabindex="0"
+    aria-label="Provider ecosystem counts"
+  >
+    <table class="w-full min-w-[46rem] border-collapse text-left text-xs">
+      <caption class="sr-only">
+        Provider ecosystem counts in{model.label}. Counts are distinct apps with
+        accepted observations, not observations or traffic.
+      </caption>
+      <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+        <tr>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Provider
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Ownership
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Implementations
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Categories
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Distinct apps
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Observations
+          </th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-white/[0.07]">
+        {shownProviders.map((provider) => {
+          const names = provider.implementations.map((entry) => entry.name);
+          return (
+            <tr>
+              <th
+                scope="row"
+                class="px-3 py-2.5 align-top font-normal text-zinc-200"
+              >
+                {providerName(provider.provider)}
+                {provider.provider === null &&
+                  provider.unresolvedObservations > 0 && (
+                    <span class="mt-0.5 block font-mono text-[9px] font-normal text-amber-300/90">
+                      Includes {provider.unresolvedObservations} observation
+                      {provider.unresolvedObservations === 1 ? '' : 's'} with an
+                      unresolved implementation
+                    </span>
+                  )}
+              </th>
+              <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-400">
+                {provider.provider === null ? 'Unknown' : 'Recorded'}
+              </td>
+              <td class="px-3 py-2.5 align-top text-zinc-300">
+                {provider.implementations.length === 0
+                  ? 'None resolved'
+                  : `${provider.implementations.length} · ${names
+                      .slice(0, 3)
+                      .join(
+                        ', ',
+                      )}${names.length > 3 ? ` +${names.length - 3}` : ''}`}
+              </td>
+              <td class="px-3 py-2.5 align-top text-zinc-300">
+                {provider.categories.length === 0
+                  ? 'Unclassified'
+                  : provider.categories
+                      .map((category) => categoryLabel(category))
+                      .join(', ')}
+              </td>
+              <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-200">
+                {provider.apps.length}
+              </td>
+              <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-400">
+                {provider.observationCount}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  </div>
+
+  {omittedProviders > 0 && (
+    <p class="mt-3 font-mono text-[9px] leading-relaxed text-amber-200/80">
+      Showing {shownProviders.length} of {model.providers.length} provider
+      buckets by distinct apps. The downloaded dataset contains every accepted
+      observation.
+    </p>
+  )}
+
+  <p class="mt-3 max-w-4xl text-[11px] leading-relaxed text-zinc-400">
+    Provider names come from the accepted implementation records. A recorded
+    provider is not a statement about corporate ownership, data practices or
+    traffic. Consent and integrity implementations are listed separately by
+    category and are not counted as advertising or analytics here.
+  </p>
+</section>
