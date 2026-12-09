@@ -10,8 +10,7 @@ credential, signing service or production activation exists.
 Canonical behavior and configuration remain in
 [`insights-promotion.md`](insights-promotion.md) and
 [`deploy-insights-promotion.md`](deploy-insights-promotion.md). The deployment
-objective is in [plan 17](../plans/17-review-engine-deployment.md). Reviewer
-attestation policy is in
+objective is plan 17. Reviewer attestation policy is in
 [`../insights/policy/reviewer-attestation.md`](../insights/policy/reviewer-attestation.md).
 
 ## What is and is not implemented
