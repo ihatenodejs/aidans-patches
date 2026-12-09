@@ -2673,6 +2673,44 @@ describe('benchmark command', () => {
     expect(spy.calls).toHaveLength(0);
   });
 
+  test('collect can use the attended broker without the production OMP path', async () => {
+    const fixture = benchmarkFixture();
+    fixture.config.provider.kind = 'omp';
+    const spy = benchmarkProviderSpy(
+      'omp',
+      null,
+      null,
+      configuredSelectors(fixture),
+    );
+    let brokerCalls = 0;
+    let ompCalls = 0;
+    const { code, out } = await runBenchmarkCommand(
+      fixture,
+      ['--mode', 'collect', '--attended-broker', '--authorize-real-execution'],
+      {
+        ...spy.deps,
+        createAttendedBrokerProvider: async () => {
+          brokerCalls += 1;
+          return await spy.deps.createFakeProvider!();
+        },
+        createOmpBenchmarkProvider: async () => {
+          ompCalls += 1;
+          throw new Error('production OMP path must not be used');
+        },
+        runWorkerProfileProbe: () => {
+          throw new Error('attended broker probes its own profile');
+        },
+      },
+    );
+    const summary = parseSingleJson(out).result as unknown as BenchmarkSummary;
+    expect(code).toBe(0);
+    expect(brokerCalls).toBe(3);
+    expect(ompCalls).toBe(0);
+    expect(summary.probe).toBeNull();
+    expect(summary.matrix.size).toBe(3);
+    expect(spy.calls).toHaveLength(9);
+  });
+
   test('collect runs the full recounted matrix with one pinned provider per member', async () => {
     const fixture = benchmarkFixture(true);
     fixture.config.provider.kind = 'omp';
