@@ -24,7 +24,7 @@ attestation policy is in
 | Bounded research             | `scripts/insights/promotion-report-producer.ts --config <path>` produces one signed envelope from pinned inputs.                                                              | Code exists. Production OMP execution remains `OMP_EXECUTION_BLOCKED`; controlled-test and fake paths are not approvable. |
 | Separate reviewer execution  | The reviewer is an internal second provider call in `run` and in the promotion producer. There is no reviewer-only production entrypoint.                                     | Not implemented as a separate deployable unit. The benchmark attended-smoke path is non-gateable and attended.            |
 | Reviewer attestation signing | `verifyReviewerAttestation`, `issueReviewerAttestation`, trust-policy/Gate 2 primitives and the local `scripts/insights/reviewer-service.ts` operator CLI exist.              | No deployed service, independent key custody, authenticated execution store or activation is established by this runbook. |
-| Promotion database backup    | `scripts/insights/promotion-backup.ts backup` and `restore` exist with integrity checks, sidecar rejection and tests.                                                         | Code exists. No schedule or automatic backup is installed.                                                                |
+| Promotion database backup    | `promotion-backup.ts` backup/restore and `promotion-backup-run.ts` scheduled runner exist with integrity checks and tests.                                                    | Templates exist; no schedule is installed. The manual stop-first backup remains the authoritative procedure.              |
 
 Do not infer deployment, authorization, independent review or production
 provider execution from the existence of a module. A signed report proves only
@@ -78,6 +78,8 @@ sudo install -o root -g root -m 0644 \
   deploy/systemd/insights-promotion-recovery.service \
   deploy/systemd/insights-promotion-recovery.timer \
   deploy/systemd/insights-promotion-research.service \
+  deploy/systemd/insights-promotion-backup.service \
+  deploy/systemd/insights-promotion-backup.timer \
   /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
@@ -477,6 +479,19 @@ service or GitHub action:
 ```text
 scripts/insights/promotion-backup.ts backup --source <sqlite> --output <sqlite>
 ```
+
+### Scheduled template
+
+`deploy/systemd/insights-promotion-backup.service` and `.timer` provide a
+daily 03:30 UTC best-effort snapshot through `promotion-backup-run.ts`. The
+protected `/etc/insights-promotion/backup.json` must be owner-only and name the
+live database, backup directory and retention days. The runner uses
+`VACUUM INTO`; a live writer can still return `SQLITE_BUSY`. Treat that as a
+failed backup and use the stop-first procedure below when a quiet backup is
+required. Do not install or enable the timer without the same host and secret
+approval as the service.
+
+### Stop-first manual backup
 
 Stop the service first for a quiet, reviewable backup:
 
