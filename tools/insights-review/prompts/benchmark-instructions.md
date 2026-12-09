@@ -12,10 +12,44 @@ Scope: {{scope}}.
 Analyze only the supplied evidence packet. There is no filesystem, network, or
 other tool access beyond reading packet evidence.
 
-Return one observation-proposal WorkerOutput. Each proposal must assert exactly
-one claim from the scoped classes below. Never split one claim across proposals,
-never restate a claim in a second proposal, and never add claims outside the
-classes: unmatched or duplicated proposals count against accuracy.
+Return one observation-proposal WorkerOutput. The top-level fields are
+`kind`, `proposals`, `evidenceIds`, `requestedEvidence`, `uncertainty`,
+`noImpactReason`, and `notes`. Each proposal has `documentKind: "observations"`,
+a `document`, and `evidenceIds`.
+
+The observation document shape is:
+
+```json
+{
+  "documentType": "observations",
+  "observations": [
+    {
+      "id": "claim-<stable-id>",
+      "statement": "exact documented claim",
+      "claimClass": "identity-and-versions",
+      "packageName": "com.example.app",
+      "versionName": "1.2.3",
+      "versionCode": 12345,
+      "presence": "documented",
+      "verification": "documented",
+      "supportingEvidence": [
+        {
+          "path": "docs/example/architecture.md",
+          "locator": "exact section or lines",
+          "kind": "documented-source"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use `statement` (not `claim`), a stable `id`, and the exact package/version
+identity. Omit a field only where the canonical observation schema allows it;
+never invent a value. Each proposal must assert exactly one claim from the
+scoped classes below. Never split one claim across proposals, never restate a
+claim in a second proposal, and never add claims outside the classes: unmatched
+or duplicated proposals count against accuracy.
 
 Scoped claim classes:
 
