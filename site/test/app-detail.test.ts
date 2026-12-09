@@ -13,6 +13,42 @@ describe('App Detail HTML Output Tests', () => {
     execSync('bun run build', { cwd: siteRoot, stdio: 'pipe' });
   });
 
+  it('publishes the Insights route with an honest not-published state', () => {
+    const insightsPath = path.join(distDir, 'insights/index.html');
+    assert.ok(fs.existsSync(insightsPath), 'Insights HTML must be generated');
+    const html = fs.readFileSync(insightsPath, 'utf-8');
+    assert.match(html, /href="\/insights"[^>]*>\s*Insights\s*<\/a>/);
+    assert.ok(html.includes('Beneath the Surface'));
+    assert.ok(html.includes('Public research is not published'));
+    assert.ok(html.includes('not evidence that any app is free'));
+    assert.ok(!html.includes('Example Analytics'));
+    assert.ok(!html.includes('Privacy Matrix'));
+    assert.ok(!html.includes('href="/insights.json"'));
+    assert.ok(!html.includes('href="/insights.csv"'));
+
+    const json = fs.readFileSync(path.join(distDir, 'insights.json'), 'utf-8');
+    const csv = fs.readFileSync(path.join(distDir, 'insights.csv'), 'utf-8');
+    assert.equal(JSON.parse(json).status, 'unavailable');
+    assert.equal(JSON.parse(json).code, 'not-published');
+    assert.ok(csv.startsWith('# No accepted public research download'));
+    assert.ok(csv.includes('not-published'));
+    assert.ok(!json.includes('Example Analytics'));
+    assert.ok(!csv.includes('Example Analytics'));
+
+    const sitemap = fs.readFileSync(path.join(distDir, 'sitemap.xml'), 'utf-8');
+    assert.ok(sitemap.includes('/insights'));
+  });
+
+  it('links App X-Ray to the global Insights route safely', () => {
+    const html = fs.readFileSync(adobeHtmlPath, 'utf-8');
+    assert.ok(
+      html.includes('href="/insights?app=com.adobe.scan.android"'),
+      'App X-Ray must link to the app-filtered Insights route',
+    );
+    assert.ok(html.includes('View in global Insights'));
+    assert.ok(!html.includes('href="javascript:'));
+  });
+
   it('renders app detail page with correct breadcrumb padding and profile alignment', () => {
     assert.ok(
       fs.existsSync(adobeHtmlPath),
@@ -67,6 +103,23 @@ describe('App Detail HTML Output Tests', () => {
     assert.ok(
       html.includes('data-trigger-about-dialog'),
       'Show more button must be present in markup',
+    );
+
+    // App X-Ray is integrated into the app detail page, before compatible patches
+    const xrayIndex = html.indexOf('id="app-xray"');
+    assert.ok(xrayIndex >= 0, 'App X-Ray section must be present');
+    assert.ok(html.includes('App X-Ray'), 'App X-Ray heading must be present');
+    assert.ok(
+      xrayIndex < html.indexOf('id="improvements-heading"'),
+      'App X-Ray must appear before compatible patches',
+    );
+    assert.ok(
+      html.includes('Research not published'),
+      'Without a published export the X-Ray must show the not-published state',
+    );
+    assert.ok(
+      !html.includes('Example Analytics'),
+      'Fixture research must never render in the production build',
     );
   });
 });

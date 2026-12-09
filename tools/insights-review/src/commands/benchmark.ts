@@ -20,10 +20,11 @@
 //     through inert providers, never runs the sandbox probe, never calls a
 //     provider factory, and does not require --authorize-real-execution.
 //   - Without --authorize-real-execution only --mode smoke with the fake
-//     provider is allowed. Real execution additionally requires
+//     provider is allowed. Real collect/smoke execution additionally requires
 //     provider.kind === 'omp' and config.benchmarkGate (the operator approval
-//     record); without the gate record there is no approval identity to carry
-//     into the runner inputs and the command fails closed.
+//     record). Attended-smoke is the explicit non-gateable experiment: it
+//     requires --authorize-real-execution but may run with no benchmarkGate,
+//     carrying `operator-attended-smoke` as its provenance identity.
 //   - Before collect/smoke provider work the sandbox probe runs the ACTUAL
 //     worker profile text (the exact buildWorkerSandboxProfile output the
 //     ordinary adapter applies per job); any status other than `restricted`
@@ -88,6 +89,7 @@ import { canonicalJson } from '../publisher';
 import { SANDBOX_PROBE_LIMITATION } from '../sandbox-probe';
 import type { SandboxProbeReport, WorkerProfilePaths } from '../sandbox-probe';
 import { loadLinuxHandoffOperatorConfig } from '../provider/linux-handoff-config';
+import type { LinuxHandoffOperatorConfig } from '../provider/linux-handoff-config';
 import { buildWorkerSandboxProfile } from '../provider/sandbox-profile';
 import type {
   EvidenceIndexEntry,
@@ -563,6 +565,21 @@ function requireNonNegativeNumber(value: unknown, label: string): number {
   return number;
 }
 
+function nullableIntegerAtLeast(
+  value: unknown,
+  label: string,
+  minimum: number,
+): number | null {
+  return value === null ? null : requireIntegerAtLeast(value, label, minimum);
+}
+
+function nullableNonNegativeNumber(
+  value: unknown,
+  label: string,
+): number | null {
+  return value === null ? null : requireNonNegativeNumber(value, label);
+}
+
 function requireIntegerAtLeast(
   value: unknown,
   label: string,
@@ -662,12 +679,12 @@ export function loadBenchmarkBaseline(
         entry['accuracy'],
         `manual baseline ${caseId} accuracy`,
       ),
-      totalTokens: requireIntegerAtLeast(
+      totalTokens: nullableIntegerAtLeast(
         entry['totalTokens'],
         `manual baseline ${caseId} totalTokens`,
         0,
       ),
-      timeMs: requireNonNegativeNumber(
+      timeMs: nullableNonNegativeNumber(
         entry['timeMs'],
         `manual baseline ${caseId} timeMs`,
       ),
@@ -1414,6 +1431,8 @@ async function collectMember(
     bundles: Map<BenchmarkCaseId, CaseBundle>;
   },
   outDir: string,
+  attendedBroker: boolean,
+  linuxHandoff: LinuxHandoffOperatorConfig | undefined,
 ): Promise<{
   rows: CollectedCaseRow[];
   artifact: CollectedArtifactRecord;
@@ -1421,10 +1440,19 @@ async function collectMember(
 }> {
   const provider: ReviewProvider =
     config.provider.kind === 'omp'
-      ? await deps.createOmpBenchmarkProvider(member.config, {
-          kind: 'operator-attended-benchmark',
-          authorizedAtIso: new Date(deps.nowMs()).toISOString(),
-        })
+      ? attendedBroker
+        ? await deps.createAttendedBrokerProvider(
+            member.config,
+            {
+              kind: 'operator-attended-benchmark',
+              authorizedAtIso: new Date(deps.nowMs()).toISOString(),
+            },
+            linuxHandoff,
+          )
+        : await deps.createOmpBenchmarkProvider(member.config, {
+            kind: 'operator-attended-benchmark',
+            authorizedAtIso: new Date(deps.nowMs()).toISOString(),
+          })
       : await deps.createFakeProvider();
   try {
     const { collectionJson, reasons } = await collectBenchmark({
@@ -2135,7 +2163,7 @@ export async function benchmarkCommand(
       '--selector',
       '--linux-handoff-config',
     ],
-    flags: ['--authorize-real-execution'],
+    flags: ['--authorize-real-execution', '--attended-broker'],
   });
   const modeValue = requiredValue(options, '--mode');
   if (
@@ -2149,10 +2177,20 @@ export async function benchmarkCommand(
     );
   }
   const mode: 'smoke' | 'collect' | 'finalize' | 'attended-smoke' = modeValue;
-  const linuxConfigPath = options.values.get('--linux-handoff-config');
-  if (linuxConfigPath !== undefined && mode !== 'attended-smoke') {
+  const attendedBroker = options.flags.has('--attended-broker');
+  if (attendedBroker && mode !== 'collect') {
     throw new UsageError(
-      '--linux-handoff-config is only valid for attended-smoke',
+      '--attended-broker is only valid for collect; attended-smoke already uses the broker',
+    );
+  }
+  const linuxConfigPath = options.values.get('--linux-handoff-config');
+  if (
+    linuxConfigPath !== undefined &&
+    mode !== 'attended-smoke' &&
+    !(mode === 'collect' && attendedBroker)
+  ) {
+    throw new UsageError(
+      '--linux-handoff-config is only valid for attended-smoke or collect --attended-broker',
     );
   }
   // The benchmark command demands an explicit config: the operator approval
@@ -2230,11 +2268,11 @@ export async function benchmarkCommand(
   if (mode !== 'attended-smoke')
     assertAuthorized(mode, config.provider.kind, authorized);
   const gate = config.benchmarkGate;
-  if (gate === null) {
+  if (gate === null && mode !== 'attended-smoke') {
     throw failWith(
       'BENCHMARK_GATE_REQUIRED',
-      'the benchmark command requires config.benchmarkGate (the operator approval record); ' +
-        'without it there is no approval identity to carry into the runner inputs',
+      'collect and smoke require config.benchmarkGate (the operator approval record); ' +
+        'attended-smoke is the explicit non-gateable experiment and may run without it',
     );
   }
   assertOutNotGuarded(out, config);
@@ -2287,7 +2325,9 @@ export async function benchmarkCommand(
   // provider probes its own default-deny profile (live socket plus TCP denial)
   // immediately before the sandboxed worker starts.
   const probe =
-    config.provider.kind === 'omp' && mode !== 'attended-smoke'
+    config.provider.kind === 'omp' &&
+    mode !== 'attended-smoke' &&
+    !attendedBroker
       ? await probeWorkerProfileGuarded(deps, config, deps.nowMs())
       : null;
 
@@ -2308,8 +2348,8 @@ export async function benchmarkCommand(
     generatedAtIso,
   };
   const approval: BenchmarkRunInput['approval'] = {
-    approvedBy: gate.approvedBy,
-    approvedAtIso: gate.approvedAtIso,
+    approvedBy: gate?.approvedBy ?? 'operator-attended-smoke',
+    approvedAtIso: gate?.approvedAtIso ?? generatedAtIso,
     approvedCaseIds: [...BENCHMARK_CASE_IDS],
     approvedSelectors: matrix.map((member) => member.selector),
   };
@@ -2466,6 +2506,8 @@ export async function benchmarkCommand(
           role: member.role,
           selector: member.selector,
           providerKind: provider.kind,
+          approvedBy: approval.approvedBy,
+          approvedAtIso: approval.approvedAtIso,
           usageKind: synthetic
             ? 'synthetic-not-model-tokens'
             : 'provider-reported',
@@ -2542,6 +2584,8 @@ export async function benchmarkCommand(
         bundles: bundles.bundles,
       },
       outDir,
+      attendedBroker,
+      linuxHandoff,
     );
     rows.push(...collected.rows);
     artifacts.push(collected.artifact);
@@ -2569,8 +2613,8 @@ export async function benchmarkCommand(
       mode,
       providerKind: config.provider.kind,
       authorizedRealExecution: authorized,
-      approvedBy: gate.approvedBy,
-      approvedAtIso: gate.approvedAtIso,
+      approvedBy: approval.approvedBy,
+      approvedAtIso: approval.approvedAtIso,
       datasetCommit: bundles.datasetCommit,
       datasetCommitBasis: bundles.datasetCommitBasis,
       matrix: {

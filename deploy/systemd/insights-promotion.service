@@ -1,0 +1,78 @@
+# TEMPLATE ONLY. NOT INSTALLED, STARTED, ENABLED, OR CONNECTED.
+#
+# Hardened example for the promotion webhook and gate service. It serves the
+# authenticated webhook, publishes the GitHub dashboard and check, accepts
+# locally submitted signed reports, and performs no model or provider
+# inference. It must never receive a provider credential or model flag.
+#
+# Provisioning, the public HTTPS endpoint, TLS, DNS, the GitHub webhook and
+# activation remain separate human-approved actions. See
+# docs/insights-runbook.md and docs/deploy-insights-promotion.md. Do not run
+# `systemctl start` or `systemctl enable` from this template.
+
+[Unit]
+Description=Insights promotion webhook and gate service (no inference)
+Documentation=file:///opt/aidans-patches-insights/current/docs/insights-runbook.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=insights-promotion
+Group=insights-promotion
+# Optional group handoff. Provision /var/lib/insights-promotion-handoff as a
+# real directory owned by insights-promotion:insights-handoff with mode 0710,
+# add SupplementaryGroups=insights-handoff below, and add the path to
+# ReadWritePaths. Do not widen the 0700 state directory for the submitter.
+#SupplementaryGroups=insights-handoff
+WorkingDirectory=/opt/aidans-patches-insights/current
+EnvironmentFile=/etc/insights-promotion/promotion.env
+Environment=HOME=/var/lib/insights-promotion
+UnsetEnvironment=OMP_HOME OMP_CONFIG OMP_MODEL OMP_PROVIDER OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY GITHUB_TOKEN GH_TOKEN
+ExecStart=/usr/local/bin/bun /opt/aidans-patches-insights/current/scripts/insights/promotion-service.ts serve --config /etc/insights-promotion/promotion-service.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+KillMode=mixed
+
+# Writable state only. Code, configuration, enrollment, keys and build
+# artifacts are read-only to the service identity.
+UMask=0077
+StateDirectory=insights-promotion
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/insights-promotion
+ReadOnlyPaths=/opt/aidans-patches-insights /etc/insights-promotion /srv/insights-promotion/build-artifacts
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RemoveIPC=yes
+LimitCORE=0
+LimitNOFILE=65536
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=insights-promotion
+
+[Install]
+WantedBy=multi-user.target

@@ -25,7 +25,10 @@ import type {
   BenchmarkRunInput,
 } from './benchmark-runner';
 import { dispatch } from './cli';
-import { manifestSliceRanges } from './commands/benchmark';
+import {
+  loadBenchmarkBaseline,
+  manifestSliceRanges,
+} from './commands/benchmark';
 import {
   DEFAULT_PROMPT_POLICY_DIGEST,
   DEFAULT_SCHEMA_POLICY_DIGEST,
@@ -2474,6 +2477,39 @@ describe('benchmark command', () => {
     expect(thresholds.maxTimeMs).toBe(limits.wallTimeMsPerAttempt * caseCount);
   });
 
+  test('loads a manual baseline with null token and time counters', () => {
+    const root = tempRoot();
+    const path = join(root, 'baseline.json');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        performedBy: 'subagent-manual-review',
+        performedAtIso: '2026-12-09T00:00:00.000Z',
+        method: 'Manual comparison without model token or wall-time counters.',
+        cases: BENCHMARK_CASE_IDS.map((caseId) => ({
+          caseId,
+          accuracy: 1,
+          totalTokens: null,
+          timeMs: null,
+          failures: 0,
+          attempts: 1,
+        })),
+      }),
+      'utf8',
+    );
+    const baseline = loadBenchmarkBaseline(path);
+    expect(baseline.cases.map((entry) => entry.totalTokens)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(baseline.cases.map((entry) => entry.timeMs)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
   test('collect without --authorize-real-execution is refused as a usage error', async () => {
     const fixture = benchmarkFixture();
     const spy = benchmarkProviderSpy('fake');
@@ -2568,6 +2604,34 @@ describe('benchmark command', () => {
     expect(spy.created).toBe(0);
   });
 
+  test('attended smoke may run without a benchmarkGate record', async () => {
+    const fixture = benchmarkFixture();
+    fixture.config.benchmarkGate = null;
+    const selector = fixture.config.provider.roles.extractor.selector;
+    const spy = benchmarkProviderSpy('fake', null, null, {
+      extractor: selector,
+    });
+    const { code, out } = await runBenchmarkCommand(
+      fixture,
+      [
+        '--mode',
+        'attended-smoke',
+        '--authorize-real-execution',
+        '--case',
+        'adobe-reader-documentation',
+        '--role',
+        'extractor',
+        '--selector',
+        selector,
+      ],
+      spy.deps,
+    );
+    const summary = parseSingleJson(out).result as { approvedBy?: string };
+    expect(code).toBe(0);
+    expect(spy.created).toBe(1);
+    expect(summary.approvedBy).toBe('operator-attended-smoke');
+  });
+
   test('fake smoke mode is allowed without the authorization flag', async () => {
     const fixture = benchmarkFixture(false, BENCHMARK_RAW_MARKER);
     const spy = benchmarkProviderSpy('fake', null, BENCHMARK_RAW_MARKER);
@@ -2643,6 +2707,44 @@ describe('benchmark command', () => {
     expect(message).toContain('synthetic failure');
     expect(spy.created).toBe(0);
     expect(spy.calls).toHaveLength(0);
+  });
+
+  test('collect can use the attended broker without the production OMP path', async () => {
+    const fixture = benchmarkFixture();
+    fixture.config.provider.kind = 'omp';
+    const spy = benchmarkProviderSpy(
+      'omp',
+      null,
+      null,
+      configuredSelectors(fixture),
+    );
+    let brokerCalls = 0;
+    let ompCalls = 0;
+    const { code, out } = await runBenchmarkCommand(
+      fixture,
+      ['--mode', 'collect', '--attended-broker', '--authorize-real-execution'],
+      {
+        ...spy.deps,
+        createAttendedBrokerProvider: async () => {
+          brokerCalls += 1;
+          return await spy.deps.createFakeProvider!();
+        },
+        createOmpBenchmarkProvider: async () => {
+          ompCalls += 1;
+          throw new Error('production OMP path must not be used');
+        },
+        runWorkerProfileProbe: () => {
+          throw new Error('attended broker probes its own profile');
+        },
+      },
+    );
+    const summary = parseSingleJson(out).result as unknown as BenchmarkSummary;
+    expect(code).toBe(0);
+    expect(brokerCalls).toBe(3);
+    expect(ompCalls).toBe(0);
+    expect(summary.probe).toBeNull();
+    expect(summary.matrix.size).toBe(3);
+    expect(spy.calls).toHaveLength(9);
   });
 
   test('collect runs the full recounted matrix with one pinned provider per member', async () => {

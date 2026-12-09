@@ -82,6 +82,8 @@ value belongs in this directory.
 ## Manual baseline
 
 A manual baseline is authored and measured separately from provider output and
-is not stored here. `BenchmarkBaselineCase` requires a numeric `totalTokens`,
-which a human-authored baseline has no natural value for; that schema decision
-is unresolved and must not be filled with a fabricated number.
+is not stored here. For a non-model manual baseline, `totalTokens` and `timeMs`
+may be `null`; do not invent a provider token count or wall time. Numeric
+provider baselines remain supported. v2 collections carry their baseline in the
+digest-bound collection input, so `benchmark finalize --baseline` is validated
+but the stored baseline is authoritative.

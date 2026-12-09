@@ -188,8 +188,10 @@ export interface BenchmarkCaseResult {
 export interface BenchmarkBaselineCase {
   caseId: BenchmarkCaseId;
   accuracy: number;
-  totalTokens: number;
-  timeMs: number;
+  /** Null for a non-model/manual baseline with no token counter. */
+  totalTokens: number | null;
+  /** Null for a non-model/manual baseline with no measured wall time. */
+  timeMs: number | null;
   failures: number;
   attempts: number;
 }
@@ -245,8 +247,8 @@ export interface BenchmarkReport {
 export interface BenchmarkBaselineComparison {
   caseId: BenchmarkCaseId;
   accuracyDelta: number;
-  tokenDelta: number;
-  timeMsDelta: number;
+  tokenDelta: number | null;
+  timeMsDelta: number | null;
   /**
    * Measured failure rate minus baseline failure rate. Rates, not raw counts:
    * a 1-failure run in 10 attempts and a 1-failure run in 1 attempt are not
@@ -692,9 +694,13 @@ function validateBaseline(
     }
     if (
       !isUnitInterval(entry.accuracy) ||
-      !isNonNegativeInteger(entry.totalTokens) ||
-      !isFiniteNumber(entry.timeMs) ||
-      entry.timeMs < 0 ||
+      !(
+        entry.totalTokens === null || isNonNegativeInteger(entry.totalTokens)
+      ) ||
+      !(
+        entry.timeMs === null ||
+        (isFiniteNumber(entry.timeMs) && entry.timeMs >= 0)
+      ) ||
       !isNonNegativeInteger(entry.failures) ||
       !isNonNegativeInteger(entry.attempts) ||
       entry.attempts < 1 ||
@@ -1234,8 +1240,14 @@ function compareToBaseline(
         {
           caseId: entry.caseId,
           accuracyDelta: entry.metrics.accuracy - baseline.accuracy,
-          tokenDelta: entry.metrics.totalTokens - baseline.totalTokens,
-          timeMsDelta: entry.metrics.timeMs - baseline.timeMs,
+          tokenDelta:
+            baseline.totalTokens === null
+              ? null
+              : entry.metrics.totalTokens - baseline.totalTokens,
+          timeMsDelta:
+            baseline.timeMs === null
+              ? null
+              : entry.metrics.timeMs - baseline.timeMs,
           failureRateDelta:
             entry.metrics.failures / entry.metrics.attempts -
             baseline.failures / baseline.attempts,

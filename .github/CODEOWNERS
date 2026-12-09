@@ -1,0 +1,14 @@
+# Review ownership for enforcement, contracts, taxonomy and policy inputs.
+# This file only requests review; required checks and the no-self-approval rule
+# remain separate. Enabling "Require review from Code Owners" on main/dev is a
+# repository-settings action, not something this file can enforce.
+
+/.github/workflows/              @ihatenodejs
+/.github/AGENTS.md               @ihatenodejs
+/scripts/insights/               @ihatenodejs
+/insights/registry/              @ihatenodejs
+/insights/schema/                @ihatenodejs
+/insights/policy/                @ihatenodejs
+/tools/insights-review/src/types.ts    @ihatenodejs
+/tools/insights-review/src/taskkey.ts  @ihatenodejs
+/tools/insights-review/prompts/        @ihatenodejs

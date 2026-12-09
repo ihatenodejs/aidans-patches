@@ -1,0 +1,487 @@
+---
+import type { EvidenceScope } from '../data/insights';
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  DASHBOARD_LIMITS,
+  appXrayHref,
+  atlasRowFields,
+  buildAtlasGraph,
+} from '../data/insights-dashboard';
+import {
+  categoryLabel,
+  coverageLabel,
+  evidenceScopeLabel,
+  partyLabel,
+  presenceLabel,
+} from '../data/app-xray';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const graph = buildAtlasGraph(model.relationships, {
+  maxApps: DASHBOARD_LIMITS.atlasApps,
+  maxImplementations: DASHBOARD_LIMITS.atlasImplementations,
+});
+const idPrefix = `atlas-${model.id}`;
+const graphTitleId = `${idPrefix}-graph-title`;
+const graphDescriptionId = `${idPrefix}-graph-description`;
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+const rows = [...model.findings].sort(
+  (a, b) =>
+    compareText(a.appName, b.appName) ||
+    compareText(a.packageName, b.packageName) ||
+    compareText(a.version, b.version) ||
+    compareText(
+      a.implementation?.name ?? '\uffff',
+      b.implementation?.name ?? '\uffff',
+    ) ||
+    compareText(a.id, b.id),
+);
+
+const dashPattern: Record<EvidenceScope, string | undefined> = {
+  runtime: undefined,
+  static: '5 3',
+  documented: '1.5 3',
+  unknown: '7 2 2 2',
+};
+
+const graphDescription =
+  graph.nodes.length === 0
+    ? 'No accepted app-to-implementation relationships are available in this scope.'
+    : `Overview of ${graph.nodes.filter((node) => node.kind === 'app').length} apps and ${
+        graph.nodes.filter((node) => node.kind === 'implementation').length
+      } implementations with ${graph.edges.length} relationship${graph.edges.length === 1 ? '' : 's'}. Lines show accepted research relationships, not traffic.`;
+---
+
+<section
+  id={`atlas-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Relationship map
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Tracking Atlas
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      App-to-implementation relationships supported by accepted evidence. These
+      lines describe documented or observed presence — never actual traffic,
+      requests or user counts.
+    </p>
+  </div>
+
+  <figure class="mt-5 hidden md:block">
+    <svg
+      viewBox={`0 0 ${graph.width} ${Math.max(graph.height, 80)}`}
+      role="img"
+      aria-labelledby={`${graphTitleId} ${graphDescriptionId}`}
+      class="h-auto w-full"
+    >
+      <title id={graphTitleId}>Tracking Atlas overview</title>
+      <desc id={graphDescriptionId}>{graphDescription}</desc>
+      <rect
+        x="0.5"
+        y="0.5"
+        width={graph.width - 1}
+        height={Math.max(graph.height, 80) - 1}
+        fill="#080808"
+        stroke="rgba(255,255,255,0.08)"
+      />
+      {graph.edges.map((edge) => (
+        <line
+          x1={edge.x1}
+          y1={edge.y1}
+          x2={edge.x2}
+          y2={edge.y2}
+          stroke="rgba(255,255,255,0.22)"
+          stroke-width="1.2"
+          stroke-dasharray={dashPattern[edge.scopes[0] ?? 'unknown']}
+        >
+          <title>{edge.label}</title>
+        </line>
+      ))}
+      {graph.nodes.map((node) => (
+        <g>
+          <rect
+            x={node.x}
+            y={node.y}
+            width={node.width}
+            height={node.height}
+            fill="#0c0c0c"
+            stroke="rgba(255,255,255,0.16)"
+          >
+            <title>{node.fullLabel}</title>
+          </rect>
+          <text
+            x={node.x + 8}
+            y={node.y + 11}
+            fill="#e4e4e7"
+            font-size="10"
+            font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          >
+            {node.label}
+          </text>
+          <text
+            x={node.x + 8}
+            y={node.y + 21}
+            fill="#a1a1aa"
+            font-size="8"
+            font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          >
+            {node.subtitle}
+          </text>
+        </g>
+      ))}
+    </svg>
+    <figcaption class="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[9px] text-zinc-400">
+      <span>Line style = strongest evidence scope</span>
+      {(['documented', 'static', 'runtime', 'unknown'] as const).map(
+        (scope) => (
+          <span class="inline-flex items-center gap-1.5">
+            <svg width="22" height="6" aria-hidden="true" viewBox="0 0 22 6">
+              <line
+                x1="1"
+                y1="3"
+                x2="21"
+                y2="3"
+                stroke="rgba(255,255,255,0.45)"
+                stroke-width="1.2"
+                stroke-dasharray={dashPattern[scope]}
+              />
+            </svg>
+            {evidenceScopeLabel(scope)}
+          </span>
+        ),
+      )}
+    </figcaption>
+    {(graph.omittedApps > 0 ||
+      graph.omittedImplementations > 0 ||
+      graph.omittedRelationships > 0) && (
+      <p class="mt-2 font-mono text-[9px] leading-relaxed text-amber-200/80">
+        Showing {graph.nodes.filter((node) => node.kind === 'app').length} of{' '}
+        {graph.nodes.filter((node) => node.kind === 'app').length +
+          graph.omittedApps}{' '}
+        apps and{' '}
+        {graph.nodes.filter((node) => node.kind === 'implementation').length} of{' '}
+        {graph.nodes.filter((node) => node.kind === 'implementation').length +
+          graph.omittedImplementations}{' '}
+        implementations. {graph.omittedRelationships} relationship
+        {graph.omittedRelationships === 1 ? '' : 's'} are omitted from the
+        diagram; the table below lists every accepted observation.
+      </p>
+    )}
+  </figure>
+
+  <p class="mt-4 text-[11px] leading-relaxed text-zinc-400 md:hidden">
+    The relationship diagram is hidden on narrow screens. The filterable table
+    below lists every accepted observation and remains the authoritative view.
+  </p>
+
+  <fieldset
+    hidden
+    data-insights-controls
+    class="mt-5 border border-white/[0.08] bg-black/20 p-4"
+  >
+    <legend class="px-1 font-mono text-[10px] uppercase tracking-wider text-zinc-300">
+      Filter Atlas observations
+    </legend>
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <label
+        for={`${idPrefix}-filter-category`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        Category
+        <select
+          id={`${idPrefix}-filter-category`}
+          data-insights-filter="category"
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="all">All categories</option>
+          {model.filterOptions.categories.map((option) => (
+            <option value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+      <label
+        for={`${idPrefix}-filter-party`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        Party
+        <select
+          id={`${idPrefix}-filter-party`}
+          data-insights-filter="party"
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="all">All parties</option>
+          {model.filterOptions.parties.map((option) => (
+            <option value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+      <label
+        for={`${idPrefix}-filter-app`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        App
+        <select
+          id={`${idPrefix}-filter-app`}
+          data-insights-filter="app"
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="all">All apps</option>
+          {model.filterOptions.apps.map((option) => (
+            <option value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+      <label
+        for={`${idPrefix}-filter-version`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        Version
+        <select
+          id={`${idPrefix}-filter-version`}
+          data-insights-filter="version"
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="all">All versions</option>
+          {model.filterOptions.versions.map((option) => (
+            <option value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+      <label
+        for={`${idPrefix}-filter-coverage`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        Patch coverage
+        <select
+          id={`${idPrefix}-filter-coverage`}
+          data-insights-filter="coverage"
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="all">All coverage states</option>
+          {model.filterOptions.coverage.map((option) => (
+            <option value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+      <label
+        for={`${idPrefix}-filter-evidence`}
+        class="flex flex-col gap-1 text-[11px] text-zinc-300"
+      >
+        Evidence scope
+        <select
+          id={`${idPrefix}-filter-evidence`}
+          data-insights-filter="evidence"
+          class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+        >
+          <option value="all">All evidence scopes</option>
+          {model.filterOptions.evidence.map((option) => (
+            <option value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+    </div>
+    <div class="mt-3 flex flex-wrap items-center gap-3">
+      <button
+        type="button"
+        data-insights-atlas-clear
+        class="border border-white/[0.14] px-2.5 py-1 font-mono text-[10px] uppercase tracking-wide text-zinc-300 transition-colors hover:border-white/30 hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+      >
+        Clear filters
+      </button>
+      <p class="text-[10px] leading-relaxed text-zinc-500">
+        Filters narrow the table only. Displayed counts stay scoped to all
+        accepted observations in this selection.
+      </p>
+    </div>
+    <noscript>
+      <p class="mt-3 text-[11px] leading-relaxed text-amber-200">
+        Atlas filters require JavaScript. Every accepted observation is listed
+        below.
+      </p>
+    </noscript>
+  </fieldset>
+
+  <p
+    class="mt-4 font-mono text-[10px] text-zinc-400"
+    role="status"
+    aria-live="polite"
+    data-insights-atlas-count
+  >
+    Showing {rows.length} of {rows.length} accepted observation
+    {rows.length === 1 ? '' : 's'}.
+  </p>
+  <p
+    hidden
+    data-insights-atlas-empty
+    class="mt-2 border border-amber-700/30 bg-amber-950/20 px-3 py-2 text-[11px] leading-relaxed text-amber-200"
+  >
+    No accepted observation matches these filters. That is a filter result, not
+    evidence of absence.
+  </p>
+
+  <p class="mt-2 font-mono text-[9px] text-zinc-500 md:hidden">
+    Scroll the table horizontally to see every column.
+  </p>
+  <div
+    class="mt-3 overflow-x-auto border border-white/[0.08]"
+    role="region"
+    tabindex="0"
+    aria-label="Tracking Atlas observations, scroll horizontally if needed"
+  >
+    <table class="w-full min-w-[62rem] border-collapse text-left text-xs">
+      <caption class="sr-only">
+        Accepted observations in{model.label}. Each row is one accepted
+        observation. Relationships describe evidence, not traffic.
+      </caption>
+      <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+        <tr>
+          <th scope="col" class="px-3 py-2 font-medium">
+            App
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Implementation
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Provider
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Category
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Party
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Version
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Presence
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Coverage
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Evidence
+          </th>
+          <th scope="col" class="px-3 py-2 font-medium">
+            Source
+          </th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-white/[0.07]">
+        {rows.map((finding) => {
+          const fields = atlasRowFields(finding);
+          const href = appXrayHref(finding.appId);
+          const citation = finding.evidence.citations[0] ?? null;
+          return (
+            <tr
+              data-insights-atlas-row
+              data-app={fields.app}
+              data-version={fields.version}
+              data-category={fields.category}
+              data-party={fields.party}
+              data-coverage={fields.coverage}
+              data-evidence={fields.evidence}
+            >
+              <th scope="row" class="px-3 py-2.5 align-top font-normal">
+                {href === null ? (
+                  <span class="text-zinc-200">{finding.appName}</span>
+                ) : (
+                  <a
+                    href={href}
+                    class="text-zinc-100 underline decoration-white/25 underline-offset-2 transition-colors hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+                  >
+                    {finding.appName}
+                  </a>
+                )}
+                <span class="mt-0.5 block font-mono text-[9px] text-zinc-500">
+                  {finding.packageName}
+                </span>
+              </th>
+              <td class="px-3 py-2.5 align-top">
+                <span class="block text-zinc-200">
+                  {finding.implementation?.name ?? 'Unknown implementation'}
+                </span>
+                {finding.implementation === null && (
+                  <span class="mt-0.5 block font-mono text-[9px] text-amber-300/90">
+                    Implementation unresolved
+                  </span>
+                )}
+              </td>
+              <td class="px-3 py-2.5 align-top text-zinc-300">
+                {finding.implementation?.provider ?? 'Provider unknown'}
+              </td>
+              <td class="px-3 py-2.5 align-top text-zinc-300">
+                {finding.implementation === null
+                  ? 'Unknown implementation'
+                  : categoryLabel(finding.implementation.category)}
+              </td>
+              <td class="px-3 py-2.5 align-top text-zinc-300">
+                {partyLabel(finding.implementation?.party ?? 'unknown')}
+              </td>
+              <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-300">
+                {finding.version}
+                {finding.variant === null ? '' : ` · ${finding.variant}`}
+              </td>
+              <td class="px-3 py-2.5 align-top text-zinc-300">
+                {presenceLabel(finding.presence)}
+              </td>
+              <td class="px-3 py-2.5 align-top text-zinc-300">
+                {coverageLabel(finding.coverage.status)}
+              </td>
+              <td class="px-3 py-2.5 align-top text-zinc-300">
+                {evidenceScopeLabel(finding.evidence.scope)}
+                <span class="mt-0.5 block font-mono text-[9px] text-zinc-500">
+                  {finding.evidence.citations.length} source
+                  {finding.evidence.citations.length === 1 ? '' : 's'}
+                </span>
+              </td>
+              <td class="px-3 py-2.5 align-top">
+                {citation === null ? (
+                  <span class="text-zinc-500">No citation</span>
+                ) : (
+                  <a
+                    href={citation.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-zinc-300 underline decoration-white/25 underline-offset-2 transition-colors hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30 motion-reduce:transition-none"
+                  >
+                    {citation.label}
+                    {finding.evidence.citations.length > 1 && (
+                      <span class="ml-1 font-mono text-[9px] text-zinc-500">
+                        +{finding.evidence.citations.length - 1}
+                      </span>
+                    )}
+                    <span class="sr-only"> (opens in a new tab)</span>
+                  </a>
+                )}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  </div>
+
+  <p class="mt-3 max-w-4xl text-[11px] leading-relaxed text-zinc-400">
+    An edge exists only where accepted research records an app-to-implementation
+    relationship. It is not a request, a network flow or proof of tracking.
+    Evidence scope describes where the observation came from; it is not a
+    strength score.
+  </p>
+</section>

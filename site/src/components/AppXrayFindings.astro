@@ -1,0 +1,630 @@
+---
+import type { App, Patch } from '../data/types';
+import type { InsightsArtifactView } from '../data/insights';
+import {
+  FINGERPRINT_RADIUS,
+  buildXrayFindings,
+  countCategories,
+  fingerprintSegments,
+  optionSummaryLabel,
+  researchStateDescription,
+  researchStateLabel,
+  variantLabel,
+  versionCodeLabel,
+  versionCodeMatchLabel,
+} from '../data/app-xray';
+
+interface Props {
+  app: App;
+  patches: Patch[];
+  artifact: InsightsArtifactView;
+  idPrefix: string;
+}
+
+const { app, patches, artifact, idPrefix } = Astro.props;
+const model = buildXrayFindings(
+  artifact.findings,
+  { appId: app.id, packageName: app.packageName, patches },
+  idPrefix,
+);
+const slices = countCategories(artifact.findings);
+const segments = fingerprintSegments(slices);
+const denominators = artifact.denominators;
+const accepted = denominators?.acceptedFindings ?? artifact.findings.length;
+const fingerprintId = `${idPrefix}-fingerprint`;
+const selectionLabel = `${variantLabel(artifact.variant)}; ${versionCodeLabel(artifact.versionCode)}`;
+const fingerprintDescription =
+  `${slices.length === 0 ? 'No categories' : `${slices.length} categor${slices.length === 1 ? 'y' : 'ies'}`} across ${accepted} accepted observation${accepted === 1 ? '' : 's'}: ` +
+  `${slices.map((slice) => `${slice.label} ${slice.count}`).join(', ') || 'none'}. ` +
+  'Segments are equal-sized by category and are not a privacy score.';
+---
+
+<div
+  data-xray-artifact-panel-view
+  data-xray-selection-label={selectionLabel}
+  class="space-y-5"
+>
+  <script
+    type="application/json"
+    is:inline
+    data-xray-patch-registry
+    set:html={JSON.stringify(model.registry)
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/&/g, '\\u0026')}
+  ></script>
+
+  <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+    <h5 class="font-sans text-sm font-semibold text-white">
+      {versionCodeLabel(artifact.versionCode)}
+    </h5>
+    <span class="font-mono text-[10px] text-zinc-400">
+      {versionCodeMatchLabel(artifact.versionCodeMatch)}
+    </span>
+    {artifact.declared && artifact.findings.length === 0 && (
+      <span class="border border-white/[0.12] bg-white/[0.03] px-2 py-0.5 font-mono text-[9px] uppercase tracking-wide text-zinc-300">
+        Declared target build
+      </span>
+    )}
+    {artifact.withheld > 0 && (
+      <span
+        class="border border-amber-700/40 bg-amber-950/30 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wide text-amber-300"
+        title="Withheld by review authentication, independence or redaction gates."
+      >
+        {artifact.withheld} withheld
+      </span>
+    )}
+  </div>
+
+  {artifact.versionCodeMatch === false && (
+    <p class="border border-amber-700/30 bg-amber-950/20 px-3 py-2 text-xs leading-relaxed text-amber-200">
+      These observations are for version code {artifact.versionCode}, which does
+      not match the declared target code. They are not combined with the
+      declared build.
+    </p>
+  )}
+
+  {artifact.findings.length === 0 ? (
+    <div class="border border-white/[0.08] bg-black/20 p-4">
+      <p class="font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+        {researchStateLabel(artifact.researchState)}
+      </p>
+      <p class="mt-2 max-w-3xl text-xs leading-relaxed text-zinc-300">
+        {researchStateDescription(artifact.researchState)}
+      </p>
+    </div>
+  ) : (
+    <>
+      {denominators !== null && (
+        <div class="grid grid-cols-1 gap-4 border border-white/[0.08] bg-black/20 p-4 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-6">
+          <div class="flex items-center gap-4">
+            <svg
+              width="88"
+              height="88"
+              viewBox="0 0 100 100"
+              role="img"
+              aria-labelledby={`${fingerprintId}-title ${fingerprintId}-desc`}
+              class="shrink-0"
+            >
+              <title id={`${fingerprintId}-title`}>
+                  Category fingerprint for {selectionLabel}
+                </title>
+              <desc id={`${fingerprintId}-desc`}>{fingerprintDescription}</desc>
+              <circle
+                cx="50"
+                cy="50"
+                r={FINGERPRINT_RADIUS}
+                fill="none"
+                stroke="rgba(255,255,255,0.08)"
+                stroke-width="8"
+              />
+              {segments.map((segment) => (
+                <circle
+                  cx="50"
+                  cy="50"
+                  r={FINGERPRINT_RADIUS}
+                  fill="none"
+                  stroke={segment.color}
+                  stroke-width="8"
+                  stroke-linecap="butt"
+                  stroke-dasharray={segment.dash}
+                  stroke-dashoffset={segment.offset}
+                  transform="rotate(-90 50 50)"
+                />
+              ))}
+              <circle cx="50" cy="50" r="22" fill="#080808" />
+              <text
+                x="50"
+                y="50"
+                text-anchor="middle"
+                dominant-baseline="central"
+                fill="#fafafa"
+                font-size="15"
+                font-weight="600"
+                font-family="ui-monospace, SFMono-Regular, monospace"
+              >
+                {accepted}
+              </text>
+              <text
+                x="50"
+                y="63"
+                text-anchor="middle"
+                fill="#d4d4d8"
+                font-size="8"
+                font-family="ui-monospace, SFMono-Regular, monospace"
+              >
+                accepted
+              </text>
+            </svg>
+            <div>
+              <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+                Category fingerprint
+              </p>
+              <ul class="mt-2 space-y-1">
+                {slices.map((slice) => (
+                  <li class="flex items-center gap-2 font-mono text-[10px] text-zinc-200">
+                    <span
+                      aria-hidden="true"
+                      class="h-2 w-2 shrink-0 rounded-full"
+                      style={`background-color:${slice.color}`}
+                    />
+                    <span>{slice.label}</span>
+                    <span class="text-zinc-400">{slice.count}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          <dl class="grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-[10px] sm:grid-cols-3">
+            <div>
+              <dt class="text-zinc-400">Accepted observations</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.acceptedFindings}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Known implementations</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.knownImplementationObservations}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Unknown implementation</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.unknownImplementationObservations}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Distinct implementations</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.distinctImplementations}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Distinct providers</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.distinctProviders}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Unknown provider</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.unknownProviderObservations}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Presence: documented</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.presence.documented}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Presence: static</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.presence['static-detected']}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Presence: runtime</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.presence['runtime-observed']}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Not detected in scope</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.presence['not-detected-in-scope']}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Presence unknown</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.presence.unknown}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Coverage targeted</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.coverage.targeted}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Coverage partial</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.coverage.partial}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Coverage not addressed</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.coverage.notAddressed}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-zinc-400">Coverage unknown</dt>
+              <dd class="mt-0.5 text-zinc-100">
+                {denominators.coverage.unknown}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      )}
+
+      <p class="text-xs leading-relaxed text-zinc-400">
+        Counts cover only accepted observations for this exact variant and
+        version code. They are not downloads, installs or traffic. A missing
+        observation is not proof of absence, and declared patch coverage is not
+        a measurement of blocked traffic.
+      </p>
+
+      {(model.controls.length > 0 || model.warnings.length > 0) && (
+        <fieldset
+          class="border border-white/[0.08] bg-black/20 p-4"
+          data-xray-options
+        >
+          <legend class="px-1 font-mono text-[10px] uppercase tracking-wider text-zinc-300">
+            Simulate declared patch options
+          </legend>
+          <p class="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-400">
+            Controls start at the patch's declared defaults. Re-evaluates each
+            declared predicate against the selected values. This shows predicate
+            equality only; it does not claim that any traffic is blocked or
+            suppressed.
+          </p>
+          {model.controls.length > 0 && (
+            <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {model.controls.map((control) => (
+                <div class="border border-white/[0.07] bg-[#080808] p-3">
+                  <label
+                    for={control.id}
+                    class="block text-xs font-medium text-zinc-100"
+                  >
+                    {control.label}
+                  </label>
+                  <p class="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                    {control.description}
+                  </p>
+                  <div class="mt-2">
+                    {control.control === 'boolean' ? (
+                      <input
+                        type="checkbox"
+                        id={control.id}
+                        data-xray-option
+                        data-xray-patch-key={control.patchKey}
+                        data-xray-option-key={control.optionKey}
+                        data-xray-control="boolean"
+                        checked={control.value === true}
+                        disabled
+                        class="h-4 w-4 accent-emerald-500"
+                      />
+                    ) : control.control === 'select' ? (
+                      <select
+                        id={control.id}
+                        data-xray-option
+                        data-xray-patch-key={control.patchKey}
+                        data-xray-option-key={control.optionKey}
+                        data-xray-control="select"
+                        disabled
+                        class="w-full border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+                      >
+                        {control.choices.map((choice) => (
+                          <option
+                            value={choice.value}
+                            selected={choice.value === String(control.value)}
+                          >
+                            {choice.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type={control.control === 'number' ? 'number' : 'text'}
+                        id={control.id}
+                        data-xray-option
+                        data-xray-patch-key={control.patchKey}
+                        data-xray-option-key={control.optionKey}
+                        data-xray-control={control.control}
+                        value={String(control.value)}
+                        disabled
+                        class="w-full border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+                      />
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {model.warnings.length > 0 && (
+            <ul class="mt-3 space-y-1 text-[11px] leading-relaxed text-amber-200">
+              {model.warnings.map((warning) => (
+                <li>
+                  <span class="font-mono">{warning.patchName}</span> declares a
+                  predicate for undeclared option{' '}
+                  <span class="font-mono">{warning.optionKey}</span>; its match
+                  stays unknown.
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <p
+            class="mt-3 font-mono text-[10px] text-zinc-300"
+            aria-live="polite"
+            data-xray-option-summary
+          >
+            Declared predicates: {optionSummaryLabel(model.matchSummary)}
+          </p>
+          <noscript>
+            <p class="mt-2 text-[11px] leading-relaxed text-zinc-400">
+              Option simulation requires JavaScript. Declared predicates and
+              their default match state are still listed below.
+            </p>
+          </noscript>
+        </fieldset>
+      )}
+
+      <div class="overflow-x-auto border border-white/[0.08]">
+        <table class="xray-table w-full border-collapse text-left text-xs">
+          <caption class="sr-only">
+            Accepted observations for {selectionLabel}. Counts and states
+            describe research coverage, not traffic.
+          </caption>
+          <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+            <tr>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Implementation
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Category
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Party
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Presence
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Coverage
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Options
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Evidence
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-white/[0.07]">
+            {model.rows.map((row) => (
+              <tr
+                data-xray-finding={row.finding.id}
+                data-xray-patch-key={row.patchKey ?? ''}
+                data-xray-predicate={row.predicateJson ?? ''}
+              >
+                <th
+                  scope="row"
+                  data-label="Implementation"
+                  class="px-3 py-2.5 align-top text-left"
+                >
+                  <span class="block font-sans text-xs font-medium text-zinc-100">
+                    {row.implementation}
+                  </span>
+                  <span class="mt-0.5 block font-mono text-[10px] text-zinc-400">
+                    {row.provider}
+                  </span>
+                </th>
+                <td
+                  data-label="Category"
+                  class="px-3 py-2.5 align-top text-zinc-300"
+                >
+                  {row.category}
+                </td>
+                <td
+                  data-label="Party"
+                  class="px-3 py-2.5 align-top text-zinc-300"
+                >
+                  {row.party}
+                </td>
+                <td
+                  data-label="Presence"
+                  class="px-3 py-2.5 align-top text-zinc-300"
+                >
+                  {row.presence}
+                </td>
+                <td
+                  data-label="Coverage"
+                  class="px-3 py-2.5 align-top text-zinc-300"
+                >
+                  {row.coverage}
+                </td>
+                <td data-label="Options" class="px-3 py-2.5 align-top">
+                  <span
+                    data-xray-option-match
+                    data-match-state={row.matchState}
+                    class:list={[
+                      'font-mono text-[10px]',
+                      row.matchState === 'unknown' && 'text-amber-300',
+                      row.matchState === 'mismatch' && 'text-rose-300',
+                      row.matchState === 'match' && 'text-emerald-300',
+                      row.matchState === 'none' && 'text-zinc-400',
+                    ]}
+                  >
+                    {row.matchLabel}
+                  </span>
+                </td>
+                <td
+                  data-label="Evidence"
+                  class="px-3 py-2.5 align-top text-zinc-300"
+                >
+                  {row.evidenceScope} · {row.citations.length}{' '}
+                  {row.citations.length === 1 ? 'source' : 'sources'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="space-y-2">
+        {model.rows.map((row) => (
+          <details class="group border border-white/[0.08] bg-[#080808]">
+            <summary class="flex cursor-pointer flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3 font-sans text-xs text-zinc-100 hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30">
+              <span class="font-medium">
+                {row.implementation} · {row.category}
+              </span>
+              <span class="font-mono text-[10px] text-zinc-400">
+                {row.presence} · {row.coverage} · {row.party}
+              </span>
+            </summary>
+            <div class="space-y-2 border-t border-white/[0.06] px-4 py-3 text-[11px] leading-relaxed text-zinc-300">
+              <p>{row.presenceDetail}</p>
+              <p>
+                {row.coverageDetail} Verification: {row.verification}.
+              </p>
+              <p>
+                {row.patchLabel === null ? (
+                  'No patch reference is recorded for this observation.'
+                ) : (
+                  <>
+                    Patch reference:{' '}
+                    <span class="font-mono text-zinc-200">
+                      {row.patchLabel}
+                    </span>
+                    {row.predicate === null ? (
+                      ' · compiled default, no declared predicate'
+                    ) : (
+                      <>
+                        {' '}
+                        · declared predicate{' '}
+                        <span class="font-mono text-zinc-200">
+                          {row.predicate}
+                        </span>
+                      </>
+                    )}
+                  </>
+                )}
+              </p>
+              <p>Targeted categories: {row.targetedCategories}.</p>
+              <p>{row.matchDetail}</p>
+              <p class="font-mono text-[10px] text-zinc-400">
+                {row.review} · Evidence scope: {row.evidenceScope}
+              </p>
+              {row.citations.length > 0 && (
+                <ul class="space-y-1">
+                  {row.citations.map((citation) => (
+                    <li>
+                      <a
+                        href={citation.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-zinc-300 underline decoration-white/25 underline-offset-2 transition-colors hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+                      >
+                        {citation.label}
+                      </a>{' '}
+                      <span class="font-mono text-[10px] text-zinc-400">
+                        {citation.kind} · opens in a new tab
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </details>
+        ))}
+      </div>
+    </>
+  )}
+
+  {artifact.withheld > 0 && artifact.findings.length > 0 && (
+    <p class="text-[11px] leading-relaxed text-amber-200">
+      {artifact.withheld} observation{artifact.withheld === 1 ? '' : 's'} for
+      this build {artifact.withheld === 1 ? 'is' : 'are'} withheld by review or
+      redaction gates and excluded from every count above.
+    </p>
+  )}
+</div>
+
+<style>
+  .xray-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  @media (min-width: 40rem) {
+    .xray-table {
+      min-width: 46rem;
+    }
+  }
+
+  @media (max-width: 39.999rem) {
+    .xray-table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .xray-table,
+    .xray-table tbody,
+    .xray-table tr,
+    .xray-table th,
+    .xray-table td {
+      display: block;
+      width: 100%;
+    }
+
+    .xray-table tr {
+      padding: 0.75rem;
+      border-top: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    .xray-table tbody tr:first-child {
+      border-top: 0;
+    }
+
+    .xray-table th[scope='row'],
+    .xray-table td {
+      padding: 0.2rem 0;
+    }
+
+    .xray-table th[scope='row']::before,
+    .xray-table td::before {
+      content: attr(data-label);
+      display: block;
+      font-family:
+        ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 9px;
+      line-height: 1.4;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #a1a1aa;
+    }
+  }
+</style>

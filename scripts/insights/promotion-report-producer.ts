@@ -605,8 +605,6 @@ export async function producePromotionReport(
           build.base.metadataBytes,
           build.candidate.metadataBytes,
         );
-  if (config.intendedUse === 'real-approval' && coverageTargets.length === 0)
-    fail('real-approval requires at least one changed target to review');
   const provider = await (dependencies.createProvider ?? defaultProvider)(
     reviewConfig,
     config.review,

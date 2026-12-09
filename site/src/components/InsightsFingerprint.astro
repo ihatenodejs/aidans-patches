@@ -1,0 +1,272 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import {
+  FINGERPRINT_NOTE,
+  buildCategoryFingerprint,
+} from '../data/insights-advanced';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const fingerprint = buildCategoryFingerprint(model);
+const idPrefix = `fingerprint-${model.id}`;
+const chartWidth = 520;
+const labelWidth = 168;
+const rowHeight = 32;
+const top = 18;
+const bottom = 28;
+const width = labelWidth + chartWidth + 24;
+const height =
+  fingerprint.slices.length === 0
+    ? 80
+    : top + fingerprint.slices.length * rowHeight + bottom;
+const max = Math.max(1, fingerprint.maxObservationCount);
+const description =
+  fingerprint.slices.length === 0
+    ? 'No accepted category observations in this scope.'
+    : `${fingerprint.slices
+        .map(
+          (slice) =>
+            `${slice.label}: ${slice.observations} observation${
+              slice.observations === 1 ? '' : 's'
+            } across ${slice.distinctApps} app${slice.distinctApps === 1 ? '' : 's'}`,
+        )
+        .join(
+          '; ',
+        )}. Bars use an explicit count axis and do not form a privacy or risk score.`;
+---
+
+<section
+  id={`fingerprint-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Category counts · not a score
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Category fingerprint
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Accepted observations grouped by the implementation category recorded in
+      evidence. Categories are shown in a consistent color legend and exact
+      counts.
+    </p>
+  </div>
+
+  <p class="mt-2 max-w-4xl text-[10px] leading-relaxed text-zinc-500">
+    {FINGERPRINT_NOTE} Unknown implementations stay in their own category and
+    are never folded into advertising, analytics or another named category.
+  </p>
+
+  {fingerprint.slices.length === 0 ? (
+    <div class="mt-5 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        No accepted observation has a recorded category in this scope. No
+        fingerprint is fabricated.
+      </p>
+    </div>
+  ) : (
+    <>
+      <p class="mt-4 font-mono text-[9px] text-zinc-500 md:hidden">
+        Scroll the fingerprint chart and exact count table horizontally to see
+        every value.
+      </p>
+      <figure class="mt-5 overflow-x-auto border border-white/[0.08] bg-black/20 p-3">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-labelledby={`${idPrefix}-title ${idPrefix}-desc`}
+          class="h-auto min-w-[36rem] w-full"
+        >
+          <title id={`${idPrefix}-title`}>Category fingerprint</title>
+          <desc id={`${idPrefix}-desc`}>{description}</desc>
+          <line
+            x1={labelWidth}
+            y1={top - 6}
+            x2={labelWidth}
+            y2={height - bottom + 4}
+            stroke="rgba(255,255,255,0.16)"
+          />
+          <line
+            x1={labelWidth}
+            y1={height - bottom + 4}
+            x2={labelWidth + chartWidth}
+            y2={height - bottom + 4}
+            stroke="rgba(255,255,255,0.16)"
+          />
+          {fingerprint.axisTicks.map((tick) => {
+            const x = labelWidth + (tick / max) * chartWidth;
+            return (
+              <g>
+                <line
+                  x1={x}
+                  y1={top - 6}
+                  x2={x}
+                  y2={height - bottom + 4}
+                  stroke="rgba(255,255,255,0.08)"
+                  stroke-dasharray="2 4"
+                />
+                <text
+                  x={x}
+                  y={height - bottom + 18}
+                  text-anchor="middle"
+                  fill="#a1a1aa"
+                  font-size="9"
+                  font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+                >
+                  {tick}
+                </text>
+              </g>
+            );
+          })}
+          <text
+            x={labelWidth + chartWidth}
+            y={12}
+            text-anchor="end"
+            fill="#a1a1aa"
+            font-size="9"
+            font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          >
+            accepted observations
+          </text>
+          {fingerprint.slices.map((slice, index) => {
+            const y = top + index * rowHeight;
+            const barWidth = (slice.observations / max) * chartWidth;
+            return (
+              <g>
+                <circle
+                  cx="10"
+                  cy={y + 9}
+                  r="4"
+                  fill={slice.color}
+                  aria-hidden="true"
+                />
+                <text
+                  x="20"
+                  y={y + 12}
+                  fill="#e4e4e7"
+                  font-size="10"
+                  font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+                >
+                  {slice.label}
+                </text>
+                <rect
+                  x={labelWidth}
+                  y={y}
+                  width={Math.max(1, barWidth)}
+                  height="18"
+                  fill={slice.color}
+                  fill-opacity="0.72"
+                  stroke={slice.color}
+                >
+                  <title>
+                    {slice.label}: {slice.observations} observation
+                    {slice.observations === 1 ? '' : 's'}, {slice.distinctApps}{' '}
+                    app{slice.distinctApps === 1 ? '' : 's'},{' '}
+                    {slice.key === 'unknown'
+                      ? 'unresolved implementation identity'
+                      : `${slice.distinctImplementations} named implementation${
+                          slice.distinctImplementations === 1 ? '' : 's'
+                        }`}
+                    . Not a risk score.
+                  </title>
+                </rect>
+                <text
+                  x={labelWidth + Math.max(1, barWidth) + 6}
+                  y={y + 12}
+                  fill="#f4f4f5"
+                  font-size="10"
+                  font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+                >
+                  {slice.observations}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+        <figcaption class="mt-2 font-mono text-[9px] leading-relaxed text-zinc-500">
+          Axis: 0–{fingerprint.maxObservationCount} accepted observations.{' '}
+          {fingerprint.totalObservations} observations total. Equal-length bars
+          are not inferred; lengths are counts.
+        </figcaption>
+      </figure>
+
+      <div
+        class="mt-4 overflow-x-auto border border-white/[0.08]"
+        role="region"
+        tabindex="0"
+        aria-label="Category fingerprint counts"
+      >
+        <table class="w-full min-w-[40rem] border-collapse text-left text-xs">
+          <caption class="sr-only">
+            Category fingerprint counts in {model.label}. Counts are accepted
+            observations, distinct apps and distinct implementations, not a
+            privacy score or traffic measurement.
+          </caption>
+          <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+            <tr>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Category
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Observations
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Distinct apps
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Named implementations
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-white/[0.07]">
+            {fingerprint.slices.map((slice) => (
+              <tr>
+                <th
+                  scope="row"
+                  class="px-3 py-2.5 align-top font-normal text-zinc-200"
+                >
+                  <span class="inline-flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      class="h-2 w-2 shrink-0 rounded-full"
+                      style={`background-color:${slice.color}`}
+                    />
+                    {slice.label}
+                  </span>
+                </th>
+                <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-200">
+                  {slice.observations}
+                </td>
+                <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-300">
+                  {slice.distinctApps}
+                </td>
+                <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-300">
+                  {slice.key === 'unknown'
+                    ? 'Unresolved identity'
+                    : slice.distinctImplementations}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <p class="mt-3 max-w-4xl text-[11px] leading-relaxed text-zinc-400">
+        Consent and integrity categories remain separate permission and
+        tamper-signal components. They are not advertising or analytics totals.
+        A category count is not a claim about data collection or network
+        traffic.
+      </p>
+    </>
+  )}
+</section>

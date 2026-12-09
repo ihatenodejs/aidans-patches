@@ -1,0 +1,399 @@
+---
+import type { InsightsAvailableView } from '../data/insights';
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import type { Patch } from '../data/types';
+import {
+  SIMULATOR_NOTE,
+  buildCoverageSimulator,
+} from '../data/insights-advanced';
+import { appXrayHref } from '../data/insights-dashboard';
+import { targetSupportLabel } from '../data/app-xray';
+
+interface Props {
+  view: InsightsAvailableView;
+  model: DashboardScopeModel;
+  patches: readonly Patch[];
+}
+
+const { view, model, patches } = Astro.props;
+const simulator = buildCoverageSimulator(view, model, patches);
+const idPrefix = `simulator-${model.id}`;
+const payload = {
+  registry: simulator.registry,
+  groups: simulator.groups,
+};
+const payloadJson = JSON.stringify(payload)
+  .replace(/</g, '\\u003c')
+  .replace(/>/g, '\\u003e')
+  .replace(/&/g, '\\u0026');
+const summary = simulator.summary;
+---
+
+<section
+  id={`coverage-simulator-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Declared option predicates
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Original vs patched coverage simulator
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Re-evaluate accepted observations against the option values declared by
+      the referenced patch. A match describes the configuration, not blocked
+      traffic or runtime behavior.
+    </p>
+  </div>
+
+  <p class="mt-2 max-w-4xl text-[10px] leading-relaxed text-zinc-500">
+    {SIMULATOR_NOTE} Bundle {simulator.bundleVersion} · dataset{' '}
+    {simulator.datasetRevision.slice(0, 7)}. Current and historical target
+    observations remain labeled and are subtotaled separately.
+  </p>
+
+  {simulator.groups.length === 0 ? (
+    <div class="mt-5 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        No accepted observation is available to simulate in this scope. No
+        coverage percentage is inferred.
+      </p>
+    </div>
+  ) : (
+    <>
+      <script
+        type="application/json"
+        is:inline
+        data-simulator-data
+        set:html={payloadJson}
+      ></script>
+
+      <div class="mt-4 grid grid-cols-2 gap-3 border border-white/[0.08] bg-black/20 px-4 py-3 sm:grid-cols-3 lg:grid-cols-5">
+        <div>
+          <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+            Original accepted
+          </p>
+          <p
+            class="mt-1 font-mono text-sm text-zinc-100"
+            data-sim-summary="total"
+          >
+            {summary.total}
+          </p>
+        </div>
+        <div>
+          <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+            Addressed (targeted)
+          </p>
+          <p
+            class="mt-1 font-mono text-sm text-emerald-200"
+            data-sim-summary="addressed"
+          >
+            {summary.addressed}
+          </p>
+        </div>
+        <div>
+          <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+            Partially addressed
+          </p>
+          <p
+            class="mt-1 font-mono text-sm text-sky-200"
+            data-sim-summary="partial"
+          >
+            {summary.partial}
+          </p>
+        </div>
+        <div>
+          <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+            Outside selected configuration
+          </p>
+          <p
+            class="mt-1 font-mono text-sm text-amber-200"
+            data-sim-summary="outside"
+          >
+            {summary.outside}
+          </p>
+        </div>
+        <div>
+          <p class="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+            Coverage unknown
+          </p>
+          <p
+            class="mt-1 font-mono text-sm text-zinc-300"
+            data-sim-summary="unknown"
+          >
+            {summary.unknown}
+          </p>
+        </div>
+      </div>
+
+      <p
+        class="mt-2 font-mono text-[9px] leading-relaxed text-zinc-500"
+        data-simulator-support-summary
+      >
+        Supported targets: {summary.supported.total} accepted,{' '}
+        {summary.supported.addressed} addressed, {summary.supported.partial}{' '}
+        partial. Historical targets: {summary.historical.total} accepted,{' '}
+        {summary.historical.addressed} addressed, {summary.historical.partial}{' '}
+        partial.
+        {summary.uncatalogued.total > 0 &&
+          ` Uncatalogued targets: ${summary.uncatalogued.total} accepted.`}
+      </p>
+
+      {simulator.controls.length === 0 ? (
+        <div class="mt-4 border border-white/[0.08] bg-black/20 p-4">
+          <p class="text-xs leading-relaxed text-zinc-300">
+            {simulator.unresolvedPatchReferences > 0
+              ? `Patch metadata is unresolved for ${simulator.unresolvedPatchReferences} referenced observation${simulator.unresolvedPatchReferences === 1 ? '' : 's'}, so no option predicate is evaluated. Their coverage stays unknown rather than assumed.`
+              : simulator.warnings.length > 0
+                ? 'Declared predicates reference options the resolved patch does not declare, so no control can be evaluated. Those matches remain unknown rather than assumed.'
+                : 'No referenced patch in this scope declares an option predicate. The original and patched columns therefore reflect compiled-default references only; no option control is invented.'}
+          </p>
+          {simulator.warnings.length > 0 && (
+            <ul class="mt-2 space-y-1 text-[11px] leading-relaxed text-amber-200">
+              {simulator.warnings.map((warning) => (
+                <li>
+                  <span class="font-mono">{warning.patchName}</span> declares a
+                  predicate for undeclared option{' '}
+                  <span class="font-mono">{warning.optionKey}</span>; the match
+                  stays unknown.
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <fieldset
+          hidden
+          data-insights-controls
+          class="mt-4 border border-white/[0.08] bg-black/20 p-4"
+        >
+          <legend class="px-1 font-mono text-[10px] uppercase tracking-wider text-zinc-300">
+            Simulate declared patch options
+          </legend>
+          <p class="mt-1 max-w-3xl text-[11px] leading-relaxed text-zinc-400">
+            Controls start at each patch's declared defaults. Changing a value
+            re-evaluates the declared equality predicate. It does not claim that
+            a component is disabled, that traffic is suppressed or that an
+            integrity check can be bypassed.
+          </p>
+          <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {simulator.controls.map((control) => (
+              <div class="border border-white/[0.07] bg-[#080808] p-3">
+                <label
+                  for={`${idPrefix}-${control.id}`}
+                  class="block text-xs font-medium text-zinc-100"
+                >
+                  {control.label}
+                </label>
+                <p class="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                  {control.description}
+                </p>
+                <div class="mt-2">
+                  {control.control === 'boolean' ? (
+                    <input
+                      type="checkbox"
+                      id={`${idPrefix}-${control.id}`}
+                      data-sim-option
+                      data-sim-patch-key={control.patchKey}
+                      data-sim-option-key={control.optionKey}
+                      data-sim-control="boolean"
+                      checked={control.value === true}
+                      disabled
+                      class="h-4 w-4 accent-emerald-500"
+                    />
+                  ) : control.control === 'select' ? (
+                    <select
+                      id={`${idPrefix}-${control.id}`}
+                      data-sim-option
+                      data-sim-patch-key={control.patchKey}
+                      data-sim-option-key={control.optionKey}
+                      data-sim-control="select"
+                      disabled
+                      class="w-full border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+                    >
+                      {control.choices.map((choice) => (
+                        <option
+                          value={choice.value}
+                          selected={choice.value === String(control.value)}
+                        >
+                          {choice.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type={control.control === 'number' ? 'number' : 'text'}
+                      id={`${idPrefix}-${control.id}`}
+                      data-sim-option
+                      data-sim-patch-key={control.patchKey}
+                      data-sim-option-key={control.optionKey}
+                      data-sim-control={control.control}
+                      value={String(control.value)}
+                      disabled
+                      class="w-full border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+                    />
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          {simulator.warnings.length > 0 && (
+            <ul class="mt-3 space-y-1 text-[11px] leading-relaxed text-amber-200">
+              {simulator.warnings.map((warning) => (
+                <li>
+                  <span class="font-mono">{warning.patchName}</span> declares a
+                  predicate for undeclared option{' '}
+                  <span class="font-mono">{warning.optionKey}</span>; its match
+                  stays unknown.
+                </li>
+              ))}
+            </ul>
+          )}
+          <p
+            class="mt-3 font-mono text-[10px] text-zinc-300"
+            role="status"
+            aria-live="polite"
+            data-simulator-summary
+          >
+            Selected configuration: {summary.addressed} addressed,{' '}
+            {summary.partial} partial, {summary.outside} outside the selected
+            configuration, {summary.unknown} unknown of {summary.total} accepted
+            observations.
+          </p>
+          <noscript>
+            <p class="mt-2 text-[11px] leading-relaxed text-amber-200">
+              Option simulation requires JavaScript. The default configuration
+              and every exact group count remain readable below.
+            </p>
+          </noscript>
+        </fieldset>
+      )}
+
+      <p class="mt-4 font-mono text-[9px] text-zinc-500 md:hidden">
+        Scroll the group table horizontally to see every state column.
+      </p>
+      <div
+        class="mt-4 overflow-x-auto border border-white/[0.08]"
+        role="region"
+        tabindex="0"
+        aria-label="Coverage simulator groups"
+      >
+        <table class="w-full min-w-[52rem] border-collapse text-left text-xs">
+          <caption class="sr-only">
+            Accepted observations per app and version in {model.label}. The
+            original column is the accepted research basis. Addressed and
+            partial count the selected declared option configuration; outside
+            and unknown are not traffic results.
+          </caption>
+          <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+            <tr>
+              <th scope="col" class="px-3 py-2 font-medium">
+                App and version
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Support
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Original accepted
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Addressed
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Partial
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Outside configuration
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Unknown
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-white/[0.07]">
+            {simulator.groups.map((group) => {
+              const counts = summary.groups[group.key] ?? {
+                total: group.findings.length,
+                addressed: 0,
+                partial: 0,
+                outside: 0,
+                unknown: 0,
+              };
+              const href = appXrayHref(group.appId);
+              return (
+                <tr data-sim-group={group.key}>
+                  <th scope="row" class="px-3 py-2.5 align-top font-normal">
+                    <span class="text-zinc-200">{group.appName}</span>
+                    <span class="mt-0.5 block font-mono text-[9px] text-zinc-500">
+                      {group.packageName} · {group.version}
+                    </span>
+                    {href !== null && (
+                      <a
+                        href={href}
+                        class="mt-0.5 block font-mono text-[9px] text-zinc-400 underline decoration-white/20 underline-offset-2 hover:text-white"
+                      >
+                        App X-Ray
+                      </a>
+                    )}
+                  </th>
+                  <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-400">
+                    {targetSupportLabel(group.support)}
+                  </td>
+                  <td class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-200">
+                    {counts.total}
+                  </td>
+                  <td
+                    class="px-3 py-2.5 align-top font-mono text-[10px] text-emerald-200"
+                    data-sim-group-state="addressed"
+                  >
+                    {counts.addressed}
+                  </td>
+                  <td
+                    class="px-3 py-2.5 align-top font-mono text-[10px] text-sky-200"
+                    data-sim-group-state="partial"
+                  >
+                    {counts.partial}
+                  </td>
+                  <td
+                    class="px-3 py-2.5 align-top font-mono text-[10px] text-amber-200"
+                    data-sim-group-state="outside"
+                  >
+                    {counts.outside}
+                  </td>
+                  <td
+                    class="px-3 py-2.5 align-top font-mono text-[10px] text-zinc-300"
+                    data-sim-group-state="unknown"
+                  >
+                    {counts.unknown}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="mt-3 space-y-1 text-[11px] leading-relaxed text-zinc-400">
+        <p>
+          Addressed means a targeted coverage status with a declared predicate
+          that equals the selected values. Partial means the same for a partial
+          coverage status. Outside configuration means the predicate differs or
+          no patch reference addresses the observation. Unknown means the patch,
+          its declared options or the coverage status cannot be evaluated.
+        </p>
+        <p>
+          These are configuration predicates, not measurements of blocked
+          requests, users, installs or runtime behavior. The simulator gives no
+          instructions for disabling integrity or tamper checks.
+        </p>
+      </div>
+    </>
+  )}
+</section>

@@ -1,5 +1,6 @@
 ---
 import AppDetailHero from '../../components/AppDetailHero.astro';
+import AppXray from '../../components/AppXray.astro';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import PatchRow from '../../components/PatchRow.astro';
 import VersionBadgeTooltip from '../../components/VersionBadgeTooltip.astro';
@@ -8,10 +9,12 @@ import AboutAppDialog from '../../components/AboutAppDialog.astro';
 import FeaturedReviews from '../../components/FeaturedReviews.astro';
 import {
   getApps,
+  getPatches,
   getPatchesForApp,
   getLatestRelease,
   getChangelogContent,
 } from '../../data/repo';
+import { loadPublicInsightsView } from '../../data/insights-public';
 import { findLatestReleaseForApp } from '../../data/app-changelog';
 import type { App, Patch } from '../../data/types';
 import { getFallbackCategory, getFallbackSummary } from '../../data/app-store';
@@ -30,6 +33,10 @@ interface Props {
 }
 
 const { app, patches } = Astro.props;
+const insightsView = loadPublicInsightsView({
+  apps: getApps(),
+  patches: getPatches(),
+});
 const fallbackCategory = getFallbackCategory(app.id);
 const fallbackSummary = getFallbackSummary(app.id);
 
@@ -175,6 +182,8 @@ const description = `${app.name} (${fallbackCategory.name}): ${fallbackSummary} 
       </div>
     </div>
   </section>
+
+  <AppXray app={app} patches={patches} view={insightsView} />
 
   <!-- Featured Reviews Component -->
   <FeaturedReviews appName={app.name} />
