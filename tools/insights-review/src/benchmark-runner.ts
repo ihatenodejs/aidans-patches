@@ -881,10 +881,13 @@ function checkBaselineCase(
   }
   if (
     !isUnitInterval(value.accuracy) ||
-    !isNonNegativeInteger(value.totalTokens) ||
-    typeof value.timeMs !== 'number' ||
-    !Number.isFinite(value.timeMs) ||
-    value.timeMs < 0 ||
+    !(value.totalTokens === null || isNonNegativeInteger(value.totalTokens)) ||
+    !(
+      value.timeMs === null ||
+      (typeof value.timeMs === 'number' &&
+        Number.isFinite(value.timeMs) &&
+        value.timeMs >= 0)
+    ) ||
     !isNonNegativeInteger(value.failures) ||
     !isNonNegativeInteger(value.attempts) ||
     value.attempts < 1 ||

@@ -205,6 +205,20 @@ describe('deterministic benchmark report evaluation', () => {
     expect(second).toEqual(first);
   });
 
+  test('allows a manual baseline without token or wall-time counters', () => {
+    const report = mutate((value) => {
+      for (const entry of value.baseline.cases) {
+        entry.totalTokens = null;
+        entry.timeMs = null;
+      }
+    });
+    const result = evaluateBenchmarkReport(encode(report));
+    expect(result.ok).toBe(true);
+    expect(result.reasons).toEqual([]);
+    expect(result.comparisons[0]?.tokenDelta).toBeNull();
+    expect(result.comparisons[0]?.timeMsDelta).toBeNull();
+  });
+
   test('rejects unparseable input and non-objects', () => {
     expect(evaluateBenchmarkReport('{').reasons).toContain(
       'REPORT_UNPARSEABLE:json',
