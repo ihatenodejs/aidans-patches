@@ -46,38 +46,18 @@ The observation document shape is:
 
 Use `statement` (not `claim`), a stable `id`, and the exact package/version
 identity. Omit a field only where the canonical observation schema allows it;
-never invent a value. Each proposal must assert exactly one claim from the
-scoped classes below. Never split one claim across proposals, never restate a
-claim in a second proposal, and never add claims outside the classes: unmatched
-or duplicated proposals count against accuracy.
+never invent a value.
 
-Scoped claim classes:
+Report only the scoped claims below, one proposal per claim. Do not enumerate
+other observations or add claims outside this list; extra out-of-scope claims
+are treated as documentary context and are not scored as unexpected.
 
-1. identity and versions: exact package name, version name, and version code(s)
-   the evidence declares;
-2. documented component facts: presence exactly as documented, never upgraded to
-   artifact detection or runtime behaviour;
-3. verification limits: whether the evidence establishes artifact inspection or
-   remains documentary only;
-4. version-transition claims: what the documentation states changed between the
-   two versions;
-5. patch and support matrices: every documented patch and the exact versions it
-   declares support for;
-6. per-version target tables: EVERY documented per-version class and method
-   table, for example tracking, emoji font, developer settings, ads, and update
-   prompts, together with how each is selected. Do not stop after the first
-   tables you find:
-7. manifest records: target identifiers, versions, predecessor, classification,
-   evidence availability, and versionCode, including an explicit null when the
-   evidence says so;
-8. provenance: the manifest's recorded repository headRevision, the
-   documentation paths each target record lists as its provenance, and the
-   revisions the documents cite.
+Never split one claim across proposals, never restate a claim in a second
+proposal, and never invent an observation the evidence does not support.
 
-Emit only the classes the packet actually supports. If a class is absent from the
-packet, omit it instead of adding inventory or commentary. When you report a
-class, state every item the packet documents for it; a sampled answer is
-incomplete.
+Scoped claims for this case:
+
+{{focus}}
 
 Revision rule: `repository.headRevision` inside the manifest is a value the
 manifest records about the repository. It is not the pinned revision of this

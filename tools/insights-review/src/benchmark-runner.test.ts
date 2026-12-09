@@ -1255,6 +1255,46 @@ describe('reviewer benchmark fixtures', () => {
       true,
     );
   });
+  test('fails accept and reject but passes defer against defer ground truth', async () => {
+    for (const [decision, expected] of [
+      ['accept', 0],
+      ['defer', 1],
+      ['reject', 0],
+    ] as const) {
+      const clock = new ManualClock();
+      const raw = JSON.stringify({ decision, reasons: ['synthetic'] });
+      const provider = createFakeProvider({
+        script: () => {
+          clock.advance(1);
+          return completed(raw, 10, 5, 'reviewer');
+        },
+      });
+      const input = makeInput(provider, clock);
+      input.role = 'reviewer';
+      for (const fixture of FIXTURES) {
+        input.groundTruth.cases.find(
+          (entry) => entry.caseId === fixture.spec.id,
+        )!.reviewerDecision = 'defer';
+        input.cases.find(
+          (entry) => entry.caseId === fixture.spec.id,
+        )!.reviewerProposal = JSON.parse(
+          proposalOutput([fixture.evidence.map((entry) => entry.id)]),
+        );
+      }
+      const collected = await collectBenchmark(input);
+      const adjudication = makeAdjudication();
+      for (const entry of adjudication.cases) {
+        entry.outputDigest = sha256Hex(raw);
+        for (const finding of entry.findings) delete finding.proposalIndices;
+      }
+      const result = await finalizeBenchmark(input, collected.collectionJson!, [
+        adjudication,
+      ]);
+      expect(
+        result.cases.every((entry) => entry.metrics.accuracy === expected),
+      ).toBe(true);
+    }
+  });
 });
 
 describe('runBenchmark', () => {
@@ -2462,6 +2502,67 @@ describe('scoped adjudication partition', () => {
     );
   });
 
+  test('an out-of-scope claim is ignored rather than counted as unexpected', async () => {
+    const clock = new ManualClock();
+    const outOfScopeOutput = (fixture: CaseFixture): string => {
+      const groups = findingsFor(fixture);
+      const proposals: unknown[] = groups.map((evidenceIds) => ({
+        documentKind: 'observations',
+        document: { documentType: 'observations', observations: [] },
+        evidenceIds,
+      }));
+      proposals.push({
+        documentKind: 'observations',
+        document: {
+          documentType: 'observations',
+          observations: [
+            {
+              id: 'claim-out-of-scope',
+              statement:
+                'An additional documented observation outside the scoped claims.',
+              claimClass: 'documented-component-facts',
+            },
+          ],
+        },
+        evidenceIds: [...groups[0]!],
+      });
+      return JSON.stringify({
+        kind: 'observation-proposal',
+        proposals,
+        evidenceIds: [...new Set(groups.flat())],
+        requestedEvidence: [],
+        uncertainty: { level: 'low', reasons: ['synthetic benchmark reply'] },
+        noImpactReason: null,
+        notes: 'synthetic benchmark reply',
+      });
+    };
+    const provider = createFakeProvider({
+      script: (request) => {
+        const fixture = fixtureFor(request);
+        clock.advance(1);
+        return completed(outOfScopeOutput(fixture), 10, 5, request.role);
+      },
+    });
+    const adjudication = makeAdjudication();
+    for (const entry of adjudication.cases) {
+      const fixture = FIXTURES.find((item) => item.spec.id === entry.caseId)!;
+      entry.outputDigest = sha256Hex(outOfScopeOutput(fixture));
+      entry.unexpectedProposalCount = 0;
+      entry.unexpectedProposalIndices = [];
+      entry.ignoredProposalIndices = [fixture.groundTruth.findings.length];
+    }
+    const result = await runBenchmark(
+      makeInput(provider, new ManualClock(), { adjudication }),
+    );
+    expect(result.report?.verdict).toBe('passed');
+    for (const entry of result.report?.cases ?? []) {
+      expect(entry.metrics.accuracy).toBe(1);
+    }
+    expect(result.cases.map((run) => run.unexpectedProposalCount)).toEqual(
+      BENCHMARK_CASE_IDS.map(() => 0),
+    );
+  });
+
   test('an in-scope unexpected proposal lowers accuracy', async () => {
     const { provider, adjudication } = scriptedWithExtra();
     for (const entry of adjudication.cases) {
@@ -2594,6 +2695,29 @@ describe('private collection diagnostics', () => {
 });
 
 describe('benchmark instruction policy', () => {
+  test('worker prompt carries the closed case focus instead of a broad mandate', () => {
+    for (const fixture of FIXTURES) {
+      const worker = instructionsFor(
+        fixture.spec.id,
+        fixture.packet,
+        undefined,
+      );
+      expect(worker).toContain(`Benchmark case ${fixture.spec.id}`);
+      for (const claim of fixture.spec.focus) {
+        expect(worker).toContain(claim);
+      }
+      expect(worker).toContain('Scoped claims for this case:');
+      expect(worker).not.toContain('state every item');
+      expect(worker).not.toContain('EVERY documented per-version');
+      expect(worker).not.toContain('Sampled answer');
+      expect(worker).toContain('never invent an observation');
+      expect(worker).toContain('repository.headRevision');
+      expect(worker).toContain('Never split one claim');
+      expect(worker).toContain('Known packet evidence IDs:');
+      expect(worker).not.toContain('{{');
+    }
+  });
+
   test('worker and reviewer prompts come from the policy template', () => {
     const fixture = FIXTURES[0]!;
     const worker = instructionsFor(fixture.spec.id, fixture.packet, undefined);

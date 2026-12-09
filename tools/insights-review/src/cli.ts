@@ -109,6 +109,7 @@ const COMMANDS: Record<string, CommandEntry> = {
       'benchmark',
       '--config <path> --mode collect|smoke|attended-smoke|finalize --out <dir> [--authorize-real-execution]\n' +
         '              [--collection <dir>] [--adjudications <file>]\n' +
+        '              [--reviewer-attestation <file> --reviewer-public-key <file>]\n' +
         '              [--case <id> --role <role> --selector <selector>]\n' +
         '              [--linux-handoff-config <protected-absolute-file>]\n\n' +
         'Runs the plan-08 benchmark collection. --mode collect executes the full configured\n' +
@@ -119,6 +120,9 @@ const COMMANDS: Record<string, CommandEntry> = {
         'pass, and config.benchmarkGate. Attended-smoke requires --authorize-real-execution\n' +
         'but is explicitly non-gateable and may run with benchmarkGate: null. Budget stops at\n' +
         'the $30 approved ceiling (BENCHMARK_BUDGET_STOP).\n' +
+        'Finalize replays private v2 artifacts offline, writes benchmark-review.json, and\n' +
+        'verifies an offline reviewer attestation against --reviewer-public-key; gateEligible\n' +
+        'becomes true only for an exact attestation and all-passing members.\n' +
         'Linux attended smoke accepts a broker-owned 0600 JSON file with exactly these keys:\n' +
         'sudoPath, runtimePath, handoffEntryPath, guardPath, codeRoot, workerEntryPath,\n' +
         'brokerParentDirectory, workerUid and workerGid. Paths must be canonical and absolute;\n' +

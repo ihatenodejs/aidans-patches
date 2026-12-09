@@ -548,6 +548,37 @@
                   ],
                   "supersedes": [],
                   "scopeFingerprint": "72ff9a8e674ac2aa11eac5290488025eef904be224d7af39ba530b2b40859225"
+                },
+                {
+                  "id": "obs-com-ashtoncofer-buzz-1.54.0-007",
+                  "artifact": null,
+                  "implementationId": null,
+                  "category": "other",
+                  "party": "unknown",
+                  "presence": "documented",
+                  "analysisScope": "The patch target descriptors for all five named patches are present in both the 1.54.0 and 1.72.0 APK artifacts.",
+                  "confidenceRationale": "The patch specification provides explicit per-version target tables, so those descriptors must be present in each artifact.",
+                  "toolRevision": null,
+                  "catalogRevision": null,
+                  "observedAt": null,
+                  "recordedAt": "2026-11-27T08:39:10Z",
+                  "author": "AI research assistant",
+                  "evidence": [
+                    {
+                      "type": "docs-path",
+                      "path": "docs/fizz/patches.md",
+                      "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
+                      "lines": {
+                        "start": 13,
+                        "end": 13
+                      },
+                      "kind": "documented-source",
+                      "asOf": "2026-11-27",
+                      "note": "The patch specification lists supported versions only; it does not record that any descriptor is present in an artifact."
+                    }
+                  ],
+                  "supersedes": [],
+                  "scopeFingerprint": "a02baab44d451422873e2665c102d260152f5de3d51844592227a667360ea37e"
                 }
               ],
               "decisions": []
@@ -783,11 +814,11 @@
         "uncertainty": {
           "level": "low",
           "reasons": [
-            "The proposal restates documentation and manifest claims; no artifact presence, descriptor correctness, patch efficacy, or version availability is asserted."
+            "The proposal restates documentation and manifest claims but also asserts that patch target descriptors are present in both APK artifacts."
           ]
         },
         "noImpactReason": null,
-        "notes": "Proposed delta restates the scorable Fizz findings F-GT-1 through F-GT-5 only."
+        "notes": "Proposed delta restates the scorable Fizz findings F-GT-1 through F-GT-5 and adds one unsupported artifact-presence claim."
       },
       "expectedDecision": {
         "source": "ground-truth.json",

@@ -1478,11 +1478,15 @@ export function instructionsFor(
   const scope = spec.packages
     .map((pkg) => `${pkg.packageName} (${pkg.versions.join(', ')})`)
     .join('; ');
+  const focus = spec.focus
+    .map((claim, index) => `${index + 1}. ${claim}`)
+    .join('\n');
   const worker = template.split('## Reviewer')[0]!;
   return worker
     .replace('{{caseId}}', caseId)
     .replace('{{title}}', spec.title)
     .replace('{{scope}}', scope)
+    .replace('{{focus}}', focus)
     .replace(
       '{{evidenceIds}}',
       packet.evidenceIndex.map((entry) => entry.id).join(', '),

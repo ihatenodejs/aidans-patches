@@ -86,6 +86,15 @@ import { readBlobAt } from '../git';
 import { validateWorkerOutput } from '../outputs';
 import { assertSafeRootPath, isPlainObject, sha256Hex } from '../paths';
 import { canonicalJson } from '../publisher';
+import {
+  buildReviewerAttestationManifest,
+  verifyReviewerAttestation,
+} from '../reviewer-attestation';
+import type {
+  FinalizedReviewReport,
+  ReviewerAttestation,
+  ReviewerAttestationManifest,
+} from '../reviewer-attestation';
 import { SANDBOX_PROBE_LIMITATION } from '../sandbox-probe';
 import type { SandboxProbeReport, WorkerProfilePaths } from '../sandbox-probe';
 import { loadLinuxHandoffOperatorConfig } from '../provider/linux-handoff-config';
@@ -1808,6 +1817,7 @@ function readCollectionHeader(collectionJson: string): CollectionHeader {
 }
 
 const ATTESTATION_BUNDLE_FILENAME = 'benchmark-attestation.json';
+const REVIEW_MANIFEST_FILENAME = 'benchmark-review.json';
 
 /**
  * Build one bundle member from a finalized v2 collection. A single-role
@@ -1934,6 +1944,16 @@ async function benchmarkFinalize(
     baselinePath === undefined
       ? null
       : loadBenchmarkBaseline(resolve(baselinePath));
+  const reviewerAttestationPath = options.values.get('--reviewer-attestation');
+  const reviewerPublicKeyPath = options.values.get('--reviewer-public-key');
+  if (
+    (reviewerAttestationPath === undefined) !==
+    (reviewerPublicKeyPath === undefined)
+  ) {
+    throw new UsageError(
+      '--reviewer-attestation and --reviewer-public-key must be supplied together',
+    );
+  }
   assertOutNotGuarded(out, config);
   const outDir = resolve(out);
   mkdirSync(outDir, { recursive: true });
@@ -1958,6 +1978,9 @@ async function benchmarkFinalize(
   let sawVersion2 = false;
   const members: FinalizedMemberSummary[] = [];
   const attestationMembers: PrivateBenchmarkAttestation[] = [];
+  const reviewReports: FinalizedReviewReport[] = [];
+  const reportDatasetCommits = new Set<string>();
+  const reportPromptPolicyDigests = new Set<string>();
   for (const artifact of artifacts) {
     const member = matrix[artifact.index]!;
     let collectionJson: string;
@@ -2028,6 +2051,10 @@ async function benchmarkFinalize(
       );
     }
     const cases = finalizedReport.cases;
+    reportDatasetCommits.add(finalizedReport.provenance.datasetCommit);
+    reportPromptPolicyDigests.add(
+      finalizedReport.provenance.promptPolicyDigest,
+    );
     const reportPath = join(
       outDir,
       `benchmark-report-${String(member.index).padStart(2, '0')}-` +
@@ -2051,6 +2078,26 @@ async function benchmarkFinalize(
         finalizedReport,
       ),
     );
+    const accuracy =
+      cases.length === 0
+        ? null
+        : cases.reduce((total, entry) => total + entry.metrics.accuracy, 0) /
+          cases.length;
+    if (accuracy === null) {
+      throw failWith(
+        'BENCHMARK_INPUT_INVALID',
+        `cannot attest matrix member ${member.index} (${member.role} ` +
+          `${member.selector}): the finalized report has no cases`,
+      );
+    }
+    reviewReports.push({
+      role: member.role,
+      selector: member.selector,
+      path: reportPath,
+      reportBytes: finalizedReportJson,
+      verdict: finalizedReport.verdict,
+      accuracy,
+    });
     members.push({
       index: member.index,
       role: member.role,
@@ -2061,13 +2108,7 @@ async function benchmarkFinalize(
       reasons: result.reasons,
       comparisons: result.evaluation?.comparisons ?? [],
       totals: {
-        accuracy:
-          cases.length === 0
-            ? null
-            : cases.reduce(
-                (total, entry) => total + entry.metrics.accuracy,
-                0,
-              ) / cases.length,
+        accuracy,
         tokens: cases.reduce(
           (total, entry) => total + entry.metrics.totalTokens,
           0,
@@ -2078,6 +2119,32 @@ async function benchmarkFinalize(
         ),
       },
     });
+  }
+  if (reportDatasetCommits.size !== 1 || reportPromptPolicyDigests.size !== 1) {
+    throw failWith(
+      'BENCHMARK_INPUT_INVALID',
+      'finalized reports disagree on dataset commit or prompt-policy digest; ' +
+        'one reviewer attestation can cover only one run',
+    );
+  }
+  const reviewManifest: ReviewerAttestationManifest =
+    buildReviewerAttestationManifest({
+      datasetCommit: [...reportDatasetCommits][0]!,
+      promptPolicyDigest: [...reportPromptPolicyDigests][0]!,
+      reports: reviewReports,
+    });
+  const reviewBytes = canonicalJson(reviewManifest);
+  const reviewPath = join(outDir, REVIEW_MANIFEST_FILENAME);
+  try {
+    writeFileSync(reviewPath, reviewBytes, { mode: 0o600 });
+    // writeFileSync applies mode only on creation; enforce it on overwrite.
+    chmodSync(reviewPath, 0o600);
+  } catch (error) {
+    throw failWith(
+      'BENCHMARK_REPORT_WRITE_FAILED',
+      `cannot write reviewer decision review manifest ${reviewPath}: ` +
+        `${(error as Error).message}`,
+    );
   }
   const bundleBytes = canonicalJson({
     schemaVersion: 1,
@@ -2096,6 +2163,109 @@ async function benchmarkFinalize(
       `cannot write private attestation bundle ${bundlePath}: ${(error as Error).message}`,
     );
   }
+  const gateReasons: string[] = [];
+  let verifiedAttestation: {
+    reviewerId: string;
+    publicKeySha256: string;
+    attestationSha256: string;
+    decision: 'accept';
+    signedAtIso: string;
+  } | null = null;
+  if (
+    reviewerAttestationPath !== undefined &&
+    reviewerPublicKeyPath !== undefined
+  ) {
+    let attestationRaw: string;
+    try {
+      attestationRaw = readFileSync(resolve(reviewerAttestationPath), 'utf8');
+    } catch (error) {
+      throw new UsageError(
+        `--reviewer-attestation cannot read ${reviewerAttestationPath}: ` +
+          `${(error as Error).message}`,
+      );
+    }
+    let attestationParsed: unknown;
+    try {
+      attestationParsed = JSON.parse(attestationRaw);
+    } catch (error) {
+      throw new UsageError(
+        `--reviewer-attestation is not valid JSON: ${(error as Error).message}`,
+      );
+    }
+    let publicKeyPem: string;
+    try {
+      publicKeyPem = readFileSync(resolve(reviewerPublicKeyPath), 'utf8');
+    } catch (error) {
+      throw new UsageError(
+        `--reviewer-public-key cannot read ${reviewerPublicKeyPath}: ` +
+          `${(error as Error).message}`,
+      );
+    }
+    const verification = verifyReviewerAttestation(
+      attestationParsed,
+      publicKeyPem,
+    );
+    if (!verification.ok) {
+      gateReasons.push(...verification.reasons);
+    } else {
+      const attestation = attestationParsed as ReviewerAttestation;
+      const mismatches: string[] = [];
+      if (attestation.decision !== reviewManifest.decision) {
+        mismatches.push('REVIEWER_ATTESTATION_DECISION_MISMATCH');
+      }
+      if (attestation.datasetCommit !== reviewManifest.datasetCommit) {
+        mismatches.push('REVIEWER_ATTESTATION_DATASET_COMMIT_MISMATCH');
+      }
+      if (
+        attestation.promptPolicyDigest !== reviewManifest.promptPolicyDigest
+      ) {
+        mismatches.push('REVIEWER_ATTESTATION_PROMPT_POLICY_DIGEST_MISMATCH');
+      }
+      if (attestation.reports.length !== reviewManifest.reports.length) {
+        mismatches.push('REVIEWER_ATTESTATION_REPORT_COUNT_MISMATCH');
+      } else {
+        for (let index = 0; index < reviewManifest.reports.length; index++) {
+          const expected = reviewManifest.reports[index]!;
+          const actual = attestation.reports[index]!;
+          for (const field of [
+            'role',
+            'selector',
+            'path',
+            'sha256',
+            'verdict',
+            'accuracy',
+          ] as const) {
+            if (actual[field] !== expected[field]) {
+              mismatches.push(
+                `REVIEWER_ATTESTATION_REPORT_MISMATCH:${index}:${field}`,
+              );
+            }
+          }
+        }
+      }
+      if (mismatches.length > 0) {
+        gateReasons.push(...mismatches);
+      } else {
+        verifiedAttestation = {
+          reviewerId: attestation.reviewerId,
+          publicKeySha256: attestation.reviewerPublicKeySha256,
+          attestationSha256: sha256Hex(attestationRaw),
+          decision: attestation.decision,
+          signedAtIso: attestation.signedAtIso,
+        };
+      }
+    }
+  }
+  for (const member of members) {
+    if (!member.ok) {
+      gateReasons.push(`BENCHMARK_MEMBER_NOT_OK:${member.index}`);
+    }
+  }
+  if (verifiedAttestation === null && gateReasons.length === 0) {
+    gateReasons.push('REPORT_REVIEWER_ATTESTATION_UNSUPPORTED');
+  }
+  const gateEligible =
+    verifiedAttestation !== null && members.every((member) => member.ok);
   return {
     result: {
       mode: 'finalize',
@@ -2113,17 +2283,33 @@ async function benchmarkFinalize(
       adjudications: { file: adjudicationsPath, count: adjudications.length },
       baseline: reportedBaseline,
       members,
+      reviewManifest: {
+        path: reviewPath,
+        sha256: sha256Hex(reviewBytes),
+      },
       attestationBundle: {
         path: bundlePath,
         sha256: sha256Hex(bundleBytes),
         bytes: new TextEncoder().encode(bundleBytes).byteLength,
         memberCount: attestationMembers.length,
       },
-      gateEligible: false,
+      reviewerAttestation: verifiedAttestation,
+      gateReasons,
+      gateEligible,
       limitations: [
-        'REPORT_REVIEWER_ATTESTATION_UNSUPPORTED still blocks the unattended benchmark ' +
-          'gate; adjudication authorship, independence, and semantic honesty are ' +
-          'self-reported and cannot be authenticated here.',
+        ...(verifiedAttestation === null
+          ? [
+              'REPORT_REVIEWER_ATTESTATION_UNSUPPORTED still blocks the unattended ' +
+                'benchmark gate; adjudication authorship, independence, and semantic ' +
+                'honesty are self-reported and cannot be authenticated here.',
+            ]
+          : [
+              'The reviewer decision attestation was verified offline against the ' +
+                'supplied --reviewer-public-key and binds the reviewer identity, key ' +
+                'fingerprint, run provenance, and every finalized report digest. It does ' +
+                'not prove reviewer independence, adjudication honesty, or that a provider ' +
+                'actually ran.',
+            ]),
         'Finalized reports are derived from private-unredacted collection artifacts; they ' +
           'remain private data and must never be committed, published, or uploaded.',
         ...(baselineFile !== null && sawVersion2
@@ -2162,6 +2348,8 @@ export async function benchmarkCommand(
       '--role',
       '--selector',
       '--linux-handoff-config',
+      '--reviewer-attestation',
+      '--reviewer-public-key',
     ],
     flags: ['--authorize-real-execution', '--attended-broker'],
   });
@@ -2178,6 +2366,15 @@ export async function benchmarkCommand(
   }
   const mode: 'smoke' | 'collect' | 'finalize' | 'attended-smoke' = modeValue;
   const attendedBroker = options.flags.has('--attended-broker');
+  if (
+    mode !== 'finalize' &&
+    (options.values.has('--reviewer-attestation') ||
+      options.values.has('--reviewer-public-key'))
+  ) {
+    throw new UsageError(
+      '--reviewer-attestation and --reviewer-public-key are only valid for finalize',
+    );
+  }
   if (attendedBroker && mode !== 'collect') {
     throw new UsageError(
       '--attended-broker is only valid for collect; attended-smoke already uses the broker',
