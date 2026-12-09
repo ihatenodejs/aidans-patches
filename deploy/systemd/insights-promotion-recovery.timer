@@ -1,0 +1,21 @@
+# TEMPLATE ONLY. DISABLED BY DEFAULT AND NEVER INSTALLED BY THIS REPOSITORY.
+#
+# Degraded hourly recovery, not a second concurrent event receiver. The invoked
+# recovery unit shares the service configuration and the SQLite writer lock, so
+# enable this timer only while insights-promotion.service is stopped. Do not
+# enable the timer and the webhook service together. See
+# docs/insights-runbook.md.
+
+[Unit]
+Description=Hourly insights promotion recovery (degraded mode; no inference)
+Documentation=file:///opt/aidans-patches-insights/current/docs/insights-runbook.md
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1min
+RandomizedDelaySec=5min
+Persistent=true
+Unit=insights-promotion-recovery.service
+
+[Install]
+WantedBy=timers.target
