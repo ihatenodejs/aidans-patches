@@ -89,6 +89,7 @@ import { canonicalJson } from '../publisher';
 import { SANDBOX_PROBE_LIMITATION } from '../sandbox-probe';
 import type { SandboxProbeReport, WorkerProfilePaths } from '../sandbox-probe';
 import { loadLinuxHandoffOperatorConfig } from '../provider/linux-handoff-config';
+import type { LinuxHandoffOperatorConfig } from '../provider/linux-handoff-config';
 import { buildWorkerSandboxProfile } from '../provider/sandbox-profile';
 import type {
   EvidenceIndexEntry,
@@ -1415,6 +1416,8 @@ async function collectMember(
     bundles: Map<BenchmarkCaseId, CaseBundle>;
   },
   outDir: string,
+  attendedBroker: boolean,
+  linuxHandoff: LinuxHandoffOperatorConfig | undefined,
 ): Promise<{
   rows: CollectedCaseRow[];
   artifact: CollectedArtifactRecord;
@@ -1422,10 +1425,19 @@ async function collectMember(
 }> {
   const provider: ReviewProvider =
     config.provider.kind === 'omp'
-      ? await deps.createOmpBenchmarkProvider(member.config, {
-          kind: 'operator-attended-benchmark',
-          authorizedAtIso: new Date(deps.nowMs()).toISOString(),
-        })
+      ? attendedBroker
+        ? await deps.createAttendedBrokerProvider(
+            member.config,
+            {
+              kind: 'operator-attended-benchmark',
+              authorizedAtIso: new Date(deps.nowMs()).toISOString(),
+            },
+            linuxHandoff,
+          )
+        : await deps.createOmpBenchmarkProvider(member.config, {
+            kind: 'operator-attended-benchmark',
+            authorizedAtIso: new Date(deps.nowMs()).toISOString(),
+          })
       : await deps.createFakeProvider();
   try {
     const { collectionJson, reasons } = await collectBenchmark({
@@ -2136,7 +2148,7 @@ export async function benchmarkCommand(
       '--selector',
       '--linux-handoff-config',
     ],
-    flags: ['--authorize-real-execution'],
+    flags: ['--authorize-real-execution', '--attended-broker'],
   });
   const modeValue = requiredValue(options, '--mode');
   if (
@@ -2150,10 +2162,20 @@ export async function benchmarkCommand(
     );
   }
   const mode: 'smoke' | 'collect' | 'finalize' | 'attended-smoke' = modeValue;
-  const linuxConfigPath = options.values.get('--linux-handoff-config');
-  if (linuxConfigPath !== undefined && mode !== 'attended-smoke') {
+  const attendedBroker = options.flags.has('--attended-broker');
+  if (attendedBroker && mode !== 'collect') {
     throw new UsageError(
-      '--linux-handoff-config is only valid for attended-smoke',
+      '--attended-broker is only valid for collect; attended-smoke already uses the broker',
+    );
+  }
+  const linuxConfigPath = options.values.get('--linux-handoff-config');
+  if (
+    linuxConfigPath !== undefined &&
+    mode !== 'attended-smoke' &&
+    !(mode === 'collect' && attendedBroker)
+  ) {
+    throw new UsageError(
+      '--linux-handoff-config is only valid for attended-smoke or collect --attended-broker',
     );
   }
   // The benchmark command demands an explicit config: the operator approval
@@ -2288,7 +2310,9 @@ export async function benchmarkCommand(
   // provider probes its own default-deny profile (live socket plus TCP denial)
   // immediately before the sandboxed worker starts.
   const probe =
-    config.provider.kind === 'omp' && mode !== 'attended-smoke'
+    config.provider.kind === 'omp' &&
+    mode !== 'attended-smoke' &&
+    !attendedBroker
       ? await probeWorkerProfileGuarded(deps, config, deps.nowMs())
       : null;
 
@@ -2545,6 +2569,8 @@ export async function benchmarkCommand(
         bundles: bundles.bundles,
       },
       outDir,
+      attendedBroker,
+      linuxHandoff,
     );
     rows.push(...collected.rows);
     artifacts.push(collected.artifact);
