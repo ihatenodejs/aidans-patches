@@ -204,7 +204,7 @@
         },
         {
           "id": "F-GT-3",
-          "statement": "The patch specification provides explicit per-version target tables for tracking (lines 144-175), emoji font/typeface (260-269), and update-prompt handling (546-556), with distinct 1.54.0 and 1.72.0 descriptors.",
+          "statement": "The patch specification provides explicit per-version target tables for tracking (lines 144-175), emoji font/typeface (260-269), developer settings (361-380), ads (435-450), and update-prompt handling (546-556), with distinct 1.54.0 and 1.72.0 descriptors.",
           "requiredEvidenceIds": ["ev-fizz-patches"],
           "citations": [
             {
@@ -218,6 +218,18 @@
               "commit": "d1f6403ea422aa991ac6b1a28e3d40a4f0a91a04",
               "path": "docs/fizz/patches.md",
               "lines": "260-269"
+            },
+            {
+              "citationKey": "F-PATCH-5",
+              "commit": "d1f6403ea422aa991ac6b1a28e3d40a4f0a91a04",
+              "path": "docs/fizz/patches.md",
+              "lines": "361-380"
+            },
+            {
+              "citationKey": "F-PATCH-6",
+              "commit": "d1f6403ea422aa991ac6b1a28e3d40a4f0a91a04",
+              "path": "docs/fizz/patches.md",
+              "lines": "435-450"
             },
             {
               "citationKey": "F-PATCH-4",
@@ -248,7 +260,7 @@
         },
         {
           "id": "F-GT-5",
-          "statement": "The committed manifest at the pinned revision records repository headRevision 0f1e679e0b6905b38a41c62aff241068b0ecdecd (pre-rewrite, now dangling; the regenerated worktree manifest is pending commit) and both Fizz target records carry documentation provenance for both docs/fizz/architecture.md and docs/fizz/patches.md.",
+          "statement": "The committed manifest at the pinned revision records repository headRevision 0f1e679e0b6905b38a41c62aff241068b0ecdecd (pre-rewrite, now dangling; the regenerated worktree manifest is pending commit) and the two supported Fizz target records (1.54.0 and 1.72.0) carry documentation provenance for both docs/fizz/architecture.md and docs/fizz/patches.md.",
           "requiredEvidenceIds": ["ev-fizz-backfill-manifest"],
           "citations": [
             {
