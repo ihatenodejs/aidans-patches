@@ -25,7 +25,10 @@ import type {
   BenchmarkRunInput,
 } from './benchmark-runner';
 import { dispatch } from './cli';
-import { manifestSliceRanges } from './commands/benchmark';
+import {
+  loadBenchmarkBaseline,
+  manifestSliceRanges,
+} from './commands/benchmark';
 import {
   DEFAULT_PROMPT_POLICY_DIGEST,
   DEFAULT_SCHEMA_POLICY_DIGEST,
@@ -2472,6 +2475,39 @@ describe('benchmark command', () => {
       perCall * limits.maxRequestsPerAttempt * caseCount,
     );
     expect(thresholds.maxTimeMs).toBe(limits.wallTimeMsPerAttempt * caseCount);
+  });
+
+  test('loads a manual baseline with null token and time counters', () => {
+    const root = tempRoot();
+    const path = join(root, 'baseline.json');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        performedBy: 'subagent-manual-review',
+        performedAtIso: '2026-12-09T00:00:00.000Z',
+        method: 'Manual comparison without model token or wall-time counters.',
+        cases: BENCHMARK_CASE_IDS.map((caseId) => ({
+          caseId,
+          accuracy: 1,
+          totalTokens: null,
+          timeMs: null,
+          failures: 0,
+          attempts: 1,
+        })),
+      }),
+      'utf8',
+    );
+    const baseline = loadBenchmarkBaseline(path);
+    expect(baseline.cases.map((entry) => entry.totalTokens)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(baseline.cases.map((entry) => entry.timeMs)).toEqual([
+      null,
+      null,
+      null,
+    ]);
   });
 
   test('collect without --authorize-real-execution is refused as a usage error', async () => {
