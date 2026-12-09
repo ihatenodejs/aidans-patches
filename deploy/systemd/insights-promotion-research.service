@@ -1,0 +1,87 @@
+# TEMPLATE ONLY. NOT INSTALLED, STARTED, ENABLED, OR CONNECTED.
+#
+# Bounded research: one operator-invoked promotion report production run for
+# one pinned candidate/base. It derives inputs from local Git and protected
+# build packages, runs the review engine under finite limits, and writes one
+# signed envelope. It never writes GitHub state, approves, merges, releases,
+# publishes or deploys.
+#
+# This unit is intentionally not enableable and has no timer: research is
+# attended and budgeted, not a background loop. The producer configuration is
+# owner-only and names the pinned revisions, signer key, dispatch log, output
+# file, review config and finite provider limits. The output file must not
+# already exist; use a new path per run and retain it privately.
+#
+# Limitation: the current production OMP path is refused before spawn with
+# OMP_EXECUTION_BLOCKED, and the Linux attended handoff uses sudo to a separate
+# worker UID. NoNewPrivileges=yes forbids that transition, so this unit is
+# limited to controlled-test/fake-provider work until the broker and worker are
+# provisioned as separate units. A controlled-test report is not approvable.
+# Do not add provider credentials, OMP_HOME or model flags to this unit.
+# See docs/insights-runbook.md.
+
+[Unit]
+Description=Insights bounded promotion research (one candidate; no GitHub write)
+Documentation=file:///opt/aidans-patches-insights/current/docs/insights-runbook.md
+After=local-fs.target
+ConditionPathExists=/etc/insights-review/research/producer.json
+StartLimitIntervalSec=600
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+User=insights-research
+Group=insights-research
+# Optional broker socket group. Provision the broker and worker separately and
+# add the exact group here only when that boundary is verified.
+#SupplementaryGroups=insights-broker
+WorkingDirectory=/var/lib/insights-research
+Environment=HOME=/var/lib/insights-research
+Environment=TMPDIR=/var/lib/insights-research/tmp
+UnsetEnvironment=OMP_HOME OMP_CONFIG OMP_MODEL OMP_PROVIDER OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY GITHUB_TOKEN GH_TOKEN
+ExecStartPre=/usr/bin/mkdir -p -m 0700 /var/lib/insights-research/tmp
+ExecStart=/usr/local/bin/bun /opt/aidans-patches-insights/current/scripts/insights/promotion-report-producer.ts --config /etc/insights-review/research/producer.json
+TimeoutStartSec=30min
+TimeoutStopSec=60s
+KillSignal=SIGTERM
+KillMode=mixed
+Nice=10
+IOSchedulingClass=best-effort
+
+UMask=0077
+StateDirectory=insights-research
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/insights-research
+ReadOnlyPaths=/opt/aidans-patches-insights /etc/insights-review -/srv/insights-promotion/build-artifacts
+# Optional private broker socket; ignore if the broker is not provisioned.
+ReadOnlyPaths=-/run/insights-broker
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# RestrictNamespaces=yes is intentionally absent: the Linux worker sandbox
+# requires unprivileged user, mount, PID, network, IPC and UTS namespaces.
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RemoveIPC=yes
+LimitCORE=0
+LimitNOFILE=65536
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=insights-promotion-research

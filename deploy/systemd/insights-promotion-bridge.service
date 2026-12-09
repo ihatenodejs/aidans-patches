@@ -1,0 +1,79 @@
+# TEMPLATE ONLY. NOT INSTALLED, STARTED, ENABLED, OR CONNECTED.
+#
+# Operator-invoked local report bridge. This is a one-shot handoff of one
+# already-signed report envelope to the running promotion service through its
+# group-restricted Unix socket. It is not a daemon, not a network listener and
+# not a second ingestion implementation.
+#
+# The report must already exist as an owner-only regular file. The bridge
+# identity must not read the service configuration, the GitHub App key or the
+# promotion database. The socket is created by insights-promotion.service; the
+# handoff directory is operator-provisioned and is not the 0700 state
+# directory. See docs/insights-runbook.md.
+#
+# The socket path below must exactly match handoffDirectory in the service
+# configuration; it is a deployment value, not a default. The report file must
+# be an owner-only regular file with no symlink.
+#
+# This unit intentionally has no [Install] section: it is started explicitly
+# as `systemctl start insights-promotion-bridge.service` after a report is
+# staged, and it must not run at boot.
+
+[Unit]
+Description=Insights promotion local report bridge (one-shot, no inference)
+Documentation=file:///opt/aidans-patches-insights/current/docs/insights-runbook.md
+After=insights-promotion.service
+ConditionPathExists=/var/lib/insights-bridge/inbox/report.json
+ConditionPathExists=/var/lib/insights-promotion-handoff/report.sock
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+User=insights-bridge
+Group=insights-bridge
+SupplementaryGroups=insights-handoff
+WorkingDirectory=/var/lib/insights-bridge
+Environment=HOME=/var/lib/insights-bridge
+UnsetEnvironment=OMP_HOME OMP_CONFIG OMP_MODEL OMP_PROVIDER OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY GITHUB_TOKEN GH_TOKEN
+# Replace this ExecStart with the queue form below only for an exact synthetic
+# merge-group report whose queue ref the service independently verifies:
+#ExecStart=/usr/local/bin/bun /opt/aidans-patches-insights/current/scripts/insights/promotion-service.ts submit --socket /var/lib/insights-promotion-handoff/report.sock --report /var/lib/insights-bridge/inbox/report.json --queue-ref <queue-ref>
+ExecStart=/usr/local/bin/bun /opt/aidans-patches-insights/current/scripts/insights/promotion-service.ts submit --socket /var/lib/insights-promotion-handoff/report.sock --report /var/lib/insights-bridge/inbox/report.json
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+KillMode=mixed
+
+UMask=0077
+StateDirectory=insights-bridge
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/insights-bridge
+ReadOnlyPaths=/opt/aidans-patches-insights /var/lib/insights-promotion-handoff
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RemoveIPC=yes
+LimitCORE=0
+LimitNOFILE=65536
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=insights-promotion-bridge
