@@ -1,0 +1,146 @@
+name: Insights Publication
+
+# Manual, environment-gated research-only publication.
+#
+# This workflow produces and verifies a sanitized export and its protected
+# pointer. It does not deploy the site or Worker, bump the patch bundle, approve
+# a merge, or call a provider. The environment `insights-publication` must have
+# required reviewers configured in GitHub; a workflow token cannot satisfy that
+# approval.
+#
+# Required protected secrets (base64 of owner-only files):
+#   INSIGHTS_EXPORT_CONFIG_B64
+#   INSIGHTS_GATE2_RECORDS_B64
+#   INSIGHTS_REDACTION_MANIFEST_B64
+#   INSIGHTS_RELEASE_METADATA_B64
+# Optional:
+#   INSIGHTS_PREVIOUS_POINTER_B64
+#
+# The export config must use paths relative to its own directory. This workflow
+# materializes the config and protected inputs under
+# `.insights-publication/` in the checkout. The operator prepares that config;
+# it is never committed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset_revision:
+        description: Full 40-hex selected dataset revision
+        required: true
+        type: string
+      bundle_version:
+        description: Exact published stable bundle version
+        required: true
+        type: string
+      bundle_digest:
+        description: SHA-256 of the exact published stable bundle
+        required: true
+        type: string
+      publication_id:
+        description: Stable publication identifier
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: insights-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Produce and verify publication pointer
+    runs-on: ubuntu-latest
+    environment: insights-publication
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2.2.0
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Materialize protected inputs
+        env:
+          EXPORT_CONFIG_B64: ${{ secrets.INSIGHTS_EXPORT_CONFIG_B64 }}
+          GATE2_RECORDS_B64: ${{ secrets.INSIGHTS_GATE2_RECORDS_B64 }}
+          REDACTION_MANIFEST_B64: ${{ secrets.INSIGHTS_REDACTION_MANIFEST_B64 }}
+          RELEASE_METADATA_B64: ${{ secrets.INSIGHTS_RELEASE_METADATA_B64 }}
+          PREVIOUS_POINTER_B64: ${{ secrets.INSIGHTS_PREVIOUS_POINTER_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for name in EXPORT_CONFIG_B64 GATE2_RECORDS_B64 REDACTION_MANIFEST_B64 RELEASE_METADATA_B64; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Required protected secret ${name} is not configured"
+              exit 1
+            fi
+          done
+          directory="$GITHUB_WORKSPACE/.insights-publication"
+          mkdir -p "$directory"
+          printf '%s' "$EXPORT_CONFIG_B64" | base64 -d > "$directory/config.json"
+          printf '%s' "$GATE2_RECORDS_B64" | base64 -d > "$directory/gate2-records.json"
+          printf '%s' "$REDACTION_MANIFEST_B64" | base64 -d > "$directory/redaction-manifest.json"
+          printf '%s' "$RELEASE_METADATA_B64" | base64 -d > "$directory/release-metadata.json"
+          if [ -n "${PREVIOUS_POINTER_B64:-}" ]; then
+            printf '%s' "$PREVIOUS_POINTER_B64" | base64 -d > "$directory/previous-pointer.json"
+          fi
+
+      - name: Produce sanitized export
+        run: |
+          set -euo pipefail
+          bun scripts/insights/public-export.ts \
+            --config "$GITHUB_WORKSPACE/.insights-publication/config.json" \
+            --output "$RUNNER_TEMP/insights-export.json"
+
+      - name: Write protected pointer
+        env:
+          PUBLICATION_ID: ${{ inputs.publication_id }}
+        run: |
+          set -euo pipefail
+          args=(
+            --export "$RUNNER_TEMP/insights-export.json"
+            --publication-id "$PUBLICATION_ID"
+            --published-at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+            --output "$RUNNER_TEMP/insights-pointer.json"
+          )
+          if [ -f "$GITHUB_WORKSPACE/.insights-publication/previous-pointer.json" ]; then
+            args+=(--previous "$GITHUB_WORKSPACE/.insights-publication/previous-pointer.json")
+          fi
+          bun scripts/insights/publish-insights.ts "${args[@]}"
+
+      - name: Verify publication pair
+        env:
+          DATASET_REVISION: ${{ inputs.dataset_revision }}
+          BUNDLE_VERSION: ${{ inputs.bundle_version }}
+          BUNDLE_DIGEST: ${{ inputs.bundle_digest }}
+        run: |
+          set -euo pipefail
+          bun scripts/insights/verify-publication.ts \
+            --pointer "$RUNNER_TEMP/insights-pointer.json" \
+            --export "$RUNNER_TEMP/insights-export.json" \
+            --expected-dataset-commit "$DATASET_REVISION" \
+            --expected-bundle-version "$BUNDLE_VERSION" \
+            --expected-bundle-digest "$BUNDLE_DIGEST"
+
+      - name: Upload verified publication artifacts
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: insights-publication-${{ inputs.publication_id }}
+          path: |
+            ${{ runner.temp }}/insights-export.json
+            ${{ runner.temp }}/insights-pointer.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove protected inputs
+        if: always()
+        run: |
+          rm -rf "$GITHUB_WORKSPACE/.insights-publication"
