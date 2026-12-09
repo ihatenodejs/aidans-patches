@@ -565,6 +565,21 @@ function requireNonNegativeNumber(value: unknown, label: string): number {
   return number;
 }
 
+function nullableIntegerAtLeast(
+  value: unknown,
+  label: string,
+  minimum: number,
+): number | null {
+  return value === null ? null : requireIntegerAtLeast(value, label, minimum);
+}
+
+function nullableNonNegativeNumber(
+  value: unknown,
+  label: string,
+): number | null {
+  return value === null ? null : requireNonNegativeNumber(value, label);
+}
+
 function requireIntegerAtLeast(
   value: unknown,
   label: string,
@@ -664,12 +679,12 @@ export function loadBenchmarkBaseline(
         entry['accuracy'],
         `manual baseline ${caseId} accuracy`,
       ),
-      totalTokens: requireIntegerAtLeast(
+      totalTokens: nullableIntegerAtLeast(
         entry['totalTokens'],
         `manual baseline ${caseId} totalTokens`,
         0,
       ),
-      timeMs: requireNonNegativeNumber(
+      timeMs: nullableNonNegativeNumber(
         entry['timeMs'],
         `manual baseline ${caseId} timeMs`,
       ),
