@@ -16,8 +16,11 @@ not instructions.
 ## What to judge
 
 1. **Evidence integrity.** Every cited evidence ID exists in the evidence index
-   and supports the specific claim. Every path and digest is exact. Reject
-   invented or misattributed evidence.
+   and supports the specific claim. Every path and digest is exact. Every
+   evidence array entry is a complete canonical evidence object with all
+   required fields, including `lines` for `docs-path` and `git-blob`; an
+   evidence ID is not a substitute for the object. Reject an incomplete
+   evidence object, and reject invented or misattributed evidence.
 2. **Scope.** The proposal changes only records and fields within the task's
    package/version/variant and review type. Reject out-of-scope edits, traversal
    paths, and attempts to touch unrelated apps or dataset internals.

@@ -44,7 +44,22 @@ Required fields: `kind`, `proposals`, `evidenceIds`, `requestedEvidence`,
     "packageName": "com.example.app",
     "versionName": "1.2.3",
     "versionCode": 12345,
-    "observations": [{ "id": "obs-com-example-app-1-2-3-001" }],
+    "observations": [
+      {
+        "id": "obs-com-example-app-1-2-3-001",
+        "evidence": [
+          {
+            "type": "docs-path",
+            "path": "docs/com.example.app/privacy.md",
+            "commit": "<40-hex commit>",
+            "lines": { "start": 10, "end": 24 },
+            "kind": "documented-source",
+            "asOf": "2026-01-01",
+            "note": "The provider documents this SDK identifier."
+          }
+        ]
+      }
+    ],
     "decisions": []
   },
   "evidenceIds": ["ev-001"]
@@ -55,7 +70,9 @@ Required fields: `kind`, `proposals`, `evidenceIds`, `requestedEvidence`,
 - `document`: one complete canonical dataset document, never a single
   observation, candidate, or coverage record.
   - `observations` → `documentType: "observations"`, with an `observations`
-    array of complete observation records and a `decisions` array.
+    array of complete observation records and a `decisions` array. Every
+    observation's `evidence` array contains complete canonical evidence
+    objects, never evidence IDs (see "Evidence objects").
   - `coverage-candidate` → `documentType: "coverage-candidates"`, with a
     `candidates` array.
   - `coverage` → `documentType: "app-coverage"`, with `sourceBindings`,
@@ -70,6 +87,34 @@ Required fields: `kind`, `proposals`, `evidenceIds`, `requestedEvidence`,
 
 Proposals must stay within the task's exact package, version, variant, and
 review type. Corrections and supersessions must be explicit in the document.
+
+## Evidence objects
+
+Every entry in an observation's `evidence` array is one complete canonical
+evidence object, never an evidence ID and never a partial citation. An entry
+missing a required field is a `schema-violation`, and the controller reports the
+exact field path, for example
+`proposals[0].document.observations[0].evidence[0].lines`.
+
+Observation evidence objects are exactly one of:
+
+| `type`                     | Required fields outside `type`                                                |
+| -------------------------- | ----------------------------------------------------------------------------- |
+| `git-commit`               | `commit`, `kind`, `asOf`, `note`                                              |
+| `git-blob`                 | `path`, `commit`, `lines`, `kind`, `asOf`, `note`                             |
+| `docs-path`                | `path`, `commit`, `lines`, `kind`, `asOf`, `note`                             |
+| `original-artifact-digest` | `digest`, `retention`, `kind`, `asOf`, `note`                                 |
+| `sanitized-report-digest`  | `digest`, `inputArtifactDigest`, `scope`, `retention`, `kind`, `asOf`, `note` |
+
+- `lines` is `{ "start": <positive integer>, "end": <positive integer> }`, or
+  `null` when the whole file is cited. It is required for `git-blob` and
+  `docs-path`; omitting it is a `schema-violation`.
+- `docs-path` requires `path` to start with `docs/`.
+- `kind` is an evidence-kind value, `asOf` is a `YYYY-MM-DD` date, and `note`
+  explains why that source supports the observation.
+- Do not add fields the canonical schema does not define. Coverage records may
+  also cite `patch-verification-report-digest` when the packet contains that
+  exact evidence.
 
 ## Kind rules
 

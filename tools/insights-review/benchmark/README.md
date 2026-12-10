@@ -47,14 +47,15 @@ evidence ID for that revision in the case catalogue plus verified bytes.
 ### Reviewer decision candidates
 
 Each case carries a candidate `reviewerDecision` (`accept` for Adobe Reader and
-SidelineSwap, `reject` for Fizz), a
+SidelineSwap, `defer` for Fizz), a
 `reviewerDecisionStatus: "PENDING-HUMAN-CONFIRMATION"`, and a rationale. The
 accept candidates assume a reviewer fixture that is a fully supported
 documentary delta citing exactly the case's required evidence IDs; the Fizz
-fixture additionally asserts positive artifact descriptor presence, upgrading
-documentary evidence into artifact verification, so its candidate rejects the
-delta. These are candidates, not attested human verdicts, and reviewer-decision
-attestation remains unimplemented in the gate.
+fixture additionally asserts positive artifact descriptor presence, but the
+packet provides no artifact evidence source to confirm or refute it, so its
+candidate defers for the missing artifact evidence rather than rejecting a
+contradiction. These are candidates, not attested human verdicts, and
+reviewer-decision attestation remains unimplemented in the gate.
 
 ### Runner projection
 

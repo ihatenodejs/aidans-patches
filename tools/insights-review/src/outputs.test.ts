@@ -104,6 +104,35 @@ function validate(output: unknown): ValidatedOutput {
   return validateWorkerOutput(task, JSON.stringify(output), packet);
 }
 
+const canonicalDocsEvidence = {
+  type: 'docs-path',
+  path: 'docs/notes.md',
+  commit: 'a'.repeat(40),
+  lines: { start: 1, end: 3 },
+  kind: 'documented-source',
+  asOf: '2026-01-01',
+  note: 'documented source',
+};
+
+function observationsWithEvidence(
+  evidence: unknown[],
+): Record<string, unknown> {
+  return {
+    documentType: 'observations',
+    schemaVersion: 1,
+    packageName: 'com.example.app',
+    versionName: '1.0.0',
+    versionCode: 1,
+    observations: [
+      {
+        id: 'obs-com-example-app-1-0-0-001',
+        evidence,
+      },
+    ],
+    decisions: [],
+  };
+}
+
 describe('validateWorkerOutput', () => {
   test('accepts a valid minimal output', () => {
     const result = validate(validOutput());
@@ -161,6 +190,37 @@ describe('validateWorkerOutput', () => {
     expect(result.status).toBe('valid');
     expect(result.output?.proposals).toHaveLength(1);
     expect(document.observations).toHaveLength(2);
+  });
+
+  test('rejects observation evidence missing required canonical fields', () => {
+    const output = validOutput();
+    const incomplete: Record<string, unknown> = { ...canonicalDocsEvidence };
+    delete incomplete.lines;
+    output.proposals[0]!.document = observationsWithEvidence([incomplete]);
+    const result = validate(output);
+    expect(result.status).toBe('schema-violation');
+    expect(result.reasons[0]).toContain(
+      'proposals[0].document.observations[0].evidence[0].lines is required',
+    );
+  });
+
+  test('accepts complete canonical observation evidence objects', () => {
+    const output = validOutput();
+    output.proposals[0]!.document = observationsWithEvidence([
+      canonicalDocsEvidence,
+      { ...canonicalDocsEvidence, lines: null },
+    ]);
+    const result = validate(output);
+    expect(result.status).toBe('valid');
+  });
+
+  test('keeps evidence ID validation for complete canonical evidence', () => {
+    const output = validOutput();
+    output.proposals[0]!.document = observationsWithEvidence([
+      canonicalDocsEvidence,
+    ]);
+    output.proposals[0]!.evidenceIds = ['ev-404'];
+    expect(validate(output).status).toBe('invented-evidence');
   });
 
   test('accepts one observation per proposal when each document stays canonical', () => {

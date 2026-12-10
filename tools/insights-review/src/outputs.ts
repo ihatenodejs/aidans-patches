@@ -60,6 +60,23 @@ export const CANONICAL_DOCUMENT_SHAPE_RULE =
   'documentKind "coverage" requires documentType "app-coverage" and a document.coverage array. ' +
   'Group every record for the same package/version into a single proposal; never emit one proposal per record.';
 
+/**
+ * Complete canonical evidence-object shapes. An evidence array entry is the
+ * object itself, never an evidence ID, and a missing field such as `lines` is a
+ * schema violation. Both the extractor schema description and the reviewer
+ * prompt include this rule.
+ */
+export const CANONICAL_EVIDENCE_RULE =
+  'Every entry in an observation evidence array is one complete canonical evidence object, never an evidence ID and never a partial citation. ' +
+  'Allowed observation evidence objects: ' +
+  'git-commit {type:"git-commit", commit, kind, asOf, note}; ' +
+  'git-blob {type:"git-blob", path, commit, lines, kind, asOf, note}; ' +
+  'docs-path {type:"docs-path", path (must start with "docs/"), commit, lines, kind, asOf, note}; ' +
+  'original-artifact-digest {type:"original-artifact-digest", digest, retention, kind, asOf, note}; ' +
+  'sanitized-report-digest {type:"sanitized-report-digest", digest, inputArtifactDigest, scope, retention, kind, asOf, note}. ' +
+  'lines is required for git-blob and docs-path as {start, end} positive integers, or null when the whole file is cited. ' +
+  'kind is an evidenceKind value, asOf is YYYY-MM-DD, and note explains why the source supports the observation. Do not add fields the schema does not define.';
+
 const CANONICAL_DOCUMENT_FIELDS_RULE =
   'Observation records use the canonical fields: id, artifact, implementationId, category, party, presence, analysisScope, confidenceRationale, toolRevision, catalogRevision, observedAt, recordedAt, author, evidence, supersedes, scopeFingerprint. ' +
   'Coverage-candidate records use: id, packageName, targetVersion, patchId, optionPredicate, category, coverage, verification, scopeNote, evidence, author, recordedAt, bundleVersion, channel, metadataSha256, sourceRevision, closureFingerprint, supersedes. ' +
@@ -73,6 +90,7 @@ const CANONICAL_DOCUMENT_FIELDS_RULE =
 export const WORKER_OUTPUT_SCHEMA_DESCRIPTION = [
   CANONICAL_DOCUMENT_SHAPE_RULE,
   CANONICAL_DOCUMENT_FIELDS_RULE,
+  CANONICAL_EVIDENCE_RULE,
   'Observations document example with the canonical collection:',
   JSON.stringify({
     kind: 'observation-proposal',
@@ -199,6 +217,92 @@ function isUnsafePath(path: string): boolean {
     path.includes('\\') ||
     path.split('/').some((part) => part === '' || part === '.' || part === '..')
   );
+}
+
+/** Required fields per canonical observation evidence object, excluding `type`. */
+const OBSERVATION_EVIDENCE_FIELDS: Record<string, readonly string[]> = {
+  'git-commit': ['commit', 'kind', 'asOf', 'note'],
+  'git-blob': ['path', 'commit', 'lines', 'kind', 'asOf', 'note'],
+  'docs-path': ['path', 'commit', 'lines', 'kind', 'asOf', 'note'],
+  'original-artifact-digest': ['digest', 'retention', 'kind', 'asOf', 'note'],
+  'sanitized-report-digest': [
+    'digest',
+    'inputArtifactDigest',
+    'scope',
+    'retention',
+    'kind',
+    'asOf',
+    'note',
+  ],
+};
+
+/**
+ * Checks one observation evidence entry against the canonical evidence
+ * objects in `insights/schema/contract.schema.json`. Returns a concrete field
+ * path on failure; format-level checks stay with the canonical contract
+ * validator.
+ */
+function validateObservationEvidence(
+  value: unknown,
+  path: string,
+): string | null {
+  if (!isPlainObject(value)) {
+    return `${path} must be a canonical evidence object, not an ID or scalar`;
+  }
+  const type = value.type;
+  if (
+    typeof type !== 'string' ||
+    !Object.hasOwn(OBSERVATION_EVIDENCE_FIELDS, type)
+  ) {
+    return (
+      `${path}.type must be one of ${Object.keys(OBSERVATION_EVIDENCE_FIELDS).join(', ')}; ` +
+      `received ${JSON.stringify(type)}`
+    );
+  }
+  for (const field of OBSERVATION_EVIDENCE_FIELDS[type]!) {
+    if (!Object.hasOwn(value, field)) {
+      return `${path}.${field} is required for ${type} evidence`;
+    }
+  }
+  for (const field of ['path', 'commit', 'kind', 'asOf', 'note', 'digest']) {
+    if (field in value && typeof value[field] !== 'string') {
+      return `${path}.${field} must be a string`;
+    }
+  }
+  if (
+    'inputArtifactDigest' in value &&
+    typeof value.inputArtifactDigest !== 'string'
+  ) {
+    return `${path}.inputArtifactDigest must be a string`;
+  }
+  if ('scope' in value && typeof value.scope !== 'string') {
+    return `${path}.scope must be a string`;
+  }
+  if ('retention' in value && !isPlainObject(value.retention)) {
+    return `${path}.retention must be an object`;
+  }
+  if (
+    type === 'docs-path' &&
+    typeof value.path === 'string' &&
+    !value.path.startsWith('docs/')
+  ) {
+    return `${path}.path must start with "docs/" for docs-path evidence`;
+  }
+  const lines = value.lines;
+  if (lines !== undefined) {
+    if (lines !== null) {
+      if (
+        !isPlainObject(lines) ||
+        !Number.isInteger(lines.start) ||
+        !Number.isInteger(lines.end) ||
+        (lines.start as number) < 1 ||
+        (lines.end as number) < 1
+      ) {
+        return `${path}.lines must be {start, end} positive integers or null`;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -352,6 +456,38 @@ export function validateWorkerOutput(
         `proposals[${index}].document.${canonicalShape.collection} must be an array: ` +
           `document must be a canonical ${canonicalShape.documentType} document, not a single record`,
       );
+    }
+    if (proposal.documentKind === 'observations') {
+      const observations = proposal.document.observations as unknown[];
+      for (
+        let observationIndex = 0;
+        observationIndex < observations.length;
+        observationIndex += 1
+      ) {
+        const observation = observations[observationIndex];
+        if (!isPlainObject(observation) || !('evidence' in observation)) {
+          continue;
+        }
+        const evidence = observation.evidence;
+        const observationPath = `proposals[${index}].document.observations[${observationIndex}]`;
+        if (!Array.isArray(evidence)) {
+          return failure(
+            'schema-violation',
+            `${observationPath}.evidence must be an array of canonical evidence objects`,
+          );
+        }
+        for (
+          let evidenceIndex = 0;
+          evidenceIndex < evidence.length;
+          evidenceIndex += 1
+        ) {
+          const reason = validateObservationEvidence(
+            evidence[evidenceIndex],
+            `${observationPath}.evidence[${evidenceIndex}]`,
+          );
+          if (reason !== null) return failure('schema-violation', reason);
+        }
+      }
     }
     if (!isStringArray(proposal.evidenceIds)) {
       return failure(

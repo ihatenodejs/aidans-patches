@@ -811,11 +811,23 @@ describe('controller: review routing', () => {
       expect(provider.calls[0]!.outputSchemaDescription).toContain(
         '"observations"',
       );
+      expect(provider.calls[0]!.outputSchemaDescription).toContain(
+        'Every entry in an observation evidence array is one complete canonical evidence object',
+      );
+      expect(provider.calls[0]!.outputSchemaDescription).toContain(
+        'lines is required for git-blob and docs-path',
+      );
+      expect(provider.calls[0]!.instructions).toContain(
+        'missing a required canonical field',
+      );
       expect(provider.calls[0]!.instructions).toContain(
         'canonical dataset document',
       );
       expect(provider.calls[1]!.instructions).toContain(
         'documentType "observations"',
+      );
+      expect(provider.calls[1]!.instructions).toContain(
+        'Reject any proposal whose evidence objects are incomplete',
       );
       expect(provider.calls[1]!.instructions).toContain(
         'Never accept a bare observation object',
