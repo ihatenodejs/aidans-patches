@@ -1,0 +1,353 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "296b408ed90bb4f3629b6d28016cacc55ad7bc1260c9be8495a515cdec54db6a",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "1093fcfe77417b390cdcfda93a2d015d490c92d1c0443ad8f8f8eff96effa6bd"
+    },
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "366299ca06d43f377859e1c66a02e53f001991c940df8ab6863f6ce0f016d73d",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-009",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "681b47c0622b900b04e4865d7df7b06f2070f54648ce8d795b711803fa1ba41d"
+    },
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "81938595f1375e5da26c3f61fb4117c22470f413bdcf783e20a49107534bb112",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "34f3d994c8e80188aa6282e66863468e38aebb42712b98bab5396985f2a4479e"
+    },
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "8693a9ce4776b000772f7a156500f673ebeb457495a702b034555cb0ab6c14eb",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "27dc1386f4e394cfa42567129525461c5dd7d8d9050cae2d449d5d95b4bd4cb7"
+    },
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "885a3a794e415f871512bfda17e6c2d124454d03ff4e212eb64aa42c9e16f4e8",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "a1a8f8d6c606fd308718306c9cfad346738c4cd6635e5f049417ded370d8be54"
+    },
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "b78fcb209a739280ffcf28dc0afef687abe5d5b9c1bf97ec1963e561d3bd63f5",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "55191c5aa9853c951783b49cc6868a622dd9666160c6af5882b5b45315cf6fbb"
+    },
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "db6e51563869f57b828fb39a8645b0ab62b885be46f87b5ccedeb78a1a1d41d9",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-008",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "918d7a1ae68ec733f41299d19672e8aa00a3f567ec78ddc4de80d107d27a924b"
+    },
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "ddfe5b87f6d685be5e61ca1e1423394f0fe90dc27ac5005f510ce8025f6eceee",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "3c111d890a0a0860eba316485633d91c18db67db13b8fbe5b1540e8e499eac5a"
+    },
+    {
+      "decidedAt": "2026-12-10T16:02:06.059Z",
+      "disposition": "accepted",
+      "id": "ee1c9ba3abbf3cec1a9765e2a47dc61a7c7a3ff562870029271e22d9b759251b",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.72.0-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "a734c85152dfe6622bc86ee482245752e466a6582212293fa19e16da9e707e78"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Fizz architecture and version-specific tracking patch documentation: first-party client event pipeline.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation describes event batching and delivery to the Fizz backend and identifies version 1.72.0 targets. The architecture document also records version code 465123.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Describes first-party tracking and version-specific analytics targets.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents the first-party event pipeline and version 1.72.0 code 465123.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-001",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "1093fcfe77417b390cdcfda93a2d015d490c92d1c0443ad8f8f8eff96effa6bd",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz tracking patch documentation and 1.72.0 target table: Mixpanel product analytics.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation names Mixpanel analytics and maps its client and identity manager to version 1.72.0. No artifact or runtime test was supplied.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Names Mixpanel and identifies the 1.72.0 client and analytics identity targets.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-002",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "a734c85152dfe6622bc86ee482245752e466a6582212293fa19e16da9e707e78",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz tracking patch documentation and 1.72.0 target table: Airbridge attribution.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The documentation names Airbridge attribution and identifies a version-specific wrapper and stable SDK target; it does not establish runtime activity.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Airbridge attribution and the version 1.72.0 wrapper.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-003",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "3c111d890a0a0860eba316485633d91c18db67db13b8fbe5b1540e8e499eac5a",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz tracking patch documentation and 1.72.0 target table: Adjust attribution.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The documentation names Adjust attribution and identifies its SDK and version-specific wrapper. This is documented presence, not a runtime finding.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Adjust attribution and the version 1.72.0 wrapper.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "27dc1386f4e394cfa42567129525461c5dd7d8d9050cae2d449d5d95b4bd4cb7",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz tracking patch documentation and 1.72.0 target table: Google Advertising ID client and backend registration.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The documentation describes AdvertisingIdClient and an AAID registrar, including the 1.72.0 registrar target. It does not verify an identifier was obtained.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents the Google Advertising ID client and version-specific registration target.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "34f3d994c8e80188aa6282e66863468e38aebb42712b98bab5396985f2a4479e",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz tracking patch documentation and 1.72.0 target table: Sentry crash and performance reporting.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The documentation describes Sentry diagnostics and identifies its version 1.72.0 facade and initializer. No actual diagnostic transmission was observed.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Describes Sentry diagnostics and 1.72.0 initializer and facade targets.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "a1a8f8d6c606fd308718306c9cfad346738c4cd6635e5f049417ded370d8be54",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz tracking patch documentation: Google Play PairIP licensing and signature integrity client.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "integrity",
+      "confidenceRationale": "The documentation describes PairIP signature and license checks and states the SDK descriptor is stable across the supported versions.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents PairIP licensing and signature checks and its stable target for both supported versions.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "55191c5aa9853c951783b49cc6868a622dd9666160c6af5882b5b45315cf6fbb",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz tracking patch documentation and 1.72.0 target table: direct-message screenshot notification.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "other",
+      "confidenceRationale": "The documentation describes screenshot alerts to chat counterparts and maps the notification worker and upload method for version 1.72.0.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents screenshot alerts and version-specific worker and upload targets.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-008",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "918d7a1ae68ec733f41299d19672e8aa00a3f567ec78ddc4de80d107d27a924b",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz Remove Ads documentation: sponsored feed advertisements and marketplace listing cards.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The documentation describes Fizz feed advertising and gives version 1.72.0 item types. It does not identify an advertising SDK or establish an ad impression.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "8a9fb02713065dcbb36bff884bda84bc9aba5308",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents commercial advertisements and marketplace listing items with 1.72.0 targets.",
+          "path": "docs/fizz/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.72.0-009",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:00:52Z",
+      "scopeFingerprint": "681b47c0622b900b04e4865d7df7b06f2070f54648ce8d795b711803fa1ba41d",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.ashtoncofer.Buzz",
+  "schemaVersion": 1,
+  "versionCode": 465123,
+  "versionName": "1.72.0"
+}
