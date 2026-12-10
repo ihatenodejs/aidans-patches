@@ -174,7 +174,15 @@ function workerOutputObject(requiredIds: string[]) {
     proposals: [
       {
         documentKind: 'observations',
-        document: { documentType: 'observations', observations: [] },
+        document: {
+          documentType: 'observations',
+          schemaVersion: 1,
+          packageName: 'com.example.benchmark',
+          versionName: '1.0.0',
+          versionCode: null,
+          observations: [],
+          decisions: [],
+        },
         evidenceIds: [...requiredIds],
       },
     ],

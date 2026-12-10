@@ -88,6 +88,29 @@ Required fields: `kind`, `proposals`, `evidenceIds`, `requestedEvidence`,
 Proposals must stay within the task's exact package, version, variant, and
 review type. Corrections and supersessions must be explicit in the document.
 
+### Canonical contract constraints
+
+`insights/schema/contract.schema.json` is authoritative for every proposed
+document. The controller runs the same `validateDocument` that `apply` runs, so
+a document the dataset validator would reject is rejected here as a
+`schema-violation` and is never applied. These are the constraints workers miss
+most often; they are not the complete set:
+
+- `confidenceRationale` and `analysisScope` are canonical text: non-empty and
+  at most **500 characters**. A 501-character `confidenceRationale` is a
+  `schema-violation` naming the field.
+- Observation IDs follow `obs-<packageSlug>-<versionSlug>-<sequence>` for the
+  document's package and version, for example
+  `obs-com-example-app-1.2.3-001`; the sequence is a zero-padded number with at
+  least three digits.
+- `scopeFingerprint` is the canonical fingerprint of the observation content
+  excluding `scopeFingerprint`; review decisions must reference that exact
+  fingerprint.
+- Every record carries every required canonical field and no field the schema
+  does not define.
+- Empty `observations`, `candidates`, or `coverage` arrays are allowed only
+  when the rest of the document is canonically complete.
+
 ## Evidence objects
 
 Every entry in an observation's `evidence` array is one complete canonical
@@ -163,7 +186,9 @@ The controller records one status per output:
 
 - `valid` — usable proposal.
 - `invalid-json` — not parseable JSON.
-- `schema-violation` — wrong shape, kind, type, or extra fields.
+- `schema-violation` — wrong shape, kind, type, or extra fields, or a document
+  that fails the canonical contract validator (including length and fingerprint
+  constraints).
 - `invented-evidence` — evidence ID or digest absent from the packet.
 - `invented-path` — referenced path absent from the packet or unsafe.
 - `out-of-scope-edit` — proposal touches records outside the task scope.

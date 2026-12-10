@@ -342,7 +342,19 @@ function completed(
 function proposalOutput(evidenceGroups: string[][]): string {
   const proposals = evidenceGroups.map((evidenceIds) => ({
     documentKind: 'observations',
-    document: { documentType: 'observations', observations: [] },
+    // Canonical observations document: `validateWorkerOutput` runs the dataset
+    // validator, so a bare or partial document would now be rejected before
+    // the benchmark can score its proposals. Scoring reads `evidenceIds`, not
+    // the synthetic observations.
+    document: {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.benchmark',
+      versionName: '1.0.0',
+      versionCode: null,
+      observations: [],
+      decisions: [],
+    },
     evidenceIds,
   }));
   return JSON.stringify({
@@ -2506,24 +2518,23 @@ describe('scoped adjudication partition', () => {
     const clock = new ManualClock();
     const outOfScopeOutput = (fixture: CaseFixture): string => {
       const groups = findingsFor(fixture);
+      const document = {
+        documentType: 'observations',
+        schemaVersion: 1,
+        packageName: 'com.example.benchmark',
+        versionName: '1.0.0',
+        versionCode: null,
+        observations: [],
+        decisions: [],
+      };
       const proposals: unknown[] = groups.map((evidenceIds) => ({
         documentKind: 'observations',
-        document: { documentType: 'observations', observations: [] },
+        document,
         evidenceIds,
       }));
       proposals.push({
         documentKind: 'observations',
-        document: {
-          documentType: 'observations',
-          observations: [
-            {
-              id: 'claim-out-of-scope',
-              statement:
-                'An additional documented observation outside the scoped claims.',
-              claimClass: 'documented-component-facts',
-            },
-          ],
-        },
+        document,
         evidenceIds: [...groups[0]!],
       });
       return JSON.stringify({
