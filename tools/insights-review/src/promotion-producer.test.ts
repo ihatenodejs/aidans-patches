@@ -235,7 +235,45 @@ function fakeOmpProvider(): ReviewProvider {
   const fake = createFakeProvider();
   return {
     kind: 'omp',
-    run: (request) => fake.run(request),
+    async run(request) {
+      const result = await fake.run(request);
+      if (request.role === 'reviewer') return result;
+      const packet = JSON.parse(request.envelope.packetJson) as {
+        evidenceIndex?: { id?: string }[];
+      };
+      const evidenceId = packet.evidenceIndex?.[0]?.id ?? 'ev-001';
+      const targetMatch = /for the frozen target \S+ (\S+)/.exec(
+        request.instructions,
+      );
+      const targetVersion = (targetMatch?.[1] ?? '1.0').replace(/\.$/, '');
+      const packageMatch = /for the frozen target (\S+) /.exec(
+        request.instructions,
+      );
+      const packageName = packageMatch?.[1] ?? 'com.example.app';
+      return {
+        ...result,
+        rawOutput: JSON.stringify({
+          kind: 'coverage-proposal',
+          proposals: [
+            {
+              documentKind: 'coverage-candidate',
+              document: {
+                documentType: 'coverage-candidates',
+                schemaVersion: 1,
+                packageName,
+                candidates: [],
+              },
+              evidenceIds: [evidenceId],
+            },
+          ],
+          evidenceIds: [evidenceId],
+          requestedEvidence: [],
+          uncertainty: { level: 'low', reasons: ['fixture'] },
+          noImpactReason: null,
+          notes: null,
+        }),
+      };
+    },
     dispose: () => fake.dispose(),
   };
 }
@@ -248,9 +286,22 @@ function substantiveOmpProvider(): ReviewProvider {
       const result = await fake.run(request);
       if (request.role === 'reviewer') return result;
       const packet = JSON.parse(request.envelope.packetJson) as {
-        evidenceIndex?: { id?: string }[];
+        evidenceIndex?: {
+          id?: string;
+          path?: string;
+          revision?: string | null;
+        }[];
       };
       const evidenceId = packet.evidenceIndex?.[0]?.id ?? 'ev-001';
+      const evidencePath =
+        packet.evidenceIndex?.[0]?.path ?? 'patches/src/main/kotlin/App.kt';
+      const evidenceRevision =
+        packet.evidenceIndex?.[0]?.revision ??
+        '0000000000000000000000000000000000000000';
+      const targetMatch = /for the frozen target \S+ (\S+)/.exec(
+        request.instructions,
+      );
+      const targetVersion = (targetMatch?.[1] ?? '1.0').replace(/\.$/, '');
       return {
         ...result,
         rawOutput: JSON.stringify({
@@ -259,8 +310,41 @@ function substantiveOmpProvider(): ReviewProvider {
             {
               documentKind: 'coverage-candidate',
               document: {
-                documentType: 'coverage-candidate',
-                candidates: [{ id: 'fixture-candidate' }],
+                documentType: 'coverage-candidates',
+                schemaVersion: 1,
+                packageName: 'com.example.app',
+                candidates: [
+                  {
+                    id: 'cand-com-example-app-001',
+                    packageName: 'com.example.app',
+                    targetVersion,
+                    patchId: 'Example',
+                    category: 'analytics',
+                    coverage: 'targeted',
+                    verification: 'documented',
+                    author: 'fixture',
+                    recordedAt: '2026-12-10T00:00:00Z',
+                    bundleVersion: null,
+                    channel: null,
+                    closureFingerprint: null,
+                    metadataSha256: null,
+                    sourceRevision: null,
+                    optionPredicate: null,
+                    scopeNote: 'Synthetic fixture candidate.',
+                    supersedes: [],
+                    evidence: [
+                      {
+                        type: 'git-blob',
+                        path: evidencePath,
+                        commit: evidenceRevision,
+                        lines: { start: 1, end: 1 },
+                        kind: 'git-history',
+                        asOf: '2026-12-10',
+                        note: 'Synthetic fixture evidence.',
+                      },
+                    ],
+                  },
+                ],
               },
               evidenceIds: [evidenceId],
             },

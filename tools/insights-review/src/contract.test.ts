@@ -127,17 +127,17 @@ writeJson('insights/registry/taxonomy.json', {
 });
 writeText('docs/example/architecture.md', 'architecture v1\n');
 writeJson(
-  'insights/apps/com.example.alpha/1-0-0/observations.json',
+  'insights/apps/com.example.alpha/1.0.0/observations.json',
   observations('com.example.alpha', '1.0.0', 1),
 );
 const metadataA = 'a'.repeat(64);
 const metadataB = 'b'.repeat(64);
 writeJson(
-  'insights/apps/com.example.gamma/1-0-0/observations.json',
+  'insights/apps/com.example.gamma/1.0.0/observations.json',
   observations('com.example.gamma', '1.0.0', 1, { metadataSha256: metadataA }),
 );
 writeJson(
-  'insights/apps/com.example.delta/1-0-0/observations.json',
+  'insights/apps/com.example.delta/1.0.0/observations.json',
   observations('com.example.delta', '1.0.0', 1),
 );
 writeJson('patches-list.json', {
@@ -160,7 +160,7 @@ const base = git(['rev-parse', 'HEAD']);
 // registry all change between base and head.
 writeText('docs/example/architecture.md', 'architecture v2\n');
 writeJson(
-  'insights/apps/com.example.alpha/1-0-0/observations.json',
+  'insights/apps/com.example.alpha/1.0.0/observations.json',
   observations('com.example.alpha', '1.0.0', 2),
 );
 writeJson('insights/registry/providers.json', {
@@ -179,7 +179,7 @@ const head = git(['rev-parse', 'HEAD']);
 // Git history would produce digest mismatches for pinned inputs.
 writeText('docs/example/architecture.md', 'architecture v3 worktree\n');
 writeJson(
-  'insights/apps/com.example.alpha/1-0-0/observations.json',
+  'insights/apps/com.example.alpha/1.0.0/observations.json',
   observations('com.example.alpha', '1.0.0', 3),
 );
 
@@ -388,7 +388,7 @@ describe('discovery to evidence packet contract', () => {
     );
     expect(priorInput).toBeDefined();
     expect(priorInput!.path).toBe(
-      'insights/apps/com.example.gamma/1-0-0/observations.json',
+      'insights/apps/com.example.gamma/1.0.0/observations.json',
     );
     expect(priorInput!.revision).toBeNull();
 
@@ -398,7 +398,7 @@ describe('discovery to evidence packet contract', () => {
     );
     expect(priorEntry).toBeDefined();
     expect(priorEntry!.path).toBe(
-      'apps/com.example.gamma/1-0-0/observations.json',
+      'apps/com.example.gamma/1.0.0/observations.json',
     );
     expect(priorEntry!.revision).toBeNull();
     expect(worktreePacket.priorAccepted!.documents).toHaveLength(1);
@@ -423,7 +423,7 @@ describe('discovery to evidence packet contract', () => {
         entry.kind === 'docs-snapshot' &&
         entry.revision === head &&
         entry.path ===
-          'insights/apps/com.example.alpha/1-0-0/observations.json',
+          'insights/apps/com.example.alpha/1.0.0/observations.json',
     );
     expect(pinned).toBeDefined();
     const content = correctionPacket.sourceSnapshots.find(
