@@ -1,0 +1,122 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:30:52.389Z",
+      "disposition": "accepted",
+      "id": "c32c87ea5a22e968900d042a1808b1b12398d72a4123569dfb6c120447fb07e8",
+      "previousDecision": null,
+      "recordId": "obs-com-bigduckgames-flow-6.0-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "6d37beed984ead5dd9759362fbe0fe315aa13a17c5932514e04c340b57de8a6e"
+    },
+    {
+      "decidedAt": "2026-12-10T16:30:52.389Z",
+      "disposition": "accepted",
+      "id": "d50f5b035580d7b885231dfe6ca73f37383d13aeb37040426d2d938a24eaf763",
+      "previousDecision": null,
+      "recordId": "obs-com-bigduckgames-flow-6.0-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "cedd0c702bc39d6ea8737a8bfa6eabd965c24e498c57f7d55dcd083059075033"
+    },
+    {
+      "decidedAt": "2026-12-10T16:30:52.389Z",
+      "disposition": "accepted",
+      "id": "f385991038696fb45b3cfe150545c9b5596ff2f468d854c388e089b8604bce81",
+      "previousDecision": null,
+      "recordId": "obs-com-bigduckgames-flow-6.0-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "614835e5bdce679d630bd2f44fcee876f5dd68c24a5e9f2fe34be5205ee7998a"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Flow Free 6.0 architecture documentation, tracking section and documented version identity; no original artifact was inspected.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation describes Firebase Analytics event and user-property calls, Firebase initialization, and enabled analytics collection for the analyzed version.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "34bf79c50ab53ad3e6ed260d23f0d1348a510888",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies package, version and version code and documents the Firebase Analytics integration and collection setting.",
+          "path": "docs/flow-free/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-bigduckgames-flow-6.0-001",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:17Z",
+      "scopeFingerprint": "614835e5bdce679d630bd2f44fcee876f5dd68c24a5e9f2fe34be5205ee7998a",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Flow Free 6.0 architecture documentation, tracking section and documented version identity; no original artifact was inspected.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The documentation describes Firebase Crashlytics initialization and the app's crash logs, non-fatal exception and custom-key bridge.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "34bf79c50ab53ad3e6ed260d23f0d1348a510888",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies package, version and version code and documents the Firebase Crashlytics integration.",
+          "path": "docs/flow-free/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-bigduckgames-flow-6.0-002",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:17Z",
+      "scopeFingerprint": "cedd0c702bc39d6ea8737a8bfa6eabd965c24e498c57f7d55dcd083059075033",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Flow Free 6.0 architecture documentation, advertising architecture and documented version identity; no original artifact was inspected.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The documentation describes AppLovin MAX mediation, multiple advertising adapters, ad managers and advertising SDK initialization providers. No matching advertising implementation is present in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "34bf79c50ab53ad3e6ed260d23f0d1348a510888",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies package, version and version code and documents AppLovin MAX mediation and its advertising SDK adapters and providers.",
+          "path": "docs/flow-free/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-bigduckgames-flow-6.0-003",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:17Z",
+      "scopeFingerprint": "6d37beed984ead5dd9759362fbe0fe315aa13a17c5932514e04c340b57de8a6e",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.bigduckgames.flow",
+  "schemaVersion": 1,
+  "versionCode": 60001,
+  "versionName": "6.0"
+}
