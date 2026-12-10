@@ -15,9 +15,7 @@ a tooling-only no-impact candidate can refresh without provider work.
 Canonical policy is in [`../insights/AGENTS.md`](../insights/AGENTS.md) and
 [`../.github/AGENTS.md`](../.github/AGENTS.md); proposed repository protections
 are in [`insights-ci-governance.md`](insights-ci-governance.md). Plans
-[07](../plans/07-review-engine-scheduler.md),
-[12](../plans/12-ci-and-release-integration.md) and
-[17](../plans/17-review-engine-deployment.md) define the intended behavior.
+07, 12 and 17 define the intended behavior.
 
 ## Implemented modules
 

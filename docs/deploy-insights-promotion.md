@@ -14,7 +14,7 @@ The service performs no inference. Production OMP execution remains
 Canonical behavior and configuration are in
 [`insights-promotion.md`](insights-promotion.md). The deployment objective and
 acceptance criteria are in
-[plan 17](../plans/17-review-engine-deployment.md). Proposed repository
+plan 17. Proposed repository
 protections are in [`insights-ci-governance.md`](insights-ci-governance.md).
 
 ## What is in the templates

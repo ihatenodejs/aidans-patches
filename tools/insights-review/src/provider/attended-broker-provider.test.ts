@@ -589,8 +589,10 @@ describe('attended broker provider', () => {
   });
 
   test('a fake Unix broker sees only the socket request, never the credential', async () => {
+    const brokerDirectory = join(root, 'broker');
+    mkdirSync(brokerDirectory, { recursive: true });
     const socketPath = join(
-      root,
+      brokerDirectory,
       `fake-broker-${crypto.randomUUID().slice(0, 8)}.sock`,
     );
     let brokerRequests = 0;

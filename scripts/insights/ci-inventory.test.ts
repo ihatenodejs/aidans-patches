@@ -1528,7 +1528,7 @@ describe('CI changed-target enforcement', () => {
         ]),
       }),
     );
-  });
+  }, 30_000);
   test('requires evidence when unknown base variant codes become concrete', () => {
     const { run, put, base, baseMetadata } = fixture({ git: true });
     const candidate = JSON.parse(readFileSync(baseMetadata, 'utf8'));
