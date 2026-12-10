@@ -9,7 +9,9 @@
 // evidence packets, evidence citations (full commit + SHA-256), independently
 // authored manual ground truth, manual baseline, thresholds, provenance and
 // operator approval. The runner never reads Git, the dataset, the clock
-// directly, or the network, and never retries or disposes the provider.
+// directly, or the network, and never disposes the provider. The only retry is
+// one bounded, same-provider schema correction after a concrete validator
+// violation; policy failures and provider errors are never retried.
 //
 // Accuracy is measured against explicit manual ground truth findings, but only
 // through an independently supplied manual adjudication of the exact provider
@@ -41,8 +43,8 @@
 // `evaluateBenchmarkReport`, but a few contract gaps remain (see
 // `BenchmarkRunResult.limitations`): the report schema has no field for manual
 // ground-truth statements, per-finding adjudication, or provider cache/reasoning
-// tokens, and `attempts` is always one per case because this runner performs no
-// retries.
+// tokens, and `attempts` is always one per case because the single schema
+// correction is not a new attempt.
 
 import {
   BENCHMARK_CASE_IDS,
@@ -73,7 +75,10 @@ import {
 import { redactDiagnostic } from './provider/omp';
 import { sliceLines } from './evidence';
 import { commitExists, readBlobAt } from './git';
-import { parseReviewDecision } from './controller';
+import {
+  parseReviewDecision,
+  schemaCorrectionInstructions,
+} from './controller';
 import { assertDatasetRelativePath, isPlainObject, sha256Hex } from './paths';
 import { canonicalJson } from './publisher';
 import type {
@@ -300,6 +305,13 @@ export interface BenchmarkRunInput {
   }>;
 }
 
+/**
+ * Collection replay already contains the collapsed correction outcome, so it
+ * must not issue a fresh correction (that would consume another case's
+ * recorded result). The set is internal and never serialized.
+ */
+const REPLAY_INPUTS = new WeakSet<BenchmarkRunInput>();
+
 export interface BenchmarkCaseRun {
   caseId: BenchmarkCaseId;
   providerStatus: string | null;
@@ -337,7 +349,7 @@ const LIMITATIONS: readonly string[] = [
   'The benchmark report schema has no ground-truth or adjudication field; manual statements and per-finding verdicts are not persisted in the report.',
   'Report totalTokens preserves the provider aggregate (including cache and reasoning buckets where billed), but the report cannot break those buckets out; raw usage is retained only in case usage.',
   'Per-case timeMs is monotonic elapsed time around provider.run; collection also includes result snapshot serialization. Packet construction and report evaluation are excluded.',
-  'Each case/member pair is attempted exactly once; attempts is always 1 and no retry/backoff policy is applied.',
+  'Each case/member pair receives at most one bounded same-provider schema correction; attempts is always 1 and no general retry/backoff policy is applied.',
   'Operator approval is passed through and structurally checked but cannot be independently authenticated here.',
   'Reviewer decision attestation is not implemented; the unattended gate remains closed.',
   'Proposal attribution and semantic verdicts are self-reported; the runner counts unattributed proposals but cannot authenticate those judgments.',
@@ -1672,6 +1684,91 @@ function readUsage(value: unknown): StrictProviderUsage | null {
   };
 }
 
+/**
+ * Sum the billed buckets of a first attempt and its single correction. Cache
+ * buckets remain subsets of the summed prompt tokens; they are never added to
+ * `inputTokens` or `totalTokens`.
+ */
+function mergeUsage(
+  first: UsageRecord | null,
+  second: UsageRecord | null,
+): UsageRecord | null {
+  if (first === null) return second;
+  if (second === null) return first;
+  const number = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  const costUsd =
+    first.costUsd !== null &&
+    second.costUsd !== null &&
+    !first.costUnknown &&
+    !second.costUnknown
+      ? first.costUsd + second.costUsd
+      : null;
+  const completeness =
+    first.completeness === 'lower-bound' ||
+    second.completeness === 'lower-bound'
+      ? 'lower-bound'
+      : first.completeness === 'complete' && second.completeness === 'complete'
+        ? 'complete'
+        : undefined;
+  return {
+    requests: number(first.requests) + number(second.requests),
+    inputTokens: number(first.inputTokens) + number(second.inputTokens),
+    outputTokens: number(first.outputTokens) + number(second.outputTokens),
+    cacheReadTokens:
+      number(first.cacheReadTokens) + number(second.cacheReadTokens),
+    cacheWriteTokens:
+      number(first.cacheWriteTokens) + number(second.cacheWriteTokens),
+    reasoningTokens:
+      number(first.reasoningTokens) + number(second.reasoningTokens),
+    totalTokens: number(first.totalTokens) + number(second.totalTokens),
+    toolCalls: number(first.toolCalls) + number(second.toolCalls),
+    costUsd,
+    costUnknown: costUsd === null,
+    ...(completeness === undefined ? {} : { completeness }),
+  };
+}
+
+interface UsageTotals {
+  requests: number;
+  toolCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+function accountAttemptUsage(
+  result: ProviderJobResult | null,
+  limits: ProviderLimits,
+  totals: UsageTotals,
+  failureReasons: string[],
+): void {
+  if (!isPlainObject(result)) return;
+  const usage = readUsage(result.usage);
+  if (!usage) {
+    failureReasons.push('provider usage was missing or invalid');
+    return;
+  }
+  totals.requests += usage.requests;
+  totals.toolCalls += usage.toolCalls;
+  totals.inputTokens += usage.inputTokens;
+  totals.outputTokens += usage.outputTokens;
+  totals.totalTokens += usage.totalTokens;
+  if (
+    limits.maxOutputTokens !== null &&
+    usage.outputTokens > limits.maxOutputTokens
+  ) {
+    failureReasons.push('provider exceeded output-token limit');
+  }
+  if (
+    limits.maxOutputTokens !== null &&
+    isPlainObject(result.usage) &&
+    result.usage.completeness === 'lower-bound'
+  ) {
+    failureReasons.push('provider output-token usage is incomplete');
+  }
+}
+
 interface ResolvedIdentity {
   selector: string;
   modelId: string;
@@ -1888,6 +1985,13 @@ function measureClaims(
   };
 }
 
+interface SchemaCorrectionAttempt {
+  priorResult: ProviderJobResult | null;
+  priorReasons: string[];
+  result: ProviderJobResult | null;
+  thrown: string | null;
+}
+
 function executeCase(
   spec: (typeof BENCHMARK_CASES)[number],
   caseInput: BenchmarkCaseRunInput,
@@ -1895,6 +1999,7 @@ function executeCase(
   adjudication: BenchmarkCaseAdjudication | undefined,
   result: ProviderJobResult | null,
   thrown: string | null,
+  correction: SchemaCorrectionAttempt | null,
   elapsedMs: number,
   providerKind: 'fake' | 'omp',
   inputRole: BenchmarkRunnerRole,
@@ -1909,13 +2014,36 @@ function executeCase(
     decision: 'accept' | 'reject' | 'defer';
     reasons: string[];
   } | null = null;
-  let usage: UsageRecord | null = null;
-  let usageMeasured: StrictProviderUsage | null = null;
   let resolved: ResolvedIdentity = {
     selector: '',
     modelId: '',
     usedFallback: false,
   };
+
+  // Every provider call is billed and must stay under the same per-attempt
+  // limits; a correction never widens or resets them.
+  const totals: UsageTotals = {
+    requests: 0,
+    toolCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+  };
+  if (correction !== null) {
+    accountAttemptUsage(correction.priorResult, limits, totals, failureReasons);
+  }
+  accountAttemptUsage(result, limits, totals, failureReasons);
+  if (totals.requests > limits.maxRequests) {
+    failureReasons.push('provider exceeded request limit');
+  }
+  if (totals.toolCalls > limits.maxToolCalls) {
+    failureReasons.push('provider exceeded tool-call limit');
+  }
+  const usage = correction
+    ? mergeUsage(correction.priorResult?.usage ?? null, result?.usage ?? null)
+    : isPlainObject(result?.usage)
+      ? (result.usage as unknown as UsageRecord)
+      : null;
 
   if (thrown !== null) {
     failureReasons.push(PROVIDER_THROWN);
@@ -1938,33 +2066,6 @@ function executeCase(
     if (typeof result.rawOutput !== 'string') {
       failureReasons.push('provider returned no raw output');
     }
-    usage = isPlainObject(result.usage)
-      ? (result.usage as unknown as UsageRecord)
-      : null;
-    usageMeasured = readUsage(result.usage);
-    if (!usageMeasured) {
-      failureReasons.push('provider usage was missing or invalid');
-    }
-    if (usageMeasured) {
-      if (usageMeasured.requests > limits.maxRequests) {
-        failureReasons.push('provider exceeded request limit');
-      }
-      if (usageMeasured.toolCalls > limits.maxToolCalls) {
-        failureReasons.push('provider exceeded tool-call limit');
-      }
-      if (
-        limits.maxOutputTokens !== null &&
-        usageMeasured.outputTokens > limits.maxOutputTokens
-      ) {
-        failureReasons.push('provider exceeded output-token limit');
-      }
-      if (
-        limits.maxOutputTokens !== null &&
-        usage?.completeness === 'lower-bound'
-      ) {
-        failureReasons.push('provider output-token usage is incomplete');
-      }
-    }
     resolved = readResolvedIdentity(
       result.resolvedModel,
       inputRole,
@@ -1983,11 +2084,18 @@ function executeCase(
       );
       validationStatus = validated.status;
       if (validated.status !== 'valid' || !validated.output) {
-        failureReasons.push(`output ${validated.status}`);
+        failureReasons.push(
+          `output ${validated.status}: ${validated.reasons.join('; ')}`,
+        );
       } else {
         output = validated.output;
       }
     }
+  }
+  if (correction !== null && output === null) {
+    failureReasons.push(
+      `first attempt output schema-violation: ${correction.priorReasons.join('; ')}`,
+    );
   }
 
   let measured: {
@@ -2048,9 +2156,9 @@ function executeCase(
   if (elapsedMs > limits.wallTimeMs) {
     failureReasons.push('provider exceeded wall-time limit');
   }
-  const inputTokens = usageMeasured?.inputTokens ?? 0;
-  const outputTokens = usageMeasured?.outputTokens ?? 0;
-  const totalTokens = usageMeasured?.totalTokens ?? 0;
+  const inputTokens = totals.inputTokens;
+  const outputTokens = totals.outputTokens;
+  const totalTokens = totals.totalTokens;
   const metrics: BenchmarkCaseMetrics = {
     accuracy: measured.accuracy,
     inputTokens,
@@ -2242,6 +2350,58 @@ export async function runBenchmark(
       } catch {
         thrown = PROVIDER_THROWN;
       }
+
+      // A concrete schema violation gets one bounded correction from the same
+      // provider. Policy failures (evidence, paths, scope) are never retried.
+      let correction: SchemaCorrectionAttempt | null = null;
+      if (
+        thrown === null &&
+        !REPLAY_INPUTS.has(input) &&
+        member.role !== 'reviewer' &&
+        isPlainObject(result) &&
+        result.status === 'completed' &&
+        result.terminal === true &&
+        result.error === null &&
+        typeof result.rawOutput === 'string'
+      ) {
+        const priorUsage = readUsage(result.usage);
+        const headroom =
+          priorUsage !== null &&
+          priorUsage.requests < request.limits.maxRequests &&
+          (request.limits.maxToolCalls === 0 ||
+            priorUsage.toolCalls < request.limits.maxToolCalls);
+        if (headroom) {
+          const priorValidation = validateWorkerOutput(
+            task,
+            result.rawOutput,
+            caseInput.packet,
+          );
+          if (priorValidation.status === 'schema-violation') {
+            let correctedResult: ProviderJobResult | null = null;
+            let correctedThrown: string | null = null;
+            try {
+              correctedResult = snapshotProviderResult(
+                await member.provider.run({
+                  ...request,
+                  instructions: `${request.instructions}\n\n${schemaCorrectionInstructions(
+                    result.rawOutput,
+                    priorValidation.reasons,
+                  )}`,
+                }),
+              );
+            } catch {
+              correctedThrown = PROVIDER_THROWN;
+            }
+            correction = {
+              priorResult: result,
+              priorReasons: priorValidation.reasons,
+              result: correctedResult,
+              thrown: correctedThrown,
+            };
+          }
+        }
+      }
+
       const endMs = readClock(input.clock);
       if (endMs === null) {
         return failureResult([`BENCHMARK_CLOCK_INVALID:${spec.id}`], runs);
@@ -2258,8 +2418,9 @@ export async function runBenchmark(
         caseInput,
         groundTruth,
         adjudicationCases.get(spec.id),
-        result,
-        thrown,
+        correction ? correction.result : result,
+        correction ? correction.thrown : thrown,
+        correction,
         endMs - startMs,
         providerKind,
         member.role,
@@ -2557,17 +2718,31 @@ export async function collectBenchmark(
     outputs: [],
   };
   let oversizedOutput = false;
+  const caseIdByPacketId = new Map(
+    cleanInput.cases.map((entry) => [entry.packet.packetId, entry.caseId]),
+  );
   const wrap = (
     provider: ReviewProvider,
     role: BenchmarkRunnerRole,
     selector: string | null,
   ): ReviewProvider => {
-    let index = 0;
+    const record = (entry: BenchmarkCollection['outputs'][number]): void => {
+      // A schema correction calls the same case twice; the later attempt is the
+      // measured output and replaces the first, keeping one entry per case.
+      const index = collection.outputs.findIndex(
+        (output) =>
+          output.caseId === entry.caseId &&
+          output.role === entry.role &&
+          output.selector === entry.selector,
+      );
+      if (index >= 0) collection.outputs[index] = entry;
+      else collection.outputs.push(entry);
+    };
     return {
       kind: provider.kind,
       dispose: async () => {},
       run: async (request) => {
-        const caseId = BENCHMARK_CASE_IDS[index++];
+        const caseId = caseIdByPacketId.get(request.envelope.packetId);
         if (!caseId) throw new Error('unexpected benchmark collection request');
         try {
           const result = await provider.run(request);
@@ -2581,7 +2756,21 @@ export async function collectBenchmark(
           // Snapshot immediately: providers may reuse and mutate result objects.
           const snapshot = snapshotProviderResult(result);
           if (snapshot?.error === OUTPUT_TOO_LARGE) oversizedOutput = true;
-          collection.outputs.push({
+          const prior = collection.outputs.find(
+            (output) =>
+              output.caseId === caseId &&
+              output.role === role &&
+              output.selector === selector,
+          );
+          if (prior?.result && snapshot) {
+            // A correction is the second call for this case; the artifact keeps
+            // the measured reply but bills both calls.
+            snapshot.usage = mergeUsage(
+              prior.result.usage,
+              snapshot.usage,
+            ) as UsageRecord;
+          }
+          record({
             caseId,
             role,
             selector,
@@ -2595,7 +2784,7 @@ export async function collectBenchmark(
           });
           return snapshot as ProviderJobResult;
         } catch {
-          collection.outputs.push({
+          record({
             caseId,
             role,
             selector,
@@ -2822,6 +3011,7 @@ export async function finalizeBenchmark(
       adjudication: adjudications[index],
     })),
   };
+  REPLAY_INPUTS.add(replayInput);
   return runBenchmark(replayInput);
 }
 

@@ -374,6 +374,20 @@ function findingsFor(fixture: CaseFixture): string[][] {
   ]);
 }
 
+function noncanonicalOutput(): string {
+  return JSON.stringify({
+    kind: 'observation-proposal',
+    proposals: [
+      { documentKind: 'observations', document: {}, evidenceIds: [] },
+    ],
+    evidenceIds: [],
+    requestedEvidence: [],
+    uncertainty: { level: 'low', reasons: [] },
+    noImpactReason: null,
+    notes: null,
+  });
+}
+
 test('ordinary benchmark rejects a null output ceiling before provider execution', async () => {
   let calls = 0;
   const provider = createFakeProvider({
@@ -1141,6 +1155,49 @@ describe('benchmark collection and finalization', () => {
       );
       expect(unknown.reasons).toContain('BENCHMARK_COLLECTION_INVALID');
     }
+  });
+
+  test('collects one corrected output per case and replays without recorrecting', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(1);
+        const fixture = fixtureFor(request);
+        if (!request.instructions.includes('SCHEMA CORRECTION')) {
+          return completed(noncanonicalOutput(), 10, 5, request.role);
+        }
+        return completed(
+          proposalOutput(findingsFor(fixture)),
+          20,
+          6,
+          request.role,
+        );
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2 };
+    const collected = await collectBenchmark(input);
+    expect(collected.collectionJson).not.toBeNull();
+    const artifact = JSON.parse(collected.collectionJson!);
+    expect(artifact.outputs).toHaveLength(BENCHMARK_CASE_IDS.length);
+    const adjudication = bindAdjudication(artifact);
+    const finalized = await finalizeBenchmark(
+      input,
+      collected.collectionJson!,
+      [adjudication],
+    );
+    expect(finalized.ok).toBe(true);
+    for (const run of finalized.cases) {
+      expect(run.usage).toMatchObject({
+        requests: 2,
+        inputTokens: 30,
+        outputTokens: 11,
+        totalTokens: 41,
+      });
+    }
+    expect(calls).toBe(BENCHMARK_CASE_IDS.length * 2);
   });
 });
 
@@ -2345,6 +2402,164 @@ describe('runBenchmark', () => {
       'BENCHMARK_SELECTOR_UNMEASURED:test/reviewer',
     );
     expect(result.cases).toHaveLength(3);
+  });
+
+  test('issues one bounded schema correction and accounts both usages', async () => {
+    const clock = new ManualClock();
+    const requests: ProviderJobRequest[] = [];
+    const provider = createFakeProvider({
+      script: (request) => {
+        requests.push(request);
+        const fixture = fixtureFor(request);
+        clock.advance(5);
+        if (!request.instructions.includes('SCHEMA CORRECTION')) {
+          return completed(noncanonicalOutput(), 10, 5, request.role);
+        }
+        expect(request.instructions).toContain('PRIOR_OUTPUT_JSON (DATA');
+        expect(request.instructions).toContain(
+          'document.observations must be an array',
+        );
+        return completed(
+          proposalOutput(findingsFor(fixture)),
+          20,
+          6,
+          request.role,
+        );
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2 };
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(true);
+    expect(result.cases).toHaveLength(3);
+    for (const run of result.cases) {
+      expect(run.validationStatus).toBe('valid');
+      expect(run.usage).toMatchObject({
+        requests: 2,
+        inputTokens: 30,
+        outputTokens: 11,
+        totalTokens: 41,
+      });
+      expect(run.metrics).toMatchObject({
+        attempts: 1,
+        failures: 0,
+        inputTokens: 30,
+        outputTokens: 11,
+        totalTokens: 41,
+      });
+    }
+    expect(requests).toHaveLength(6);
+    const first = requests[0]!;
+    const correction = requests[1]!;
+    expect(correction.limits).toEqual(first.limits);
+    expect(correction.envelope).toEqual(first.envelope);
+    expect(correction.instructions).not.toBe(first.instructions);
+  });
+
+  test('fails closed with both schema reasons when the correction is also invalid', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(5);
+        return completed(noncanonicalOutput(), 10, 5, request.role);
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2 };
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(false);
+    expect(result.report?.verdict).toBe('failed');
+    expect(calls).toBe(6);
+    const run = result.cases[0]!;
+    expect(run.validationStatus).toBe('schema-violation');
+    expect(run.usage).toMatchObject({ requests: 2, totalTokens: 30 });
+    const reasons = run.failureReasons.join('\n');
+    expect(reasons).toContain('output schema-violation');
+    expect(reasons).toContain('first attempt output schema-violation');
+  });
+
+  test('never corrects invented evidence or paths', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(5);
+        return completed(
+          proposalOutput([['ev-not-in-packet']]),
+          10,
+          5,
+          request.role,
+        );
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2 };
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(3);
+    expect(result.cases[0]!.validationStatus).toBe('invented-evidence');
+    expect(result.cases[0]!.usage).toMatchObject({ requests: 1 });
+    expect(
+      result.cases[0]!.failureReasons.some((reason) =>
+        reason.startsWith('first attempt output'),
+      ),
+    ).toBe(false);
+  });
+
+  test('does not exceed an exhausted request budget to correct schema', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(5);
+        return completed(noncanonicalOutput(), 10, 5, request.role);
+      },
+    });
+    const input = makeInput(provider, clock);
+    expect(input.limits.maxRequests).toBe(1);
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(3);
+    expect(result.cases[0]!.validationStatus).toBe('schema-violation');
+    expect(result.cases[0]!.usage).toMatchObject({ requests: 1 });
+  });
+
+  test('does not exceed an exhausted tool-call budget to correct schema', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(5);
+        const result = completed(noncanonicalOutput(), 10, 5, request.role);
+        result.usage.toolCalls = 1;
+        return result;
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2, maxToolCalls: 1 };
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(3);
+    expect(result.cases[0]!.validationStatus).toBe('schema-violation');
+    expect(result.cases[0]!.usage).toMatchObject({
+      requests: 1,
+      toolCalls: 1,
+    });
   });
 });
 

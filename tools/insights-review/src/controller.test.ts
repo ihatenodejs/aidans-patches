@@ -275,6 +275,7 @@ interface HarnessOptions {
   clock?: FakeClock;
   dryRun?: boolean;
   onEvent?: (event: RunEvent) => void;
+  validator?: OutputValidator;
 }
 
 async function runHarness(options: HarnessOptions) {
@@ -287,7 +288,7 @@ async function runHarness(options: HarnessOptions) {
     tasks: options.tasks,
     provider: options.provider,
     buildPacket,
-    validateOutput,
+    validateOutput: options.validator ?? validateOutput,
     dryRun: options.dryRun,
     onEvent: options.onEvent,
     clock,
@@ -493,6 +494,108 @@ describe('controller: retries and failures', () => {
       expect(report.events.some((event) => event.kind === 'task-failed')).toBe(
         true,
       );
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('issues one bounded schema correction and records both usages', async () => {
+    const task = makeTask('com.example.app');
+    const provider = new ScriptedProvider()
+      .enqueue(completedResult('[]'))
+      .enqueue(completedResult(JSON.stringify(workerOutput())));
+    const { report, storage } = await runHarness({ tasks: [task], provider });
+    try {
+      expect(provider.calls).toHaveLength(2);
+      expect(provider.calls[0]!.role).toBe('extractor');
+      expect(provider.calls[1]!.role).toBe('extractor');
+      expect(provider.calls[1]!.limits).toEqual(provider.calls[0]!.limits);
+      expect(provider.calls[1]!.envelope).toEqual(provider.calls[0]!.envelope);
+      expect(provider.calls[1]!.instructions).toContain('SCHEMA CORRECTION');
+      expect(provider.calls[1]!.instructions).toContain('not-an-object');
+      expect(provider.calls[1]!.instructions).toContain('PRIOR_OUTPUT_JSON');
+      expect(report.accepted).toBe(1);
+      expect(report.failed).toBe(0);
+      expect(report.budget.measured).toBe(20);
+      expect(storage.getTask(task.taskKey.key)?.state).toBe(
+        'completed-accepted',
+      );
+      const ledger = storage.exportLedger() as {
+        usage: Array<{ requests: number; totalTokens: number }>;
+        results: Array<{ validationStatus: string }>;
+      };
+      expect(ledger.usage).toHaveLength(2);
+      expect(
+        ledger.usage.every(
+          (entry) => entry.requests === 1 && entry.totalTokens === 10,
+        ),
+      ).toBe(true);
+      expect(ledger.results).toHaveLength(1);
+      expect(ledger.results[0]!.validationStatus).toBe('valid');
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('fails closed with both schema reasons when the correction is also invalid', async () => {
+    const task = makeTask('com.example.app');
+    const provider = new ScriptedProvider()
+      .enqueue(completedResult('[]'))
+      .enqueue(completedResult('[]'));
+    const { report, storage } = await runHarness({ tasks: [task], provider });
+    try {
+      expect(provider.calls).toHaveLength(2);
+      expect(report.failed).toBe(1);
+      expect(report.accepted).toBe(0);
+      expect(storage.getTask(task.taskKey.key)?.state).toBe('failed');
+      const ledger = storage.exportLedger() as {
+        usage: unknown[];
+        results: Array<{ validationStatus: string; reasons: string[] }>;
+      };
+      expect(ledger.usage).toHaveLength(2);
+      expect(ledger.results[0]!.validationStatus).toBe('schema-violation');
+      const reasons = ledger.results[0]!.reasons.join('\n');
+      expect(reasons).toContain('first attempt (schema-violation)');
+      expect(reasons).toContain('correction attempt (schema-violation)');
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('never corrects invented-evidence failures', async () => {
+    const task = makeTask('com.example.app');
+    const provider = new ScriptedProvider().enqueue(completedResult('{}'));
+    const validator: OutputValidator = () => ({
+      status: 'invented-evidence',
+      output: null,
+      reasons: ['evidenceId not in packet index: ev-invented'],
+    });
+    const { report, storage } = await runHarness({
+      tasks: [task],
+      provider,
+      validator,
+    });
+    try {
+      expect(provider.calls).toHaveLength(1);
+      expect(report.failed).toBe(1);
+      expect(report.accepted).toBe(0);
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('does not exceed an exhausted request budget to correct schema', async () => {
+    const task = makeTask('com.example.app');
+    const provider = new ScriptedProvider().enqueue(completedResult('[]'));
+    const { report, storage } = await runHarness({
+      tasks: [task],
+      provider,
+      limits: { maxRequestsPerAttempt: 1 },
+    });
+    try {
+      expect(provider.calls).toHaveLength(1);
+      expect(report.failed).toBe(1);
+      expect(report.accepted).toBe(0);
     } finally {
       storage.close();
     }
