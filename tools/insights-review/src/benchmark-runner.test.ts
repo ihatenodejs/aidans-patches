@@ -2933,6 +2933,8 @@ describe('benchmark instruction policy', () => {
         expect(worker).toContain(claim);
       }
       expect(worker).toContain('Scoped claims for this case:');
+      expect(worker).toContain('Treat the scoped list as an exhaustive');
+      expect(worker).toContain('version-transition item');
       expect(worker).not.toContain('state every item');
       expect(worker).not.toContain('EVERY documented per-version');
       expect(worker).not.toContain('Sampled answer');

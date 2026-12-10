@@ -114,7 +114,7 @@ export const BENCHMARK_CASES: readonly BenchmarkCaseSpec[] = [
     focus: [
       '1.52.0 identity and sole observation: com.sidelineswap.android / 1.52.0 / version code 222; the record contains one observation, facebook-app-events, category analytics, party third-party, presence documented, and artifact null.',
       '2.3.2 identity and sole observation: com.sidelineswap.android / 2.3.2 / version code 1251; the record contains one observation, firebase-analytics, category analytics, party third-party, presence documented, and artifact null.',
-      'Documented transition: the 2.3.2 architecture document describes 2.3.2 as a rewrite and states that the previous 1.52.0 release shares no bytecode descriptors with it and is no longer supported.',
+      'Documented transition: the 2.3.2 architecture document describes 2.3.2 as a rewrite and states that the previous 1.52.0 release shares no bytecode descriptors with it and is no longer supported. This is a separate transition claim; emit it as its own proposal and do not fold it into either version observation.',
     ],
     requiredEvidence: [
       {
