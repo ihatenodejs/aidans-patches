@@ -1,0 +1,122 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:45:00.246Z",
+      "disposition": "accepted",
+      "id": "59201c581eea52ad6ca3e875ea57889db2385d70b7122b9016a00959752e1bac",
+      "previousDecision": null,
+      "recordId": "obs-com-instructure-candroid-8.10.0-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "1b64279c5e00f70b3d33b451f6e4f0ca961d679b601b4b7b8f34fa3d01560e6d"
+    },
+    {
+      "decidedAt": "2026-12-10T16:45:00.246Z",
+      "disposition": "accepted",
+      "id": "aa889d27b3d134849490b9e3b9bb41268d8b163ce2f8442f243df99eba0d483d",
+      "previousDecision": null,
+      "recordId": "obs-com-instructure-candroid-8.10.0-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "7a754fd6b47e3cc77ca13f369d17999e10cf8e328db43dc0549ec52e389c9055"
+    },
+    {
+      "decidedAt": "2026-12-10T16:45:00.246Z",
+      "disposition": "accepted",
+      "id": "e7d7c10db2b326104a62441e06a6ef6e980c934b45b09b5f107331471e99f36b",
+      "previousDecision": null,
+      "recordId": "obs-com-instructure-candroid-8.10.0-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "f4f75e8d340101f3f50e50d1ca710f36a0291ea02f8a94f90747b870ba5aab41"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Historical Canvas Student 8.10.0 architecture documentation: Pendo setup, session and event tracking.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The architecture documents the embedded Pendo SDK, setup and session calls, and app and screen event tracking. No original artifact was supplied; this is a documentation-only finding.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents version 8.10.0, version code 297 and Pendo SDK initialization and behavioral tracking.",
+          "path": "docs/canvas/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-instructure-candroid-8.10.0-001",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:43:57Z",
+      "scopeFingerprint": "1b64279c5e00f70b3d33b451f6e4f0ca961d679b601b4b7b8f34fa3d01560e6d",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical Canvas Student 8.10.0 architecture documentation: first-party Pandata pageview collection and upload.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation describes first-party PageViewUtils, local storage and the worker uploading events to Instructure's Pandata endpoint. No original artifact was supplied.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents version 8.10.0 and first-party Pandata pageview collection, storage and upload.",
+          "path": "docs/canvas/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-instructure-candroid-8.10.0-002",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:43:57Z",
+      "scopeFingerprint": "f4f75e8d340101f3f50e50d1ca710f36a0291ea02f8a94f90747b870ba5aab41",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical Canvas Student 8.10.0 architecture documentation: Firebase Crashlytics initialization and diagnostic reporting.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The architecture identifies Crashlytics collection, exception reporting and user IDs or custom keys. The packet does not provide the original artifact or a runtime report.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents version 8.10.0 and Firebase Crashlytics collection and exception reporting.",
+          "path": "docs/canvas/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-instructure-candroid-8.10.0-003",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:43:57Z",
+      "scopeFingerprint": "7a754fd6b47e3cc77ca13f369d17999e10cf8e328db43dc0549ec52e389c9055",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.instructure.candroid",
+  "schemaVersion": 1,
+  "versionCode": 297,
+  "versionName": "8.10.0"
+}
