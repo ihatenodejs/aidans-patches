@@ -59,7 +59,14 @@ import {
   type PromotionDetectionOutcome,
   type PromotionDetectionTarget,
   type PromotionPushRequest,
+  type PromotionRecoveryRequest,
 } from './promotion-detection';
+import {
+  createPromotionReportRefresh,
+  findCurrentExactPairReport,
+  type PromotionReportRefresh,
+  type PromotionReportRefreshResult,
+} from './promotion-report-refresh';
 import {
   createPromotionStore,
   type PromotionReportRecord,
@@ -99,7 +106,7 @@ export const PROMOTION_SERVICE_CHANNEL = 'stable';
 export const PROMOTION_SERVICE_MAX_BODY_BYTES = 1024 * 1024;
 export const PROMOTION_APP_PRIVATE_KEY_ENV = 'PROMOTION_APP_PRIVATE_KEY';
 export const PROMOTION_WEBHOOK_SECRET_ENV = 'PROMOTION_WEBHOOK_SECRET';
-export const PROMOTION_SERVICE_USAGE = `Usage: bun scripts/insights/promotion-service.ts <serve|revalidate|ingest> --config <path>
+export const PROMOTION_SERVICE_USAGE = `Usage: bun scripts/insights/promotion-service.ts <serve|revalidate|ingest|recover> --config <path>
        bun scripts/insights/promotion-service.ts submit --socket <path> --report <path>
 
 Commands:
@@ -107,6 +114,8 @@ Commands:
               SIGINT/SIGTERM, then stop the server and close the store.
   revalidate  Recompute the gate for the current candidate/base and exit.
               Exit 0 when the gate succeeds, 1 when it fails closed.
+  recover     Run one deterministic hourly recovery sweep: resolve the current
+              trusted heads and enqueue a missed detection. No provider call.
   ingest      Ingest a private signed envelope locally; use the running service
               when available. Requires --report <path>; never grants approval.
   submit      Submit a private signed envelope without service credentials.
@@ -139,7 +148,7 @@ Missing or invalid artifacts fail closed. The build public key must differ from
 the report signer key; this service never generates or holds either private key.
 
 Options:
-  --config <path>    Private JSON configuration (required for serve, revalidate and ingest).
+  --config <path>    Private JSON configuration (required for serve, revalidate, recover and ingest).
   --socket <path>    Group handoff socket (required for submit).
   --report <path>    Private signed envelope (required for ingest and submit).
   --queue-ref <ref>  Exact merge-group queue ref for a synthetic envelope
@@ -150,7 +159,7 @@ Exit codes: 0 success, 1 gate or latest recovery failure, 2 usage/config/startup
 error. The service never merges, releases, deploys or runs inference; the
 production OMP provider remains blocked.
 
-The service and revalidate CLI take an exclusive local writer lock for SQLite.
+The service, revalidate and recover CLI take an exclusive local writer lock for SQLite.
 After an unclean exit, stop and confirm termination of every writer and service
 using this database or handoff directory. As the service owner, inspect the
 configured absolute paths and every ancestor without following symlinks.
@@ -176,6 +185,7 @@ const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PEM_PUBLIC_KEY = /-----BEGIN PUBLIC KEY-----/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const MAX_CONFIG_BYTES = 64 * 1024;
+const MAX_PRODUCER_TEMPLATE_BYTES = 1024 * 1024;
 const MAX_ENROLLMENT_BYTES = 256 * 1024;
 const MAX_REPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -219,6 +229,8 @@ export interface PromotionServiceFileConfig {
   readonly leaseHolderId: string;
   /** Producer report validity bound, applied by out-of-band report creation. */
   readonly reportTtlMs: number;
+  /** Optional owner-only producer config template used to refresh reports. */
+  readonly reportProducerTemplatePath?: string;
   readonly port: number;
   readonly candidateBranch?: string;
   readonly baseBranch?: string;
@@ -270,6 +282,7 @@ export interface PromotionServiceConfig {
   readonly holderId: string;
   readonly leaseHolderId: string;
   readonly reportTtlMs: number;
+  readonly reportProducerTemplatePath?: string;
   readonly port: number;
   readonly candidateBranch: typeof PROMOTION_SERVICE_CANDIDATE_BRANCH;
   readonly baseBranch: typeof PROMOTION_SERVICE_BASE_BRANCH;
@@ -320,6 +333,7 @@ const FILE_CONFIG_KEYS: readonly string[] = [
   'holderId',
   'leaseHolderId',
   'reportTtlMs',
+  'reportProducerTemplatePath',
   'port',
   'candidateBranch',
   'baseBranch',
@@ -852,6 +866,82 @@ export function loadPromotionServiceConfig(
 
   const derivation = parseDerivationConfig(raw.derivation, stat);
 
+  let reportProducerTemplatePath: string | undefined;
+  if (raw.reportProducerTemplatePath !== undefined) {
+    reportProducerTemplatePath = requireNonEmptyString(
+      raw.reportProducerTemplatePath,
+      'reportProducerTemplatePath',
+    );
+    if (
+      !isAbsolute(reportProducerTemplatePath) ||
+      resolve(reportProducerTemplatePath) !== reportProducerTemplatePath
+    )
+      throw invalid(
+        'reportProducerTemplatePath must be a canonical absolute path',
+      );
+    const templateText = readConfigFile(
+      reportProducerTemplatePath,
+      'reportProducerTemplatePath',
+      MAX_PRODUCER_TEMPLATE_BYTES,
+      true,
+      readProtectedFile,
+    );
+    let template: unknown;
+    try {
+      template = JSON.parse(templateText);
+    } catch {
+      throw invalid('reportProducerTemplatePath is not valid JSON');
+    }
+    if (!isPlainObject(template))
+      throw invalid('reportProducerTemplatePath must contain a JSON object');
+    if (
+      typeof template.outputFile !== 'string' ||
+      !isAbsolute(template.outputFile) ||
+      resolve(template.outputFile) !== template.outputFile
+    )
+      throw invalid(
+        'reportProducerTemplatePath.outputFile must be a canonical absolute path',
+      );
+    if (!isPlainObject(template.target))
+      throw invalid('reportProducerTemplatePath.target must be an object');
+    const templateOutputRelative = relative(
+      resolve(derivation.repositoryRoot),
+      resolve(dirname(template.outputFile)),
+    );
+    if (
+      templateOutputRelative === '' ||
+      (!templateOutputRelative.startsWith('..') &&
+        !isAbsolute(templateOutputRelative))
+    )
+      throw invalid(
+        'reportProducerTemplatePath.outputFile must be outside the checkout',
+      );
+    const templateTarget = template.target;
+    if (
+      templateTarget.repository !== repository ||
+      templateTarget.candidateBranch !== PROMOTION_SERVICE_CANDIDATE_BRANCH ||
+      templateTarget.baseBranch !== PROMOTION_SERVICE_BASE_BRANCH ||
+      templateTarget.channel !== PROMOTION_SERVICE_CHANNEL
+    )
+      throw invalid(
+        'reportProducerTemplatePath.target must match the service target',
+      );
+    try {
+      if (
+        !outsideCheckout(
+          realpathSync(reportProducerTemplatePath),
+          derivation.repositoryRoot,
+        )
+      )
+        throw invalid(
+          'reportProducerTemplatePath must be outside the checkout',
+        );
+    } catch (error) {
+      if (error instanceof PromotionServiceConfigError) throw error;
+      throw invalid('reportProducerTemplatePath is not readable');
+    }
+  }
+
   let buildEnrollment: PromotionBuildArtifactInput['enrollment'] | undefined;
   let buildArtifactDirectory: string | undefined;
   let buildEnrollmentPath: string | undefined;
@@ -951,6 +1041,9 @@ export function loadPromotionServiceConfig(
     holderId,
     leaseHolderId,
     reportTtlMs,
+    ...(reportProducerTemplatePath === undefined
+      ? {}
+      : { reportProducerTemplatePath }),
     port,
     candidateBranch: PROMOTION_SERVICE_CANDIDATE_BRANCH,
     baseBranch: PROMOTION_SERVICE_BASE_BRANCH,
@@ -1518,6 +1611,10 @@ export interface PromotionServiceApp {
 
 export interface PromotionServiceDetection {
   handlePush(request: PromotionPushRequest): Promise<PromotionDetectionOutcome>;
+  /** Hourly missed-commit sweep; absent on minimal test doubles. */
+  runRecovery?(
+    request: PromotionRecoveryRequest,
+  ): Promise<PromotionDetectionOutcome>;
 }
 
 export interface PromotionServiceRuntimeOptions {
@@ -1527,6 +1624,8 @@ export interface PromotionServiceRuntimeOptions {
   readonly store?: PromotionStore;
   readonly app?: PromotionServiceApp;
   readonly detection?: PromotionServiceDetection;
+  /** Test seam for the trusted report refresher; absent keeps reconcile-only. */
+  readonly reportRefresh?: PromotionReportRefresh;
   /** Test seam for the deterministic validator adapter. */
   readonly validator?: SynchronousPromotionValidatorAdapter;
   /** Test seam for the trusted Git derivation. */
@@ -1553,6 +1652,10 @@ export interface PromotionServiceRuntime {
   readonly github: GitHubPromotionClient;
   readonly app: PromotionServiceApp;
   readonly detection: PromotionServiceDetection;
+  /** One deterministic hourly recovery pass; enqueues missed-commit work. */
+  recover(
+    request: PromotionRecoveryRequest,
+  ): Promise<PromotionDetectionOutcome>;
   readonly service: PromotionService;
   close(): void;
 }
@@ -1629,6 +1732,51 @@ export function createPromotionRuntime(
     if (lockPath) rmdirSync(lockPath);
     throw error;
   }
+}
+
+/**
+ * Coalesce work by key: a newer value replaces the queued one while the
+ * in-flight run finishes, then the latest value runs once. The returned
+ * `dispatch` promise settles when its value has been handled (not necessarily
+ * when the newest queued value has).
+ */
+export function createPromotionLatestWinsQueue<T>(
+  run: (value: T) => Promise<void>,
+  keyOf: (value: T) => string,
+): {
+  dispatch(value: T): Promise<void>;
+  idle(): Promise<void>;
+} {
+  const pending = new Map<string, { latest: T; running: Promise<void> }>();
+  const dispatch = (value: T): Promise<void> => {
+    const key = keyOf(value);
+    const existing = pending.get(key);
+    if (existing !== undefined) {
+      existing.latest = value;
+      return existing.running;
+    }
+    const entry = { latest: value, running: Promise.resolve() };
+    entry.running = (async () => {
+      try {
+        for (;;) {
+          const current = entry.latest;
+          await run(current);
+          if (entry.latest === current) return;
+        }
+      } finally {
+        pending.delete(key);
+      }
+    })();
+    pending.set(key, entry);
+    return entry.running;
+  };
+  return {
+    dispatch,
+    idle: async () => {
+      while (pending.size > 0)
+        await Promise.allSettled([...pending.values()].map((e) => e.running));
+    },
+  };
 }
 
 function composeRuntime(
@@ -1749,16 +1897,90 @@ function composeRuntime(
     reconcile: (options) => serialize(() => rawApp.reconcile(options)),
     revalidate: () => serialize(() => rawApp.revalidate()),
   };
+  const reportRefresh =
+    options.reportRefresh ??
+    (config.reportProducerTemplatePath === undefined
+      ? undefined
+      : createPromotionReportRefresh({
+          templatePath: config.reportProducerTemplatePath,
+          reportTtlMs: config.reportTtlMs,
+          now,
+          listReports: () => store.listReports(),
+        }));
+  const reportReconcileFailure = (reason: string | undefined): void => {
+    console.error(`promotion reconciliation failed: ${reason ?? 'unknown'}`);
+  };
+  const runRefreshDispatch = async (
+    target: PromotionDetectionTarget,
+  ): Promise<void> => {
+    const existing = findCurrentExactPairReport(
+      store.listReports(),
+      target.resolvedRevision,
+      target.baseRevision,
+      now(),
+      {
+        repository: config.repository,
+        candidateBranch: config.candidateBranch,
+        baseBranch: config.baseBranch,
+        channel: config.channel,
+      },
+    );
+    if (existing) {
+      // A current exact-pair report already authorizes reconciliation; only
+      // the carry-forward comparison needs to bind to its report id.
+      const result = await app.reconcile({ reportId: existing.reportId });
+      if (!result.ok) reportReconcileFailure(result.reason);
+      return;
+    }
+    if (reportRefresh === undefined) return;
+    const refresh: PromotionReportRefreshResult = await reportRefresh.refresh({
+      candidateRevision: target.resolvedRevision,
+      baseRevision: target.baseRevision,
+    });
+    if (refresh.status === 'blocked') {
+      console.error(
+        `promotion report refresh blocked: ${refresh.reason}: ${refresh.message}`,
+      );
+      const result = await app.reconcile();
+      if (!result.ok) reportReconcileFailure(result.reason);
+      return;
+    }
+    let reportId: string;
+    if (refresh.status === 'produced') {
+      reportId = (await app.ingestReport(refresh.envelope)).reportId;
+    } else {
+      reportId = refresh.reportId;
+    }
+    const result = await app.reconcile({ reportId });
+    if (!result.ok) reportReconcileFailure(result.reason);
+  };
+  const refreshQueue = createPromotionLatestWinsQueue(
+    runRefreshDispatch,
+    (target: PromotionDetectionTarget) =>
+      `${target.resolvedRevision}:${target.baseRevision}`,
+  );
+  const refreshTasks = new Set<Promise<void>>();
+  const dispatchRefresh = (target: PromotionDetectionTarget): void => {
+    if (reportRefresh === undefined) return;
+    const task = refreshQueue.dispatch(target);
+    refreshTasks.add(task);
+    void task
+      .catch(() => {
+        console.error('promotion report refresh failed unexpectedly');
+      })
+      .finally(() => refreshTasks.delete(task));
+  };
   const dispatch =
     options.dispatch ??
-    ((_target: PromotionDetectionTarget): void => {
+    ((target: PromotionDetectionTarget): void => {
       // Queue behind detection so the target lease is released first.
+      if (reportRefresh !== undefined) {
+        dispatchRefresh(target);
+        return;
+      }
       void app.reconcile().then(
         (result) => {
-          if (!result.ok)
-            console.error(
-              `promotion reconciliation failed: ${result.reason ?? 'unknown'}`,
-            );
+          if (!result.ok) reportReconcileFailure(result.reason);
         },
         () => {
           console.error('promotion reconciliation failed unexpectedly');
@@ -1782,6 +2004,14 @@ function composeRuntime(
   const detection: PromotionServiceDetection = {
     handlePush: (request) => serialize(() => rawDetection.handlePush(request)),
   };
+  const recover = (
+    request: PromotionRecoveryRequest,
+  ): Promise<PromotionDetectionOutcome> => {
+    const run = rawDetection.runRecovery;
+    if (typeof run !== 'function')
+      return Promise.reject(new Error('PROMOTION_RECOVERY_UNAVAILABLE'));
+    return serialize(() => run.call(rawDetection, request));
+  };
   const service = createPromotionService(
     { port: config.port, webhookSecret: config.webhookSecret },
     {
@@ -1792,7 +2022,8 @@ function composeRuntime(
         for (;;) {
           const current = pending;
           await current;
-          if (current === pending) return;
+          await Promise.allSettled(refreshTasks);
+          if (current === pending && refreshTasks.size === 0) return;
         }
       },
     },
@@ -1803,6 +2034,7 @@ function composeRuntime(
     github,
     app,
     detection,
+    recover,
     service,
     close: () => {
       service.close();
@@ -2197,6 +2429,8 @@ export interface PromotionServiceCliDependencies {
   readonly serve?: PromotionServerFactory;
   /** Resolves when a shutdown signal is received (or immediately in tests). */
   readonly waitForShutdown?: () => Promise<void>;
+  /** Test seam for absolute time in hourly recovery keys. */
+  readonly now?: () => number;
   /** Test seam for the periodic timer; returns its cancellation hook. */
   readonly scheduleRecovery?: (callback: () => void) => () => void;
   /** Test seam for absolute local submission deadlines. */
@@ -2214,7 +2448,7 @@ interface ParsedArguments {
 function parseArguments(argv: readonly string[]): ParsedArguments | null {
   const [command, ...rest] = argv;
   if (command === undefined) return null;
-  if (!['serve', 'revalidate', 'ingest', 'submit'].includes(command))
+  if (!['serve', 'revalidate', 'ingest', 'submit', 'recover'].includes(command))
     return null;
   let configPath: string | null = null;
   let reportPath: string | null = null;
@@ -2307,6 +2541,12 @@ function bunServerFactory(options: {
 
 const HANDOFF_TIMEOUT_MS = 10_000;
 const HANDOFF_MAX_CLIENTS = 16;
+const HOURLY_RECOVERY_INTERVAL_MS = 60 * 60 * 1000;
+
+/** Stable one-per-hour delivery identity for the recovery sweep. */
+export function promotionHourlyRecoveryDeliveryId(nowMs: number): string {
+  return `recovery-${Math.floor(nowMs / HOURLY_RECOVERY_INTERVAL_MS)}`;
+}
 
 function handoffPath(sqlitePath: string): string {
   if (sqlitePath === ':memory:')
@@ -2651,9 +2891,37 @@ async function runServe(
 
   const stderr =
     dependencies.stderr ?? ((message: string) => console.error(message));
+  const now = dependencies.now ?? Date.now;
   let recovery: Promise<void> | null = null;
+  let hourlyRecovery: Promise<PromotionDetectionOutcome> | null = null;
   let recoveryFailed = false;
+  let lastRecoveryHour: string | null = null;
+  const recoverHourly = (): void => {
+    const deliveryId = promotionHourlyRecoveryDeliveryId(now());
+    if (deliveryId === lastRecoveryHour) return;
+    lastRecoveryHour = deliveryId;
+    if (typeof runtime.recover !== 'function') return;
+    hourlyRecovery = runtime.recover({ deliveryId }).then(
+      (outcome) => {
+        if (outcome.status === 'deferred')
+          stderr(
+            `promotion hourly recovery deferred: ${outcome.reason ?? 'unknown'}`,
+          );
+        return outcome;
+      },
+      (error: unknown) => {
+        stderr(
+          `promotion hourly recovery failed: ${
+            error instanceof Error ? error.message : 'unknown error'
+          }`,
+        );
+        throw error;
+      },
+    );
+    void hourlyRecovery.catch(() => {});
+  };
   const revalidate = (): void => {
+    recoverHourly();
     if (recovery) return;
     recovery = runtime.app
       .revalidate()
@@ -2701,6 +2969,7 @@ async function runServe(
       } finally {
         await Promise.allSettled(requests);
         if (recovery) await recovery;
+        if (hourlyRecovery) await hourlyRecovery.catch(() => {});
         await runtime.service.drain();
       }
     } finally {
@@ -2847,6 +3116,21 @@ export async function runPromotionServiceCli(
   try {
     if (parsed.command === 'serve') {
       return await runServe(runtime, dependencies, stdout);
+    }
+    if (parsed.command === 'recover') {
+      const now = dependencies.now ?? Date.now;
+      const outcome = await runtime.recover({
+        deliveryId: promotionHourlyRecoveryDeliveryId(now()),
+      });
+      stdout(
+        JSON.stringify({
+          status: outcome.status,
+          completed: outcome.completed,
+          detectionKey: outcome.detectionKey,
+          reason: outcome.reason,
+        }),
+      );
+      return 0;
     }
     const result = await runtime.app.revalidate();
     stdout(
