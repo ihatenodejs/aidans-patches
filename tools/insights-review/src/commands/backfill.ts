@@ -995,7 +995,8 @@ async function executeApply(
     let outstandingSlots = 0;
     for (const task of eligible) {
       const output = outputs.get(task.taskKey)!;
-      const reviewerModel = reviews.get(task.taskKey) ?? null;
+      const review = reviews.get(task.taskKey) ?? null;
+      const reviewerModel = review?.reviewerModel ?? null;
       const exactPackage = assertAndroidPackageName(
         task.identity.packageName,
         'ledger package name',
@@ -1079,7 +1080,7 @@ async function executeApply(
                   canonicalizeObservationIds(proposal.document),
                 ),
                 reviewerModel,
-                new Date(deps.nowMs()).toISOString(),
+                new Date(review?.nowMs ?? deps.nowMs()).toISOString(),
               );
         const canonical = canonicalJson(document);
         const nextSha256 = sha256Hex(canonical);

@@ -424,27 +424,35 @@ export function parseLedgerValidOutputs(
   );
 }
 
-/** Latest independent accepted reviewer identity per task, from the ledger. */
+export interface AcceptedLedgerReview {
+  reviewerModel: string;
+  nowMs: number;
+}
+
+/** Latest independent accepted reviewer identity/time per task, from the ledger. */
 export function parseLedgerAcceptedReviews(
   ledger: unknown,
-): Map<string, string> {
+): Map<string, AcceptedLedgerReview> {
   if (!isPlainObject(ledger) || !Array.isArray(ledger.reviews))
     return new Map();
-  const latest = new Map<string, string>();
+  const latest = new Map<string, AcceptedLedgerReview>();
   for (const row of ledger.reviews) {
     if (!isPlainObject(row)) continue;
     const taskKey = row.taskKey;
     const decision = row.decision;
     const reviewerModel = row.reviewerModel;
+    const nowMs = row.nowMs;
     if (
       typeof taskKey !== 'string' ||
       decision !== 'accept' ||
       typeof reviewerModel !== 'string' ||
-      reviewerModel.trim().length === 0
+      reviewerModel.trim().length === 0 ||
+      typeof nowMs !== 'number' ||
+      !Number.isFinite(nowMs)
     ) {
       continue;
     }
-    latest.set(taskKey, reviewerModel);
+    latest.set(taskKey, { reviewerModel, nowMs });
   }
   return latest;
 }

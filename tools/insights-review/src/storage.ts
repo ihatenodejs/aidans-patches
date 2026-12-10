@@ -1313,10 +1313,12 @@ class SqliteReviewStorage implements InsightsStorage {
             decision: ReviewDecision;
             reviewer_model: string | null;
             reasons_json: string;
+            created_at_ms: number;
           },
           []
         >(
-          `SELECT task_key, attempt_id, decision, reviewer_model, reasons_json
+          `SELECT task_key, attempt_id, decision, reviewer_model, reasons_json,
+                  created_at_ms
            FROM reviews ORDER BY id`,
         )
         .all()
@@ -1326,6 +1328,7 @@ class SqliteReviewStorage implements InsightsStorage {
           decision: row.decision,
           reviewerModel: row.reviewer_model,
           reasons: parseJson(row.reasons_json),
+          nowMs: row.created_at_ms,
         })),
       usage: this.db
         .query<
