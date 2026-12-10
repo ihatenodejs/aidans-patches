@@ -300,7 +300,6 @@ export function canonicalizeObservationIds(value: unknown): unknown {
   }
   const canonicalBase = `obs-${canonicalPackageSlug(packageName)}-${canonicalVersionSlug(versionName)}`;
   const canonicalPrefix = `${canonicalBase}-`;
-  const expectedShape = idBaseShape(canonicalBase);
 
   const observations = value.observations as unknown[];
   const remap = new Map<string, string>();
@@ -316,11 +315,6 @@ export function canonicalizeObservationIds(value: unknown): unknown {
     if (!canonicalSequence(sequence)) {
       throw new Error(
         `observation ID uses a noncanonical sequence: ${entry.id}`,
-      );
-    }
-    if (idBaseShape(base) !== expectedShape) {
-      throw new Error(
-        `observation ID does not match package and version: ${entry.id}`,
       );
     }
     const next = `${canonicalPrefix}${sequence}`;
