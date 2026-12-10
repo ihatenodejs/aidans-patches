@@ -312,7 +312,7 @@ describe('release research/bundle consistency gate', () => {
     expect(report.ok).toBe(true);
     expect(report.diagnostics).toEqual([]);
     expect(report.counts.researchedCurrentTargets).toBeGreaterThan(0);
-    expect(report.counts.backlogCurrentTargets).toBeGreaterThan(0);
+    expect(report.counts.backlogCurrentTargets).toBe(0);
   });
 
   test('an ancestor release commit with no insights changes passes', () => {
