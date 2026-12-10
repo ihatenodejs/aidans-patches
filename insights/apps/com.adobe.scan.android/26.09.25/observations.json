@@ -1,0 +1,316 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T15:52:34.393Z",
+      "disposition": "accepted",
+      "id": "64f0a36ee1749de109cdb4507656ebaf40f2203570cf7489ae4abaa5d3a5a6d4",
+      "previousDecision": null,
+      "recordId": "obs-com-adobe-scan-android-26.09.25-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "04df37e044ee5d795c415c89366d2f442533f5fda6a3a397119078c7c2e2a8d8"
+    },
+    {
+      "decidedAt": "2026-12-10T15:52:34.393Z",
+      "disposition": "accepted",
+      "id": "67d6fbbab12c51d7a56f883f55aca83947ad0ec2489041f868efd934c299bc49",
+      "previousDecision": null,
+      "recordId": "obs-com-adobe-scan-android-26.09.25-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "6bf3107c9c0beab5d7b7e8e7ba8f0e59aaf46aa6a6e8271e4e3acd6331db6555"
+    },
+    {
+      "decidedAt": "2026-12-10T15:52:34.393Z",
+      "disposition": "accepted",
+      "id": "6952a931e47d0a8bcf41f9a07ad9b3d09b903d47e00b17a6b1c1e423b12bc54e",
+      "previousDecision": null,
+      "recordId": "obs-com-adobe-scan-android-26.09.25-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "172fa803b2d177a4d03d870948d095e4b8520bbe031b418efcd4fdce9cb94298"
+    },
+    {
+      "decidedAt": "2026-12-10T15:52:34.393Z",
+      "disposition": "accepted",
+      "id": "78c48a4f9d8373385987e655b7e49c2bdfaa95b9011156f203c81014ecc1b004",
+      "previousDecision": null,
+      "recordId": "obs-com-adobe-scan-android-26.09.25-008",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "2732284138a4d90b1fd141258d43420c72f2f45a8d986966c40c83e41d484483"
+    },
+    {
+      "decidedAt": "2026-12-10T15:52:34.393Z",
+      "disposition": "accepted",
+      "id": "8304061c2adeab84300f0541c39455a1405a700654c205b1ba0e48087f84c87e",
+      "previousDecision": null,
+      "recordId": "obs-com-adobe-scan-android-26.09.25-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "5681f693cd2d944bdc15802806d74acbff9ef0e1415692e7b2ba4861f7f38c14"
+    },
+    {
+      "decidedAt": "2026-12-10T15:52:34.393Z",
+      "disposition": "accepted",
+      "id": "919ad24dabb8e2cf23b867108c6ea6f93aaee4dc20b378e3e47f5085cbc6eb36",
+      "previousDecision": null,
+      "recordId": "obs-com-adobe-scan-android-26.09.25-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "4aedb4a84fdec6470e39efd81bd4cc3609dad98aeb467f9cce4d662ef79bcac2"
+    },
+    {
+      "decidedAt": "2026-12-10T15:52:34.393Z",
+      "disposition": "accepted",
+      "id": "93e7b207e28ef6b92ed93d5c45d1e62bb71876006458b4fc153fd3a3a164f70b",
+      "previousDecision": null,
+      "recordId": "obs-com-adobe-scan-android-26.09.25-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "38919e374a73295b2129de1cc937ada7e19f7cb7d99b02c38b8dee693db6c4ff"
+    },
+    {
+      "decidedAt": "2026-12-10T15:52:34.393Z",
+      "disposition": "accepted",
+      "id": "f7485806d0cd153233884704de5051968dbeac16acbfd704a68680a9b5a3b7c6",
+      "previousDecision": null,
+      "recordId": "obs-com-adobe-scan-android-26.09.25-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "2b4b3100ad78cba6c29b11340934cfc27c0d0b684be5e51f31a03cdf2b79dec2"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Adobe Scan architecture documentation for version 26.09.25, including the stock telemetry surface.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation names Facebook App Events and AppEventsLoggerImpl and describes stock app-event telemetry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the target version and Facebook App Events stock behavior.",
+          "path": "docs/adobe-scan/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-adobe-scan-android-26.09.25-001",
+      "implementationId": "facebook-app-events",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:50:55Z",
+      "scopeFingerprint": "4aedb4a84fdec6470e39efd81bd4cc3609dad98aeb467f9cce4d662ef79bcac2",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Adobe Scan architecture documentation for version 26.09.25, including crash reporting settings.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The documentation explicitly identifies FirebaseCrashlytics in the stock crash reporting surface.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the target version and Firebase Crashlytics reporting surface.",
+          "path": "docs/adobe-scan/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-adobe-scan-android-26.09.25-002",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:50:55Z",
+      "scopeFingerprint": "04df37e044ee5d795c415c89366d2f442533f5fda6a3a397119078c7c2e2a8d8",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Adobe Scan architecture documentation for version 26.09.25, attribution surface.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The stock attribution row documents Branch lifecycle observation and referral or deep-link requests; no Branch implementation is available in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Branch attribution behavior in the target version.",
+          "path": "docs/adobe-scan/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-adobe-scan-android-26.09.25-003",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:50:55Z",
+      "scopeFingerprint": "6bf3107c9c0beab5d7b7e8e7ba8f0e59aaf46aa6a6e8271e4e3acd6331db6555",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Adobe Scan architecture and patch documentation for version 26.09.25, ad SDK surface.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The architecture names InMobiSdk alongside banner and interstitial advertising, and the patch specification names InMobi and Google AdMob mediation. The supplied registry has no matching ad implementation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Names InMobi and Google AdMob mediation for the target version.",
+          "path": "docs/adobe-scan/patches.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Names InMobiSdk in the stock banner and interstitial advertising surface.",
+          "path": "docs/adobe-scan/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-adobe-scan-android-26.09.25-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:50:55Z",
+      "scopeFingerprint": "172fa803b2d177a4d03d870948d095e4b8520bbe031b418efcd4fdce9cb94298",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Adobe Scan architecture documentation for version 26.09.25, Google advertising identifier surface.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The stock behavior row names AdvertisingIdClient and states that the app reads the Android advertising ID. No matching implementation is present in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents AdvertisingIdClient and stock AAID reads in the target version.",
+          "path": "docs/adobe-scan/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-adobe-scan-android-26.09.25-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:50:55Z",
+      "scopeFingerprint": "2b4b3100ad78cba6c29b11340934cfc27c0d0b684be5e51f31a03cdf2b79dec2",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Adobe Scan architecture documentation for version 26.09.25, Play Install Referrer surface.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The stock identifier row states that the app connects to Play Install Referrer; the supplied registry has no matching implementation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents a stock Play Install Referrer connection in the target version.",
+          "path": "docs/adobe-scan/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-adobe-scan-android-26.09.25-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:50:55Z",
+      "scopeFingerprint": "38919e374a73295b2129de1cc937ada7e19f7cb7d99b02c38b8dee693db6c4ff",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Adobe Scan architecture documentation for version 26.09.25, Adobe telemetry surface.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation describes Adobe Experience Platform action and state tracking and Document Cloud and Creative SDK analytics. No corresponding Adobe implementation appears in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Adobe action, state and Scan analytics dispatch in the target version.",
+          "path": "docs/adobe-scan/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-adobe-scan-android-26.09.25-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:50:55Z",
+      "scopeFingerprint": "5681f693cd2d944bdc15802806d74acbff9ef0e1415692e7b2ba4861f7f38c14",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Adobe Scan architecture documentation for version 26.09.25, Adobe Target surface.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "marketing",
+      "confidenceRationale": "The documentation identifies Adobe Target and states that stock behavior retrieves Target mbox content; the supplied registry has no corresponding implementation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Adobe Target mbox retrieval for the target version.",
+          "path": "docs/adobe-scan/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-adobe-scan-android-26.09.25-008",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:50:55Z",
+      "scopeFingerprint": "2732284138a4d90b1fd141258d43420c72f2f45a8d986966c40c83e41d484483",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.adobe.scan.android",
+  "schemaVersion": 1,
+  "versionCode": 263063472,
+  "versionName": "26.09.25"
+}
