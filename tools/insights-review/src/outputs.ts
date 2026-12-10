@@ -13,6 +13,7 @@
 // dataset validator would reject can never be accepted here.
 
 import { validateDocument } from '../../../scripts/insights/validate';
+import { canonicalizeObservationIds, canonicalizeSetArrays } from './publisher';
 import type {
   EvidencePacket,
   OutputValidationStatus,
@@ -515,9 +516,22 @@ export function validateWorkerOutput(
         `proposals[${index}].evidenceIds must be strings`,
       );
     }
+    let normalizedDocument: unknown;
+    try {
+      normalizedDocument = canonicalizeObservationIds(
+        canonicalizeSetArrays(proposal.document),
+      );
+    } catch (error) {
+      return failure(
+        'schema-violation',
+        `proposals[${index}].document cannot be canonicalized: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
     proposals.push({
       documentKind: proposal.documentKind as ProposedRecord['documentKind'],
-      document: proposal.document,
+      document: normalizedDocument,
       evidenceIds: proposal.evidenceIds,
     });
   }

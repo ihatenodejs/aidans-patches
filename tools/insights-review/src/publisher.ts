@@ -339,10 +339,11 @@ export function canonicalizeObservationIds(value: unknown): unknown {
         changed = true;
       }
     }
-    if (changed) {
+    {
       const { scopeFingerprint: _ignored, ...content } = entry;
       // The apply pipeline sorts set arrays after this step; sort them here
-      // first so the new fingerprint matches the bytes the validator sees.
+      // first so the fingerprint matches the bytes the validator sees. Always
+      // recompute: model proposals cannot be trusted to hash their own content.
       canonicalizeSetArrays(content);
       entry.scopeFingerprint = fingerprint(content);
     }

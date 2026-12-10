@@ -17,36 +17,19 @@ Return one observation-proposal WorkerOutput. The top-level fields are
 `noImpactReason`, and `notes`. Each proposal has `documentKind: "observations"`,
 a `document`, and `evidenceIds`.
 
-The observation document shape is:
+Each proposal document must be one complete canonical observations document
+following the output schema description exactly. Use the canonical observation
+fields (`id`, `artifact`, `implementationId`, `category`, `party`, `presence`,
+`analysisScope`, `confidenceRationale`, `toolRevision`, `catalogRevision`,
+`observedAt`, `recordedAt`, `author`, `evidence`, `supersedes`,
+`scopeFingerprint`) and canonical evidence objects (`type`, `path`, `commit`,
+`lines`, `kind`, `asOf`, `note`). Do not emit `statement`, `claimClass`, or
+`supportingEvidence`.
 
-```json
-{
-  "documentType": "observations",
-  "observations": [
-    {
-      "id": "claim-<stable-id>",
-      "statement": "exact documented claim",
-      "claimClass": "identity-and-versions",
-      "packageName": "com.example.app",
-      "versionName": "1.2.3",
-      "versionCode": 12345,
-      "presence": "documented",
-      "verification": "documented",
-      "supportingEvidence": [
-        {
-          "path": "docs/example/architecture.md",
-          "locator": "exact section or lines",
-          "kind": "documented-source"
-        }
-      ]
-    }
-  ]
-}
-```
-
-Use `statement` (not `claim`), a stable `id`, and the exact package/version
-identity. Omit a field only where the canonical observation schema allows it;
-never invent a value.
+Use an `obs-<packageSlug>-<versionSlug>-<3+ digit sequence>` ID. `versionSlug`
+preserves dots. Set `scopeFingerprint` to a 64-hex placeholder; the controller
+recomputes it from the content before validation. Omit a field only where the
+canonical schema allows it; never invent a value.
 
 Report only the scoped claims below, one proposal per claim. Do not enumerate
 other observations or add claims outside this list; extra out-of-scope claims

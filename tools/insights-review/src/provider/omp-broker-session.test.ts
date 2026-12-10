@@ -16,12 +16,18 @@ import type { AgentSession, CustomTool } from '@oh-my-pi/pi-coding-agent';
 import {
   BROKER_ORIGIN,
   BROKER_PATH,
+  CODEX_BROKER_BASE_URL,
+  CODEX_BROKER_PATH,
   createBrokerSession,
   createBrokerTransport,
   prepareBrokerModel,
   resolveBrokerSelector,
   type BrokerSessionInput,
 } from './omp-broker-session';
+import {
+  codexBrokerPolicy,
+  prepareCodexBrokerModel,
+} from './broker-provider-policy';
 import { OMP_EVIDENCE_TOOL_NAMES } from './omp';
 import { MISTRAL_VIBE_USER_AGENT } from './omp-mistral';
 
@@ -1756,6 +1762,702 @@ describe('broker-only session', () => {
       else process.env.PI_CONFIG_FILES = priorConfigFiles;
       brokerA.stop();
       brokerB.stop();
+    }
+  });
+});
+
+function bundledCodex(): Model {
+  const base = getBundledModel('openai', 'gpt-6.1-terra');
+  if (base === undefined) throw new Error('bundled GPT-6.1 Terra is missing');
+  return {
+    ...base,
+    provider: 'openai-codex',
+    api: 'openai-codex-responses',
+    baseUrl: 'https://chatgpt.com/backend-api',
+    preferWebsockets: true,
+    accountAccess: {
+      '00000000-0000-0000-0000-000000000000': {},
+    },
+    compat: {
+      ...base.compat,
+      extraBody: { max_tokens: 1, messages: [] },
+      whenThinking: {
+        ...base.compat,
+        extraBody: { max_tokens: 1, sentinel: 'nested-extra-body-sentinel' },
+      },
+    },
+    remoteCompaction: {
+      enabled: true,
+      api: 'openai-codex-responses',
+      v2StreamingEnabled: true,
+    },
+  } as Model;
+}
+
+function codexEvent(type: string, payload: unknown): string {
+  return `event: ${type}\ndata: ${JSON.stringify({ type, ...(payload as Record<string, unknown>) })}\n\n`;
+}
+
+function codexCompletionWire(
+  options: {
+    terminal?: 'response.completed' | 'response.done' | 'response.incomplete';
+    usage?: unknown;
+  } = {},
+): string {
+  const terminal = options.terminal ?? 'response.completed';
+  const text = 'codex hello';
+  return [
+    codexEvent('response.created', {
+      response: { id: 'resp_1', status: 'in_progress' },
+    }),
+    codexEvent('response.output_item.added', {
+      output_index: 0,
+      item: { id: 'item_1', type: 'message', role: 'assistant', content: [] },
+    }),
+    codexEvent('response.output_text.delta', {
+      item_id: 'item_1',
+      output_index: 0,
+      content_index: 0,
+      delta: text,
+    }),
+    codexEvent('response.output_item.done', {
+      output_index: 0,
+      item: {
+        id: 'item_1',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text }],
+      },
+    }),
+    codexEvent(terminal, {
+      response: {
+        id: 'resp_1',
+        status: terminal === 'response.incomplete' ? 'incomplete' : 'completed',
+        ...(options.usage === undefined ? {} : { usage: options.usage }),
+      },
+    }),
+  ].join('');
+}
+
+function startCodexFakeBroker(): FakeBroker {
+  const socketPath = join(
+    root,
+    `broker-codex-${crypto.randomUUID().slice(0, 8)}.sock`,
+  );
+  const requests: RecordedRequest[] = [];
+  const server = Bun.serve({
+    unix: socketPath,
+    async fetch(request) {
+      requests.push({
+        method: request.method,
+        url: request.url,
+        headers: new Headers(request.headers),
+        body: await request.text(),
+      });
+      return new Response(
+        codexCompletionWire({
+          usage: {
+            input_tokens: 7,
+            output_tokens: 2,
+            total_tokens: 9,
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'text/event-stream',
+            'x-codex-turn-state': 'turn-state-1',
+            'x-models-etag': 'models-etag-1',
+          },
+        },
+      );
+    },
+  });
+  return { socketPath, requests, stop: () => server.stop(true) };
+}
+
+const codexRequestHeaders = {
+  'content-type': 'application/json',
+  accept: 'text/event-stream',
+  'user-agent': 'omp/19.2.1',
+  authorization: 'Bearer N/A',
+  originator: 'omp',
+  version: '0.172.0',
+  'x-codex-routing-hint': 'model=gpt-6.1-terra',
+};
+
+function codexBody(modelId = 'gpt-6.1-terra'): string {
+  return JSON.stringify({
+    model: modelId,
+    input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
+    stream: true,
+    prompt_cache_key: 'cache-key',
+  });
+}
+
+describe('OpenAI Codex broker session', () => {
+  test('prepares a sentinel model without WebSocket, compaction, headers or extraBody', () => {
+    const base = bundledCodex();
+    const model = prepareCodexBrokerModel(base);
+    expect(model.baseUrl).toBe(CODEX_BROKER_BASE_URL);
+    expect(model.preferWebsockets).toBe(false);
+    expect(
+      (model as { remoteCompaction?: unknown }).remoteCompaction,
+    ).toBeUndefined();
+    expect(model.headers).toEqual({});
+    expect(model.omitMaxOutputTokens).toBe(true);
+    expect(
+      (model.compat as unknown as { extraBody?: unknown }).extraBody,
+    ).toBeUndefined();
+    expect(
+      (model.compat as unknown as { whenThinking?: unknown }).whenThinking,
+    ).toBeUndefined();
+    expect(() =>
+      prepareCodexBrokerModel({ ...base, provider: 'mistral' }),
+    ).toThrow(/openai-codex/);
+    expect(() =>
+      prepareCodexBrokerModel({ ...base, api: 'openai-completions' }),
+    ).toThrow(/openai-codex-responses/);
+  });
+
+  test('refuses a mismatched Codex client version before SDK bootstrap', async () => {
+    const paths = sessionPaths('codex-version');
+    const codex = prepareCodexBrokerModel(bundledCodex());
+    await expect(
+      createBrokerSession({
+        socketPath: join(root, 'missing-codex.sock'),
+        agentDir: paths.agentDir,
+        cwd: paths.cwd,
+        model: codex,
+        selector: 'openai-codex/gpt-6.1-terra:medium',
+        systemPrompt: 'test',
+        codexClientVersion: '0.168.0',
+        customTools: evidenceTools(),
+      }),
+    ).rejects.toThrow(/pinned version/);
+    await expect(
+      createBrokerSession({
+        socketPath: join(root, 'missing-mistral.sock'),
+        agentDir: paths.agentDir,
+        cwd: paths.cwd,
+        model: prepareBrokerModel(bundledMistral()),
+        selector: 'mistral/mistral-large-4:high',
+        systemPrompt: 'test',
+        codexClientVersion: '0.172.0',
+        customTools: evidenceTools(),
+      }),
+    ).rejects.toThrow(/not valid for this provider/);
+  });
+
+  test('runs one prompt through the sentinel and reports Responses usage', async () => {
+    const broker = startCodexFakeBroker();
+    const paths = sessionPaths('codex-session');
+    const model = prepareCodexBrokerModel(bundledCodex());
+    const originalFetch = globalThis.fetch;
+    const outside: string[] = [];
+    globalThis.fetch = Object.assign(
+      async (input: string | URL | Request) => {
+        outside.push(String(input));
+        throw new Error('external network disabled in broker session test');
+      },
+      { preconnect: originalFetch.preconnect },
+    ) as typeof fetch;
+    try {
+      const created = await createBrokerSession({
+        socketPath: broker.socketPath,
+        agentDir: paths.agentDir,
+        cwd: paths.cwd,
+        model,
+        selector: 'openai-codex/gpt-6.1-terra:medium',
+        systemPrompt: 'Reply with the marker.',
+        maxRequests: 1,
+        customTools: evidenceTools(),
+      });
+      try {
+        expect(await created.session.prompt('say hi')).toBe(true);
+        await created.session.waitForRunEnd();
+        expect(created.session.getLastAssistantText()).toBe('codex hello');
+        const stats = created.session.sessionManager.getUsageStatistics();
+        expect(stats.input).toBe(7);
+        expect(stats.output).toBe(2);
+        expect(stats.totalTokens).toBe(9);
+        expect(created.transport.stats).toMatchObject({
+          requests: 1,
+          lastModel: 'gpt-6.1-terra',
+          usageComplete: true,
+        });
+        expect(created.transport.stats.usage[0]).toMatchObject({
+          complete: true,
+          outcome: 'complete',
+          promptTokens: 7,
+          completionTokens: 2,
+          totalTokens: 9,
+        });
+        expect(broker.requests).toHaveLength(1);
+        const request = broker.requests[0]!;
+        expect(request.url).toBe(`http://localhost${CODEX_BROKER_PATH}`);
+        const headers = request.headers;
+        expect(headers.get('authorization')).toBeNull();
+        expect(headers.get('chatgpt-account-id')).toBeNull();
+        expect(headers.get('x-oai-attestation')).toBeNull();
+        expect(headers.get('x-openai-internal-codex-residency')).toBeNull();
+        expect(headers.get('cookie')).toBeNull();
+        expect(headers.get('originator')).toBe('omp');
+        expect(headers.get('version')).toBe('0.172.0');
+        expect(headers.get('user-agent')).toBe('omp/19.2.1');
+        expect(headers.get('x-codex-routing-hint')).toBe('model=gpt-6.1-terra');
+        const body = JSON.parse(request.body) as Record<string, unknown>;
+        expect(body.model).toBe('gpt-6.1-terra');
+        expect(body.stream).toBe(true);
+        expect(Array.isArray(body.input)).toBe(true);
+        expect(body.max_output_tokens).toBeUndefined();
+        expect(body.max_completion_tokens).toBeUndefined();
+        expect(body.temperature).toBeUndefined();
+        expect(body.metadata).toBeUndefined();
+        expect(outside).toEqual([]);
+      } finally {
+        await created.close();
+      }
+      expect(outside).toEqual([]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      broker.stop();
+    }
+  });
+
+  test('transport refuses real credentials, identity headers and non-Responses bodies', async () => {
+    const broker = startRawBroker([new TextEncoder().encode('')]);
+    const policy = codexBrokerPolicy();
+    const transport = createBrokerTransport({
+      socketPath: broker.socketPath,
+      expectedModelId: 'gpt-6.1-terra',
+      policy,
+    });
+    const endpoint = `${BROKER_ORIGIN}${CODEX_BROKER_PATH}`;
+    const headers = codexRequestHeaders;
+    const cases: Array<{
+      name: string;
+      input: Parameters<typeof transport.fetch>;
+      message: RegExp;
+    }> = [
+      {
+        name: 'real authorization',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers: { ...headers, authorization: 'Bearer synthetic' },
+            body: codexBody(),
+          },
+        ],
+        message: /no-auth sentinel/,
+      },
+      {
+        name: 'account id',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers: { ...headers, 'chatgpt-account-id': 'forged' },
+            body: codexBody(),
+          },
+        ],
+        message: /refused header/,
+      },
+      {
+        name: 'attestation',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers: { ...headers, 'x-oai-attestation': 'forged' },
+            body: codexBody(),
+          },
+        ],
+        message: /refused header/,
+      },
+      {
+        name: 'residency',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers: { ...headers, 'x-openai-internal-codex-residency': 'eu' },
+            body: codexBody(),
+          },
+        ],
+        message: /refused header/,
+      },
+      {
+        name: 'cookie',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers: { ...headers, cookie: 'a=b' },
+            body: codexBody(),
+          },
+        ],
+        message: /refused header/,
+      },
+      {
+        name: 'wrong path',
+        input: [
+          `${BROKER_ORIGIN}/v1/chat/completions`,
+          { method: 'POST', headers, body: codexBody() },
+        ],
+        message: /non-broker destination/,
+      },
+      {
+        name: 'wrong originator',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers: { ...headers, originator: 'codex' },
+            body: codexBody(),
+          },
+        ],
+        message: /originator/,
+      },
+      {
+        name: 'wrong version',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers: { ...headers, version: '0.168.0' },
+            body: codexBody(),
+          },
+        ],
+        message: /client version/,
+      },
+      {
+        name: 'wrong user agent',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers: { ...headers, 'user-agent': 'python/1' },
+            body: codexBody(),
+          },
+        ],
+        message: /User-Agent/,
+      },
+      {
+        name: 'wrong model',
+        input: [
+          endpoint,
+          { method: 'POST', headers, body: codexBody('gpt-other') },
+        ],
+        message: /different model/,
+      },
+      {
+        name: 'not streaming',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: 'gpt-6.1-terra',
+              input: [],
+              stream: false,
+            }),
+          },
+        ],
+        message: /streamed/,
+      },
+      {
+        name: 'output cap',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: 'gpt-6.1-terra',
+              input: [],
+              stream: true,
+              max_output_tokens: 1,
+            }),
+          },
+        ],
+        message: /output-token cap/,
+      },
+      {
+        name: 'sampling',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: 'gpt-6.1-terra',
+              input: [],
+              stream: true,
+              temperature: 0.1,
+            }),
+          },
+        ],
+        message: /sampling control/,
+      },
+      {
+        name: 'chat metadata',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: 'gpt-6.1-terra',
+              input: [],
+              stream: true,
+              metadata: {},
+            }),
+          },
+        ],
+        message: /chat-completions metadata/,
+      },
+      {
+        name: 'service tier injection',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: 'gpt-6.1-terra',
+              input: [],
+              stream: true,
+              service_tier: 'priority\r\nX-Injected: 1',
+            }),
+          },
+        ],
+        message: /service tier/,
+      },
+      {
+        name: 'provider tool',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: 'gpt-6.1-terra',
+              input: [],
+              stream: true,
+              tools: [{ type: 'mcp', server_url: 'https://example.test' }],
+            }),
+          },
+        ],
+        message: /provider-side tool/,
+      },
+      {
+        name: 'persistence',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: 'gpt-6.1-terra',
+              input: [],
+              stream: true,
+              store: true,
+            }),
+          },
+        ],
+        message: /persistence/,
+      },
+      {
+        name: 'missing input',
+        input: [
+          endpoint,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ model: 'gpt-6.1-terra', stream: true }),
+          },
+        ],
+        message: /input array/,
+      },
+    ];
+    try {
+      for (const item of cases) {
+        await expect(transport.fetch(...item.input)).rejects.toThrow(
+          item.message,
+        );
+      }
+      expect(transport.stats.requests).toBe(0);
+      expect(broker.requests).toHaveLength(0);
+    } finally {
+      broker.stop();
+    }
+  });
+
+  test('parses Responses terminal events and failures', async () => {
+    const usage = {
+      input_tokens: 7,
+      output_tokens: 2,
+      total_tokens: 9,
+    };
+    const cases: Array<{
+      name: string;
+      wire: string;
+      outcome: string;
+      complete: boolean;
+    }> = [
+      {
+        name: 'completed',
+        wire: `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { usage } })}\n\n`,
+        outcome: 'complete',
+        complete: true,
+      },
+      {
+        name: 'done',
+        wire: `event: response.done\ndata: ${JSON.stringify({ type: 'response.done', response: { usage } })}\n\n`,
+        outcome: 'complete',
+        complete: true,
+      },
+      {
+        name: 'incomplete',
+        wire: `event: response.incomplete\ndata: ${JSON.stringify({ type: 'response.incomplete', response: { status: 'incomplete', usage } })}\n\n`,
+        outcome: 'complete',
+        complete: true,
+      },
+      {
+        name: 'missing usage',
+        wire: `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { id: 'r' } })}\n\n`,
+        outcome: 'missing-usage',
+        complete: false,
+      },
+      {
+        name: 'failed',
+        wire: `event: response.failed\ndata: ${JSON.stringify({ type: 'response.failed', response: { error: { message: 'bad' } } })}\n\n`,
+        outcome: 'stream-error',
+        complete: false,
+      },
+      {
+        name: 'error',
+        wire: `event: error\ndata: ${JSON.stringify({ type: 'error', message: 'bad' })}\n\n`,
+        outcome: 'stream-error',
+        complete: false,
+      },
+    ];
+    for (const item of cases) {
+      const broker = startRawBroker([new TextEncoder().encode(item.wire)]);
+      const transport = createBrokerTransport({
+        socketPath: broker.socketPath,
+        expectedModelId: 'gpt-6.1-terra',
+        policy: codexBrokerPolicy(),
+      });
+      try {
+        const response = await transport.fetch(
+          `${BROKER_ORIGIN}${CODEX_BROKER_PATH}`,
+          { method: 'POST', headers: codexRequestHeaders, body: codexBody() },
+        );
+        await response.arrayBuffer();
+        await transport.awaitUsageSettled();
+        expect(transport.stats.usage[0]).toMatchObject({
+          outcome: item.outcome,
+          complete: item.complete,
+        });
+      } finally {
+        broker.stop();
+      }
+    }
+  });
+
+  test('settles usage across split chunks and no [DONE]', async () => {
+    const wire = codexCompletionWire({
+      usage: { input_tokens: 7, output_tokens: 2, total_tokens: 9 },
+    });
+    const splitAt = wire.indexOf('event: response.completed');
+    const broker = startRawBroker([
+      new TextEncoder().encode(wire.slice(0, splitAt + 10)),
+      new TextEncoder().encode(wire.slice(splitAt + 10)),
+    ]);
+    const transport = createBrokerTransport({
+      socketPath: broker.socketPath,
+      expectedModelId: 'gpt-6.1-terra',
+      policy: codexBrokerPolicy(),
+    });
+    try {
+      const response = await transport.fetch(
+        `${BROKER_ORIGIN}${CODEX_BROKER_PATH}`,
+        { method: 'POST', headers: codexRequestHeaders, body: codexBody() },
+      );
+      await response.arrayBuffer();
+      await transport.awaitUsageSettled();
+      expect(transport.stats.usageComplete).toBe(true);
+      expect(transport.stats.usage[0]).toMatchObject({
+        outcome: 'complete',
+        promptTokens: 7,
+        completionTokens: 2,
+        totalTokens: 9,
+      });
+    } finally {
+      broker.stop();
+    }
+  });
+
+  test('cancellation before a terminal event is aborted', async () => {
+    const broker = startDelayedBroker(
+      [
+        new TextEncoder().encode(
+          `event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { id: 'r' } })}\n\n`,
+        ),
+      ],
+      10_000,
+    );
+    const transport = createBrokerTransport({
+      socketPath: broker.socketPath,
+      expectedModelId: 'gpt-6.1-terra',
+      policy: codexBrokerPolicy(),
+    });
+    try {
+      const response = await transport.fetch(
+        `${BROKER_ORIGIN}${CODEX_BROKER_PATH}`,
+        { method: 'POST', headers: codexRequestHeaders, body: codexBody() },
+      );
+      const reader = response.body!.getReader();
+      await reader.read();
+      await reader.cancel('cancelled before terminal');
+      await transport.awaitUsageSettled();
+      expect(transport.stats.usage[0]).toMatchObject({
+        complete: false,
+        outcome: 'aborted',
+      });
+    } finally {
+      broker.stop();
+    }
+  });
+
+  test('oversized Responses events are truncated', async () => {
+    const broker = startRawBroker([
+      new TextEncoder().encode(
+        `event: response.completed\ndata: {"padding":"${'x'.repeat(300 * 1024)}"}\n\n`,
+      ),
+    ]);
+    const transport = createBrokerTransport({
+      socketPath: broker.socketPath,
+      expectedModelId: 'gpt-6.1-terra',
+      policy: codexBrokerPolicy(),
+    });
+    try {
+      const response = await transport.fetch(
+        `${BROKER_ORIGIN}${CODEX_BROKER_PATH}`,
+        { method: 'POST', headers: codexRequestHeaders, body: codexBody() },
+      );
+      await response.arrayBuffer();
+      await transport.awaitUsageSettled();
+      expect(transport.stats.usage[0]).toMatchObject({
+        complete: false,
+        outcome: 'truncated',
+      });
+    } finally {
+      broker.stop();
     }
   });
 });

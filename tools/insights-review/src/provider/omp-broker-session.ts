@@ -47,7 +47,15 @@
 // None of this is an OS network boundary. A verified egress denial is still
 // required before any real job runs.
 // - `NO_AUTH_SENTINEL === "N/A"` suppresses `Authorization` in the OpenAI
-//   completions transport (`pi-ai/src/providers/openai-shared.ts:397`).
+//   completions transport (`pi-ai/src/providers/openai-shared.ts:397`). The
+//   Codex Responses transport does not suppress it: it sets
+//   `Authorization: Bearer N/A` unconditionally. The Codex policy accepts only
+//   that exact sentinel and drops it before the socket; the broker rejects any
+//   other value and injects the OAuth token itself.
+// - The Codex descriptor must be cloned onto the sentinel origin with
+//   `preferWebsockets: false`, no `remoteCompaction`, no caller headers and no
+//   `compat.extraBody`; otherwise the SDK leaves the broker transport or the
+//   broker rejects the body.
 //
 // The only destination this transport can reach is a private Unix socket. The
 // SDK sees a reserved, non-catalog sentinel origin, never the socket path and
@@ -66,29 +74,23 @@ import type {
 } from '@oh-my-pi/pi-coding-agent';
 import { OMP_EVIDENCE_TOOL_NAMES } from './omp';
 import {
-  MISTRAL_CALL_SOURCE,
-  MISTRAL_PROVIDER_ID,
-  MISTRAL_REQUIRED_API,
-  MISTRAL_VIBE_USER_AGENT,
-} from './omp-mistral';
+  BROKER_ORIGIN,
+  CODEX_BROKER_BASE_URL,
+  CODEX_BROKER_PATH,
+  MISTRAL_BROKER_BASE_URL,
+  MISTRAL_BROKER_PATH,
+  brokerPolicyFor,
+  prepareMistralBrokerModel,
+  type BrokerPolicy,
+  type BrokerUsageTrackerKind,
+} from './broker-provider-policy';
+import { applyCodexClientVersionPin } from './codex-client-version';
 
-/** Reserved origin the SDK names in its request; never dialed directly. */
-export const BROKER_ORIGIN = 'http://broker.invalid';
-/** The only endpoint the broker contract accepts. */
-export const BROKER_PATH = '/v1/chat/completions';
+export { BROKER_ORIGIN, CODEX_BROKER_BASE_URL, CODEX_BROKER_PATH };
+/** The only endpoint the Mistral broker contract accepts. */
+export const BROKER_PATH = MISTRAL_BROKER_PATH;
 /** Model base URL handed to the SDK. It is a sentinel, not a network host. */
-export const BROKER_BASE_URL = `${BROKER_ORIGIN}/v1`;
-
-const FORBIDDEN_HEADERS: ReadonlySet<string> = new Set([
-  'authorization',
-  'proxy-authorization',
-  'x-api-key',
-  'api-key',
-  'x-mistral-api-key',
-  'x-goog-api-key',
-  'cookie',
-  'set-cookie',
-]);
+export const BROKER_BASE_URL = MISTRAL_BROKER_BASE_URL;
 
 const EFFORTS: Readonly<Record<string, BrokerThinkingLevel>> = {
   off: 'off',
@@ -183,89 +185,13 @@ function validateEvidenceTools(
   return { toolNames: expected, customTools: tools };
 }
 
-function stripForbiddenHeaders(
-  headers: Record<string, string> | undefined,
-): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [name, value] of Object.entries(headers ?? {})) {
-    if (!FORBIDDEN_HEADERS.has(name.toLowerCase())) out[name] = value;
-  }
-  return out;
-}
-
 /**
- * Strict allowlist for `compat.extraBody`. The SDK applies extraBody after
- * building the request with `Object.assign`, so a supplied `max_tokens`,
- * `messages`, `tools`, `model`, or `stream` key would otherwise replace the
- * request. Only the forced Vibe metadata survives; every other key is
- * dropped. The result is frozen so later mutation cannot reintroduce one.
- */
-function vibeExtraBody(): Record<string, unknown> {
-  return Object.freeze({
-    metadata: Object.freeze({ call_source: MISTRAL_CALL_SOURCE }),
-  });
-}
-
-/**
- * Clones an explicit model onto the broker sentinel. It refuses a provider,
- * API, or transport the Vibe contract cannot cover, forces the exact
- * User-Agent and `metadata.call_source`, and drops credential-bearing model
- * headers instead of forwarding them. It performs no I/O and no discovery.
+ * Clones an explicit Mistral model onto the broker sentinel. Kept exported for
+ * the existing attended-broker contract and tests; the generic session uses
+ * {@link brokerPolicyFor}.
  */
 export function prepareBrokerModel(base: Model): Model {
-  if (base.provider !== MISTRAL_PROVIDER_ID) {
-    throw new Error(
-      `broker model provider must be exactly ${MISTRAL_PROVIDER_ID}`,
-    );
-  }
-  if (base.api !== MISTRAL_REQUIRED_API) {
-    throw new Error(`broker model api must be exactly ${MISTRAL_REQUIRED_API}`);
-  }
-  if (typeof base.id !== 'string' || base.id.length === 0) {
-    throw new Error('broker model id is missing');
-  }
-  if (base.transport !== undefined) {
-    throw new Error('broker model may not select a streaming transport');
-  }
-  if (base.remoteCompaction !== undefined) {
-    throw new Error('broker model may not configure remote compaction');
-  }
-  const thinking = base.thinking as unknown;
-  if (isPlainRecord(thinking) && thinking.unverified === true) {
-    throw new Error(
-      'broker model thinking metadata is unverified; offline capability verification is required',
-    );
-  }
-
-  const headers = {
-    ...stripForbiddenHeaders(base.headers),
-    'User-Agent': MISTRAL_VIBE_USER_AGENT,
-  };
-  const compat = base.compat as unknown;
-  if (isPlainRecord(compat) && compat.whenThinking !== undefined) {
-    throw new Error(
-      'broker model may not vary Mistral controls by thinking state',
-    );
-  }
-  return {
-    ...base,
-    baseUrl: BROKER_BASE_URL,
-    headers,
-    // The base model's resolver may execute operator config or return
-    // credentials. The broker path needs only these static headers.
-    resolveHeaders: async () => ({ ...headers }),
-    // The attended no-preset-token contract: the SDK may otherwise default
-    // stream options from `base.maxTokens` and emit max_tokens /
-    // max_completion_tokens. Keep the descriptor's context window and
-    // maxTokens metadata for budgeting, but never put a cap on the wire.
-    omitMaxOutputTokens: true,
-    // Freeze the compat object as well so the allowlisted extraBody cannot be
-    // replaced after construction.
-    compat: Object.freeze({
-      ...base.compat,
-      extraBody: vibeExtraBody(),
-    }) as Model['compat'],
-  };
+  return prepareMistralBrokerModel(base);
 }
 
 export interface BrokerSelectorTarget {
@@ -317,6 +243,7 @@ export type BrokerUsageOutcome =
   | 'missing-usage'
   | 'malformed-usage'
   | 'truncated'
+  | 'stream-error'
   | 'no-body'
   | 'http-error'
   | 'transport-error'
@@ -361,22 +288,24 @@ function tokenCount(value: unknown): number | null {
 /** Upper bound retained for one SSE event, measured in UTF-8 bytes. */
 const MAX_SSE_EVENT_BYTES = 256 * 1024;
 /** Finish reasons the SDK treats as a completed assistant turn. */
-const ALLOWED_FINISH_REASONS: ReadonlySet<string> = new Set([
-  'stop',
-  'length',
-  'tool_calls',
-  'function_call',
-  'content_filter',
-  'model_length',
-]);
+const ALLOWED_FINISH_REASONS: Readonly<Record<string, true>> = Object.freeze({
+  stop: true,
+  length: true,
+  tool_calls: true,
+  function_call: true,
+  content_filter: true,
+  model_length: true,
+});
 
-function createSseUsageTracker(): {
+interface SseUsageTracker {
   consume(text: string): void;
   terminalComplete(): boolean;
   finish(
     override?: 'aborted' | 'transport-error' | 'truncated',
   ): Omit<MutableUsageRecord, 'attempt' | 'httpStatus'>;
-} {
+}
+
+function createChatCompletionsUsageTracker(): SseUsageTracker {
   let event = '';
   let eventBytes = 0;
   let carryCR = '';
@@ -415,7 +344,7 @@ function createSseUsageTracker(): {
       if (
         isPlainRecord(choice) &&
         typeof choice.finish_reason === 'string' &&
-        ALLOWED_FINISH_REASONS.has(choice.finish_reason)
+        Object.hasOwn(ALLOWED_FINISH_REASONS, choice.finish_reason)
       ) {
         sawFinishReason = true;
       }
@@ -570,6 +499,200 @@ function createSseUsageTracker(): {
   };
 }
 
+/**
+ * Responses-API usage observer. Codex streams `response.completed`,
+ * `response.done` or `response.incomplete` terminal events with
+ * `response.usage`; failures arrive as `error` or `response.failed`. There is
+ * no `[DONE]` and no chat-completions `choices[].finish_reason`.
+ */
+function createResponsesUsageTracker(): SseUsageTracker {
+  let event = '';
+  let eventBytes = 0;
+  let carryCR = '';
+  let overflow = false;
+  let sawTerminal = false;
+  let succeeded = false;
+  let failed = false;
+  let sawUsage = false;
+  let usageIsFinal = false;
+  let malformed = false;
+  let promptTokens: number | null = null;
+  let completionTokens: number | null = null;
+  let totalTokens: number | null = null;
+
+  const inspect = (block: string): void => {
+    if (sawTerminal) return;
+    let eventName: string | undefined;
+    const dataLines: string[] = [];
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).replace(/^ /, ''));
+      }
+    }
+    const data = dataLines.join('\n');
+    if (data.length === 0 || data === '[DONE]') return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      malformed = true;
+      return;
+    }
+    if (!isPlainRecord(parsed)) return;
+    const type =
+      typeof parsed.type === 'string' ? parsed.type : (eventName ?? '');
+    if (type === 'error' || type === 'response.failed') {
+      failed = true;
+      sawTerminal = true;
+      return;
+    }
+    if (
+      type !== 'response.completed' &&
+      type !== 'response.done' &&
+      type !== 'response.incomplete'
+    ) {
+      return;
+    }
+    sawTerminal = true;
+    const response = isPlainRecord(parsed.response)
+      ? parsed.response
+      : undefined;
+    const usage = response?.usage ?? parsed.usage;
+    if (usage === undefined || usage === null) {
+      if (sawUsage) usageIsFinal = false;
+      return;
+    }
+    if (!isPlainRecord(usage)) {
+      malformed = true;
+      return;
+    }
+    const hasTokenField =
+      Object.hasOwn(usage, 'input_tokens') ||
+      Object.hasOwn(usage, 'output_tokens') ||
+      Object.hasOwn(usage, 'total_tokens');
+    if (!hasTokenField) return;
+    if (sawUsage) usageIsFinal = false;
+    const prompt = tokenCount(usage.input_tokens);
+    const completion = tokenCount(usage.output_tokens);
+    if (prompt === null || completion === null) {
+      malformed = true;
+      return;
+    }
+    let total: number | null = null;
+    if (usage.total_tokens !== undefined) {
+      total = tokenCount(usage.total_tokens);
+      if (total === null || total !== prompt + completion) {
+        malformed = true;
+        return;
+      }
+    }
+    promptTokens = prompt;
+    completionTokens = completion;
+    totalTokens = total ?? prompt + completion;
+    sawUsage = true;
+    usageIsFinal = true;
+    succeeded = true;
+  };
+
+  return {
+    consume(text) {
+      if (sawTerminal || overflow) return;
+      let normalized = carryCR.length > 0 ? carryCR + text : text;
+      carryCR = '';
+      if (normalized.endsWith('\r')) {
+        carryCR = '\r';
+        normalized = normalized.slice(0, -1);
+      }
+      normalized = normalized.replace(/\r\n?/g, '\n');
+      let pos = 0;
+      while (pos < normalized.length) {
+        if (event.endsWith('\n') && normalized[pos] === '\n') {
+          inspect(event);
+          event = '';
+          eventBytes = 0;
+          pos += 1;
+          if (sawTerminal) return;
+          continue;
+        }
+        const boundary = normalized.indexOf('\n\n', pos);
+        if (boundary === -1) {
+          const remaining = normalized.slice(pos);
+          const bytes = Buffer.byteLength(remaining, 'utf8');
+          if (eventBytes + bytes > MAX_SSE_EVENT_BYTES) {
+            overflow = true;
+            event = '';
+            eventBytes = 0;
+            return;
+          }
+          event += remaining;
+          eventBytes += bytes;
+          return;
+        }
+        const segment = normalized.slice(pos, boundary);
+        const bytes = Buffer.byteLength(segment, 'utf8');
+        if (eventBytes + bytes > MAX_SSE_EVENT_BYTES) {
+          overflow = true;
+          event = '';
+          eventBytes = 0;
+          return;
+        }
+        event += segment;
+        eventBytes += bytes;
+        inspect(event);
+        event = '';
+        eventBytes = 0;
+        pos = boundary + 2;
+        if (sawTerminal) return;
+      }
+    },
+    terminalComplete() {
+      return (
+        succeeded &&
+        sawUsage &&
+        usageIsFinal &&
+        !malformed &&
+        !overflow &&
+        !failed
+      );
+    },
+    finish(override) {
+      const truncated = event.length > 0 || carryCR.length > 0;
+      const outcome: BrokerUsageOutcome = override
+        ? override
+        : overflow
+          ? 'truncated'
+          : malformed
+            ? 'malformed-usage'
+            : failed
+              ? 'stream-error'
+              : truncated
+                ? 'truncated'
+                : !sawTerminal
+                  ? 'truncated'
+                  : !sawUsage
+                    ? 'missing-usage'
+                    : !usageIsFinal
+                      ? 'malformed-usage'
+                      : 'complete';
+      return {
+        complete: outcome === 'complete',
+        outcome,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+      };
+    },
+  };
+}
+
+function createUsageTracker(kind: BrokerUsageTrackerKind): SseUsageTracker {
+  return kind === 'responses'
+    ? createResponsesUsageTracker()
+    : createChatCompletionsUsageTracker();
+}
+
 export interface BrokerTransportStats {
   /**
    * Validated broker fetch attempts. This counts wire attempts, not main-loop
@@ -618,6 +741,11 @@ export interface BrokerTransportOptions {
   /** Exact model id every request body must name. */
   readonly expectedModelId: string;
   /**
+   * Fixed provider policy. Defaults to the Mistral Vibe contract so existing
+   * direct transport tests keep their original behavior.
+   */
+  readonly policy?: BrokerPolicy;
+  /**
    * Hard wire-attempt cap. Each validated POST — including one issued by an
    * SDK retry — consumes one attempt; an attempt over the cap is refused
    * before touching the socket. Omitted means unbounded for direct transport
@@ -648,6 +776,8 @@ export function createBrokerTransport(
   ) {
     throw new Error('maxWireRequests must be a positive integer');
   }
+  const policy =
+    options.policy ?? brokerPolicyFor('mistral', 'openai-completions');
   const usageRecords: MutableUsageRecord[] = [];
   const activeBodies = new Set<{
     finish(override?: 'aborted' | 'transport-error' | 'truncated'): void;
@@ -753,7 +883,7 @@ export function createBrokerTransport(
     const url = new URL(request.url);
     if (
       url.origin !== BROKER_ORIGIN ||
-      url.pathname !== BROKER_PATH ||
+      url.pathname !== policy.requestPath ||
       url.search !== '' ||
       url.hash !== ''
     ) {
@@ -763,21 +893,7 @@ export function createBrokerTransport(
       throw new Error('broker transport accepts POST only');
     }
 
-    for (const name of request.headers.keys()) {
-      if (FORBIDDEN_HEADERS.has(name.toLowerCase())) {
-        throw new Error(`broker transport refused credential header ${name}`);
-      }
-    }
-    const contentType = request.headers.get('content-type') ?? '';
-    if (!contentType.toLowerCase().startsWith('application/json')) {
-      throw new Error('broker transport requires a JSON request body');
-    }
-    if (request.headers.get('accept') !== 'text/event-stream') {
-      throw new Error('broker transport requires SSE accept');
-    }
-    if (request.headers.get('user-agent') !== MISTRAL_VIBE_USER_AGENT) {
-      throw new Error('broker transport requires the exact Vibe User-Agent');
-    }
+    policy.validateTransportHeaders(request.headers);
 
     const serialized = await request.text();
     let parsed: unknown;
@@ -789,30 +905,7 @@ export function createBrokerTransport(
     if (!isPlainRecord(parsed)) {
       throw new Error('broker transport requires a JSON object body');
     }
-    if (parsed.model !== options.expectedModelId) {
-      throw new Error(
-        'broker transport refused a request for a different model',
-      );
-    }
-    if (parsed.stream !== true) {
-      throw new Error('broker transport requires a streamed request');
-    }
-    if (
-      Object.hasOwn(parsed, 'max_tokens') ||
-      Object.hasOwn(parsed, 'max_completion_tokens')
-    ) {
-      throw new Error('broker transport refused an output-token cap');
-    }
-    const metadata = parsed.metadata;
-    if (
-      !isPlainRecord(metadata) ||
-      Object.keys(metadata).length !== 1 ||
-      metadata.call_source !== MISTRAL_CALL_SOURCE
-    ) {
-      throw new Error(
-        'broker transport requires the Vibe call_source metadata',
-      );
-    }
+    policy.validateTransportBody(parsed, options.expectedModelId);
 
     if (
       options.maxWireRequests !== undefined &&
@@ -826,13 +919,9 @@ export function createBrokerTransport(
 
     let response: Response;
     try {
-      response = await runtimeFetch(`http://localhost${BROKER_PATH}`, {
+      response = await runtimeFetch(`http://localhost${policy.requestPath}`, {
         method: 'POST',
-        headers: new Headers({
-          'content-type': 'application/json',
-          accept: 'text/event-stream',
-          'user-agent': MISTRAL_VIBE_USER_AGENT,
-        }),
+        headers: new Headers(policy.socketHeaders(request.headers)),
         body: serialized,
         signal: request.signal,
         redirect: 'error',
@@ -871,7 +960,7 @@ export function createBrokerTransport(
       return response;
     }
 
-    const tracker = createSseUsageTracker();
+    const tracker = createUsageTracker(policy.usageTracker);
     const decoder = new TextDecoder('utf-8', { fatal: true });
     const reader = response.body.getReader();
     let finished = false;
@@ -1003,6 +1092,11 @@ export interface BrokerSessionInput {
    */
   readonly maxRequests?: number;
   readonly wallTimeMs?: number;
+  /**
+   * Codex client version supplied by the parent job. Must equal the offline
+   * cache pin; it is applied to the process before any SDK version read.
+   */
+  readonly codexClientVersion?: string;
 }
 
 export interface BrokerSession {
@@ -1055,7 +1149,14 @@ export async function createBrokerSession(
     throw new Error('agentDir and cwd must be separate directories');
   }
 
-  const model = prepareBrokerModel(input.model);
+  const base = input.model;
+  const policy = brokerPolicyFor(base.provider, base.api);
+  if (policy.provider === 'openai-codex') {
+    applyCodexClientVersionPin(input.codexClientVersion);
+  } else if (input.codexClientVersion !== undefined) {
+    throw new Error('Codex client version is not valid for this provider');
+  }
+  const model = policy.prepareModel(base);
   const selector = resolveBrokerSelector(input.selector, model);
   const evidenceTools = validateEvidenceTools(
     input.toolNames,
@@ -1136,6 +1237,7 @@ export async function createBrokerSession(
     const activeTransport = createBrokerTransport({
       socketPath: input.socketPath,
       expectedModelId: model.id,
+      policy,
       maxWireRequests: maxRequests,
     });
     transport = activeTransport;

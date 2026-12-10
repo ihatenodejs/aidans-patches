@@ -22,7 +22,12 @@ import type {
   BackfillApplyDocument,
   BackfillRunDocument,
 } from './commands/backfill';
-import { applyDocuments, canonicalJson } from './publisher';
+import {
+  applyDocuments,
+  canonicalJson,
+  canonicalizeObservationIds,
+  canonicalizeSetArrays,
+} from './publisher';
 import { sha256Hex } from './paths';
 import { createStorage } from './storage';
 import type { InsightsStorage } from './storage';
@@ -1348,7 +1353,7 @@ describe('backfill apply', () => {
       .result as BackfillApplyDocument;
     expect(firstDocument.apps[0]!.result.applied).toEqual([path]);
     expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
-      canonicalJson(proposal),
+      canonicalJson(normalizedObservationDocument(proposal)),
     );
 
     const second = await runBackfill(root, ['--mode', 'apply'], { config });
@@ -1530,6 +1535,10 @@ describe('backfill apply', () => {
     expect(existsSync(join(config.datasetPath, path))).toBe(false);
   });
 
+  function normalizedObservationDocument(value: unknown): unknown {
+    return canonicalizeObservationIds(canonicalizeSetArrays(value));
+  }
+
   test('merges same-path observation proposals into one document', async () => {
     const root = tempRoot();
     const config = configFor(root);
@@ -1563,7 +1572,11 @@ describe('backfill apply', () => {
     expect(document.apps[0]!.documents).toBe(1);
     expect(document.apps[0]!.result.applied).toEqual([path]);
     expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
-      canonicalJson(observationDocument([firstObservation, secondObservation])),
+      canonicalJson(
+        normalizedObservationDocument(
+          observationDocument([firstObservation, secondObservation]),
+        ),
+      ),
     );
   });
 
@@ -1639,7 +1652,7 @@ describe('backfill apply', () => {
     expect(existsSync(join(config.datasetPath, path))).toBe(false);
   });
 
-  test('single observation proposal passes through unchanged', async () => {
+  test('single observation proposal is normalized and applied', async () => {
     const root = tempRoot();
     const config = configFor(root);
     const task = taskFixture('com.alpha', 'baseline', 'a');
@@ -1661,7 +1674,7 @@ describe('backfill apply', () => {
     expect(document.error).toBeNull();
     expect(document.apps[0]!.result.applied).toEqual([path]);
     expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
-      canonicalJson(proposal),
+      canonicalJson(normalizedObservationDocument(proposal)),
     );
   });
 
@@ -1837,7 +1850,7 @@ describe('backfill apply', () => {
     const result = await runBackfill(root, ['--mode', 'apply'], { config });
     expect(result.code).toBe(0);
     expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
-      canonicalJson(proposal),
+      canonicalJson(normalizedObservationDocument(proposal)),
     );
   });
 
@@ -1943,10 +1956,12 @@ describe('backfill apply', () => {
     expect(document.error).toBeNull();
     expect(document.apps[0]!.result.applied).toEqual([path]);
 
-    const expected = observationDocument([
-      { id: 'obs-com-alpha-1.0.0-002', evidence: [evidenceA, evidenceZ] },
-      { id: 'obs-com-alpha-1.0.0-001', evidence: [] },
-    ]);
+    const expected = normalizedObservationDocument(
+      observationDocument([
+        { id: 'obs-com-alpha-1.0.0-002', evidence: [evidenceA, evidenceZ] },
+        { id: 'obs-com-alpha-1.0.0-001', evidence: [] },
+      ]),
+    );
     expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
       canonicalJson(expected),
     );

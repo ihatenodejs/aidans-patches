@@ -5,10 +5,11 @@
 // worker entry remain unconditionally refused by `OMP_EXECUTION_BLOCKED`.
 //
 // Per run the provider:
-//   1. resolves the exact configured Mistral model from the operator's
-//      offline models.db cache (no bundled fallback, discovery, or network);
-//   2. reads exactly one enabled `login` API key from the trusted local OMP
-//      auth storage, under the operator's attended authorization;
+//   1. resolves the exact configured model (Mistral Vibe or OpenAI Codex)
+//      from the operator's offline models.db cache (no bundled fallback,
+//      discovery, or network);
+//   2. reads exactly one enabled credential from the trusted local OMP auth
+//      storage, under the operator's attended authorization;
 //   3. starts the credential-holding broker with the injected upstream fetch;
 //   4. builds the default-deny broker sandbox profile and probes it (broker
 //      Unix socket reachable, loopback TCP denied);
@@ -39,8 +40,22 @@ import type {
   ReviewProvider,
   UsageRecord,
 } from '../types';
+import {
+  CODEX_BASE_URL,
+  getCodexAccountId,
+} from '@oh-my-pi/pi-catalog/wire/codex';
 import { resolveMistralBrokerCredential } from './mistral-broker-credentials';
-import { startMistralBroker, type MistralBroker } from './mistral-broker';
+import { startMistralBroker } from './mistral-broker';
+import { startCodexBroker } from './openai-codex-broker';
+import {
+  isBrokerIdentity,
+  stripNestedExtraBody,
+  type BrokerProvider,
+} from './broker-provider-policy';
+import {
+  CODEX_CLIENT_VERSION_PIN,
+  applyCodexClientVersionPin,
+} from './codex-client-version';
 import { MISTRAL_PROVIDER_ID } from './omp-mistral';
 import {
   runLinuxHandoff,
@@ -79,8 +94,36 @@ const ISO_8601_TIMESTAMP =
 
 /** Credential held only by the broker start call, then closed/forgotten. */
 export interface AttendedBrokerCredential {
-  readonly apiKey: string;
+  /** Mistral login API key. */
+  readonly apiKey?: string;
+  /** ChatGPT OAuth access token; broker trust domain only. */
+  readonly accessToken?: string;
+  /** ChatGPT account id; broker trust domain only. */
+  readonly accountId?: string;
   close(): void | Promise<void>;
+}
+
+/** Provider-parameterized broker start request. */
+export interface AttendedBrokerStartOptions {
+  readonly provider: BrokerProvider;
+  readonly model: string;
+  readonly apiKey?: string;
+  readonly accessToken?: string;
+  readonly accountId?: string;
+  readonly codexClientVersion?: string;
+  readonly fetch: typeof globalThis.fetch;
+  readonly parentDirectory: string;
+  readonly bodyTimeoutMs?: number;
+  readonly maxRequests?: number;
+  readonly maxConcurrent?: number;
+  readonly upstreamIdleTimeoutMs: number | null;
+  readonly signal?: AbortSignal;
+  readonly workerGroup?: { gid: number };
+}
+
+export interface AttendedBrokerHandle {
+  readonly socketPath: string;
+  close(): Promise<void>;
 }
 
 /** Injectable seams for offline end-to-end tests; production omits these. */
@@ -90,8 +133,11 @@ export interface AttendedBrokerProviderDeps {
   /** Defaults to the trusted local OMP AuthStorage. */
   readonly resolveCredential?: (
     auth: OmpBenchmarkAuthorization,
+    provider?: BrokerProvider,
   ) => Promise<AttendedBrokerCredential> | AttendedBrokerCredential;
-  readonly startBroker?: typeof startMistralBroker;
+  readonly startBroker?: (
+    options: AttendedBrokerStartOptions,
+  ) => Promise<AttendedBrokerHandle>;
   readonly probeSandbox?: (
     options: BrokerSandboxProbeOptions,
   ) => Promise<BrokerSandboxProbeResult> | BrokerSandboxProbeResult;
@@ -165,6 +211,153 @@ export function selectAttendedMistralCredential(storage: AuthStorage): {
   };
 }
 
+/** Chat access tokens are refreshed by the SDK one minute before expiry. */
+const CODEX_EXPIRY_MARGIN_MS = 120_000;
+
+/**
+ * Selects exactly one enabled `openai-codex` OAuth row and resolves its stored
+ * access token/account id without ranking, rotation, or sibling fallback.
+ *
+ * The row's expiry is checked before `accessById`: an expired token would make
+ * the SDK refresh it, rotate the refresh token and write the operator store.
+ * The attended path fails closed instead, so a human must sign in again.
+ */
+export async function selectAttendedCodexCredential(
+  storage: AuthStorage,
+): Promise<{
+  accessToken: string;
+  accountId: string;
+  credentialId: number;
+}> {
+  let rows;
+  try {
+    rows = storage.credentials.list('openai-codex');
+  } catch {
+    throw new Error('OpenAI Codex credential storage is unavailable');
+  }
+  const eligible = rows.filter(
+    (row) =>
+      row.provider === 'openai-codex' &&
+      row.disabledCause === null &&
+      row.credential.type === 'oauth',
+  );
+  if (eligible.length !== 1) {
+    throw new Error(
+      'attended OpenAI Codex execution requires exactly one enabled OAuth ' +
+        `credential in operator auth storage (found ${eligible.length})`,
+    );
+  }
+  const row = eligible[0]!;
+  const credential = row.credential;
+  if (credential.type !== 'oauth') {
+    throw new Error('selected OpenAI Codex credential is not OAuth');
+  }
+  if (
+    typeof credential.access !== 'string' ||
+    credential.access.length === 0 ||
+    typeof credential.refresh !== 'string' ||
+    credential.refresh.length === 0 ||
+    !Number.isFinite(credential.expires) ||
+    credential.expires <= Date.now() + CODEX_EXPIRY_MARGIN_MS
+  ) {
+    throw new Error(
+      'OpenAI Codex credential is expired or expiring; sign in again before retrying',
+    );
+  }
+  let resolution;
+  try {
+    resolution = await storage.oauth.accessById('openai-codex', row.id);
+  } catch {
+    throw new Error('OpenAI Codex credential access is unavailable');
+  }
+  if (resolution === undefined || !resolution.ok) {
+    throw new Error('OpenAI Codex credential access is unavailable');
+  }
+  const accessToken = resolution.accessToken;
+  if (
+    typeof accessToken !== 'string' ||
+    accessToken.length === 0 ||
+    /\s|\p{Cc}/u.test(accessToken)
+  ) {
+    throw new Error('OpenAI Codex credential access is unavailable');
+  }
+  const accountId =
+    typeof resolution.accountId === 'string' && resolution.accountId.length > 0
+      ? resolution.accountId
+      : getCodexAccountId(accessToken);
+  if (
+    typeof accountId !== 'string' ||
+    accountId.length === 0 ||
+    !/^[A-Za-z0-9._-]+$/.test(accountId)
+  ) {
+    throw new Error('OpenAI Codex account id is unavailable');
+  }
+  return { accessToken, accountId, credentialId: row.id };
+}
+
+/** Dispatches one attended broker start to the fixed provider implementation. */
+async function startAttendedBroker(
+  options: AttendedBrokerStartOptions,
+): Promise<AttendedBrokerHandle> {
+  if (options.provider === MISTRAL_PROVIDER_ID) {
+    if (typeof options.apiKey !== 'string' || options.apiKey.length === 0) {
+      throw new Error('selected attended credential is empty');
+    }
+    return startMistralBroker({
+      model: options.model,
+      apiKey: options.apiKey,
+      fetch: options.fetch,
+      parentDirectory: options.parentDirectory,
+      ...(options.bodyTimeoutMs === undefined
+        ? {}
+        : { bodyTimeoutMs: options.bodyTimeoutMs }),
+      ...(options.maxRequests === undefined
+        ? {}
+        : { maxRequests: options.maxRequests }),
+      ...(options.maxConcurrent === undefined
+        ? {}
+        : { maxConcurrent: options.maxConcurrent }),
+      upstreamIdleTimeoutMs: options.upstreamIdleTimeoutMs,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(options.workerGroup === undefined
+        ? {}
+        : { workerGroup: options.workerGroup }),
+    });
+  }
+  if (
+    typeof options.accessToken !== 'string' ||
+    options.accessToken.length === 0 ||
+    typeof options.accountId !== 'string' ||
+    options.accountId.length === 0
+  ) {
+    throw new Error('selected attended credential is incomplete');
+  }
+  return startCodexBroker({
+    model: options.model,
+    accessToken: options.accessToken,
+    accountId: options.accountId,
+    ...(options.codexClientVersion === undefined
+      ? {}
+      : { codexClientVersion: options.codexClientVersion }),
+    fetch: options.fetch,
+    parentDirectory: options.parentDirectory,
+    ...(options.bodyTimeoutMs === undefined
+      ? {}
+      : { bodyTimeoutMs: options.bodyTimeoutMs }),
+    ...(options.maxRequests === undefined
+      ? {}
+      : { maxRequests: options.maxRequests }),
+    ...(options.maxConcurrent === undefined
+      ? {}
+      : { maxConcurrent: options.maxConcurrent }),
+    upstreamIdleTimeoutMs: options.upstreamIdleTimeoutMs,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+    ...(options.workerGroup === undefined
+      ? {}
+      : { workerGroup: options.workerGroup }),
+  });
+}
+
 /**
  * Creates the attended provider. It performs no credential read, broker start,
  * probe, or network call; those happen per `run`.
@@ -206,24 +399,38 @@ export async function createAttendedBrokerProvider(
   const upstreamFetch = deps.upstreamFetch ?? globalThis.fetch;
   const resolveCredential =
     deps.resolveCredential ??
-    (async () =>
-      loadLocalMistralCredential(
+    (async (_auth: OmpBenchmarkAuthorization, provider?: BrokerProvider) => {
+      const selectedProvider = provider ?? MISTRAL_PROVIDER_ID;
+      if (selectedProvider === 'openai-codex') {
+        applyCodexClientVersionPin();
+      }
+      return loadLocalAttendedCredential(
         deps.agentDir ?? (await discoverLocalAgentDir()),
+        selectedProvider,
         deps.authStoragePath,
-      ));
-  const startBroker = deps.startBroker ?? startMistralBroker;
+      );
+    });
+  const startBroker = deps.startBroker ?? startAttendedBroker;
   const probeSandbox = deps.probeSandbox ?? probeBrokerSandbox;
   const runSandboxedWorker =
     deps.runSandboxedWorker ?? runBrokerSandboxedWorker;
   const resolveModel =
     deps.resolveModel ??
-    (async (selector: string) =>
-      resolveCachedMistralModel(selector, {
+    (async (selector: string) => {
+      const identity = selector.includes(':')
+        ? selector.slice(0, selector.indexOf(':'))
+        : selector;
+      if (identity.startsWith('openai-codex/')) {
+        // Apply the pin before any SDK import that might read the version.
+        applyCodexClientVersionPin();
+      }
+      return resolveCachedBrokerModel(selector, {
         agentDir: deps.agentDir ?? (await discoverLocalAgentDir()),
         ...(deps.modelsCachePath === undefined
           ? {}
           : { cacheDbPath: deps.modelsCachePath }),
-      }));
+      });
+    });
 
   const active = new Set<AbortController>();
   let disposed = false;
@@ -245,7 +452,14 @@ export async function createAttendedBrokerProvider(
         if (model === undefined) {
           return failedResult(
             request,
-            'configured selector does not resolve to a Mistral model in the offline cache',
+            'configured selector does not resolve in the offline cache',
+            selector,
+          );
+        }
+        if (!isBrokerIdentity(model.provider, model.api)) {
+          return failedResult(
+            request,
+            'configured selector does not resolve to an authorized broker model',
             selector,
           );
         }
@@ -272,18 +486,28 @@ export async function createAttendedBrokerProvider(
         ? Math.max(0, Math.floor(request.limits.maxRequests))
         : 0;
 
+      const provider = model.provider as BrokerProvider;
       const controller = new AbortController();
       active.add(controller);
       let credential: AttendedBrokerCredential | undefined;
-      let broker: MistralBroker | undefined;
+      let broker: AttendedBrokerHandle | undefined;
       let jobDir: string | undefined;
       try {
-        credential = await resolveCredential(auth);
-        if (
-          typeof credential.apiKey !== 'string' ||
-          credential.apiKey.length === 0
+        credential = await resolveCredential(auth, provider);
+        if (provider === MISTRAL_PROVIDER_ID) {
+          if (
+            typeof credential.apiKey !== 'string' ||
+            credential.apiKey.length === 0
+          ) {
+            throw new Error('selected attended credential is empty');
+          }
+        } else if (
+          typeof credential.accessToken !== 'string' ||
+          credential.accessToken.length === 0 ||
+          typeof credential.accountId !== 'string' ||
+          credential.accountId.length === 0
         ) {
-          throw new Error('selected Mistral credential is empty');
+          throw new Error('selected attended credential is incomplete');
         }
         if (deps.linuxHandoff === undefined) {
           mkdirSync(requestedParent, { recursive: true, mode: 0o700 });
@@ -294,10 +518,18 @@ export async function createAttendedBrokerProvider(
           jobDir = mkdtempSync(join(brokerParentDirectory, 'job-'));
         }
         broker = await startBroker({
+          provider,
           model: model.id,
-          apiKey: credential.apiKey,
+          ...(provider === MISTRAL_PROVIDER_ID
+            ? { apiKey: credential.apiKey }
+            : {
+                accessToken: credential.accessToken,
+                accountId: credential.accountId,
+                codexClientVersion: CODEX_CLIENT_VERSION_PIN,
+              }),
           fetch: upstreamFetch,
           parentDirectory: brokerParentDirectory,
+          maxRequests,
           upstreamIdleTimeoutMs: null,
           signal: controller.signal,
           ...(deps.linuxHandoff === undefined
@@ -321,6 +553,9 @@ export async function createAttendedBrokerProvider(
             selector,
             request,
             attended: true,
+            ...(provider === 'openai-codex'
+              ? { codexClientVersion: CODEX_CLIENT_VERSION_PIN }
+              : {}),
           };
           const running = (deps.runLinuxHandoff ?? runLinuxHandoff)({
             ...deps.linuxHandoff,
@@ -407,6 +642,9 @@ export async function createAttendedBrokerProvider(
           selector,
           request,
           attended: true,
+          ...(provider === 'openai-codex'
+            ? { codexClientVersion: CODEX_CLIENT_VERSION_PIN }
+            : {}),
         };
         writeFileSync(
           join(jobDir, BROKER_ENTRY_JOB_FILE),
@@ -521,13 +759,9 @@ export interface CachedMistralModelOptions {
   cacheDbPath?: string;
 }
 
-/**
- * Resolves one exact Mistral model from the operator's offline
- * `<agentDir>/models.db` discovery cache. No models.yml, credential, or
- * network access participates; a missing cache/database/model fails closed.
- */
-export async function resolveCachedMistralModel(
+async function loadOfflineCachedModel(
   selector: string,
+  expectedProvider: BrokerProvider,
   options: CachedMistralModelOptions,
 ): Promise<Model | undefined> {
   const colon = selector.indexOf(':');
@@ -536,7 +770,7 @@ export async function resolveCachedMistralModel(
   if (slash <= 0 || slash === identity.length - 1) return undefined;
   const provider = identity.slice(0, slash);
   const id = identity.slice(slash + 1);
-  if (provider !== MISTRAL_PROVIDER_ID) return undefined;
+  if (provider !== expectedProvider) return undefined;
   const cacheDbPath =
     options.cacheDbPath ?? join(options.agentDir, 'models.db');
   if (!existsSync(cacheDbPath)) return undefined;
@@ -570,16 +804,64 @@ export async function resolveCachedMistralModel(
   }
 }
 
-async function discoverLocalAgentDir(): Promise<string> {
-  // The SDK owns the default agent-dir resolution (OMP_HOME and overrides).
-  // Keep this lazy so a caller that injects both model and credential seams
-  // never loads the coding agent.
-  const sdk = await import('@oh-my-pi/pi-coding-agent');
-  return sdk.Settings.isolated({}).getAgentDir();
+/**
+ * Resolves one exact Mistral model from the operator's offline
+ * `<agentDir>/models.db` discovery cache. No models.yml, credential, or
+ * network access participates; a missing cache/database/model fails closed.
+ */
+export async function resolveCachedMistralModel(
+  selector: string,
+  options: CachedMistralModelOptions,
+): Promise<Model | undefined> {
+  return loadOfflineCachedModel(selector, MISTRAL_PROVIDER_ID, options);
 }
 
-async function loadLocalMistralCredential(
+/**
+ * Resolves the exact Codex descriptor under the fixed client-version pin. The
+ * pin selects the `openai-codex:0.172.0` cache namespace and disables the
+ * SDK's npm refresh; any missing or mismatched descriptor fails closed.
+ */
+export async function resolveCachedCodexModel(
+  selector: string,
+  options: CachedMistralModelOptions,
+): Promise<Model | undefined> {
+  applyCodexClientVersionPin();
+  const model = await loadOfflineCachedModel(selector, 'openai-codex', options);
+  if (model === undefined) return undefined;
+  if (
+    model.provider !== 'openai-codex' ||
+    model.api !== 'openai-codex-responses' ||
+    model.baseUrl !== CODEX_BASE_URL
+  ) {
+    return undefined;
+  }
+  return model;
+}
+
+/** Dispatches the offline cache resolver by the selector's provider prefix. */
+export async function resolveCachedBrokerModel(
+  selector: string,
+  options: CachedMistralModelOptions,
+): Promise<Model | undefined> {
+  const colon = selector.indexOf(':');
+  const identity = colon === -1 ? selector : selector.slice(0, colon);
+  const provider = identity.slice(0, identity.indexOf('/'));
+  if (provider === MISTRAL_PROVIDER_ID) {
+    return resolveCachedMistralModel(selector, options);
+  }
+  if (provider === 'openai-codex') {
+    return resolveCachedCodexModel(selector, options);
+  }
+  return undefined;
+}
+
+/**
+ * Reads exactly one enabled credential for the selected provider. Codex checks
+ * expiry before resolution so the SDK cannot silently refresh/rotate.
+ */
+async function loadLocalAttendedCredential(
   agentDir: string,
+  provider: BrokerProvider,
   dbPath?: string,
 ): Promise<AttendedBrokerCredential> {
   // Production uses OMP's own discovery so encrypted local auth and an
@@ -593,9 +875,17 @@ async function loadLocalMistralCredential(
           await import('@oh-my-pi/pi-coding-agent/session/auth-storage')
         ).AuthStorage.create(dbPath);
   try {
-    const selected = selectAttendedMistralCredential(storage);
+    if (provider === MISTRAL_PROVIDER_ID) {
+      const selected = selectAttendedMistralCredential(storage);
+      return {
+        apiKey: selected.apiKey,
+        close: () => storage.close(),
+      };
+    }
+    const selected = await selectAttendedCodexCredential(storage);
     return {
-      apiKey: selected.apiKey,
+      accessToken: selected.accessToken,
+      accountId: selected.accountId,
       close: () => storage.close(),
     };
   } catch (error) {
@@ -606,6 +896,14 @@ async function loadLocalMistralCredential(
     }
     throw error;
   }
+}
+
+async function discoverLocalAgentDir(): Promise<string> {
+  // The SDK owns the default agent-dir resolution (OMP_HOME and overrides).
+  // Keep this lazy so a caller that injects both model and credential seams
+  // never loads the coding agent.
+  const sdk = await import('@oh-my-pi/pi-coding-agent');
+  return sdk.Settings.isolated({}).getAgentDir();
 }
 
 type WallTimeRace<T> = { kind: 'result'; result: T } | { kind: 'timeout' };
@@ -674,18 +972,111 @@ function readBoundedResult(path: string): WorkerTermination {
 }
 
 /**
- * Strips credential-bearing model fields before they cross into the worker
- * job file. The worker re-applies the exact Vibe User-Agent and metadata;
- * provider config headers are never needed over the broker socket.
+ * Explicit worker-safe model fields. `accountAccess` (keyed by ChatGPT account
+ * id), `headers`/`resolveHeaders`, `baseUrl`, `transport`,
+ * `remoteCompaction`, `compatConfig`, `requestMetadata` and credentials are
+ * deliberately absent: the worker needs capability/pricing metadata only, and
+ * the session rewrites the destination and headers.
+ */
+const WORKER_MODEL_FIELDS = [
+  'id',
+  'kind',
+  'kindConfig',
+  'webSearch',
+  'webSearchModel',
+  'hostedImage',
+  'imageModel',
+  'identity',
+  'requiresGlyphTokenization',
+  'requiresCursorToolSchemaProjection',
+  'toolSchemasInContext',
+  'requiresToolResultImageHoisting',
+  'supportsAssistantPrefill',
+  'requestModelId',
+  'reasoningMode',
+  'name',
+  'api',
+  'provider',
+  'providerType',
+  'reasoning',
+  'tokenizer',
+  'input',
+  'imageInputDecoder',
+  'imageCountBudget',
+  'snapcompactShape',
+  'supportsTools',
+  'supportsComputerUse',
+  'supportsComputerUseConfig',
+  'gitlabDuoWorkflowRootNamespaceId',
+  'cursorMaxMode',
+  'cursorMaxModeRoutes',
+  'antigravityWireProfiles',
+  'cursorModelParameters',
+  'cursorModelRoutes',
+  'cursorPrice',
+  'cursorRequiresDataRetention',
+  'cursorSupportsAgent',
+  'cursorSupportsSandboxing',
+  'factoryDroidApiProviders',
+  'factoryDroidRoutingSource',
+  'factoryDroidRefusalFallbacks',
+  'factoryDroidCredits',
+  'factoryDroidCreditCards',
+  'factoryDroidOrgId',
+  'cost',
+  'promptCache',
+  'promptCacheConfig',
+  'pricingStatus',
+  'premiumMultiplier',
+  'contextWindow',
+  'contextWindowAuthoritative',
+  'longContextWindowUncapped',
+  'maxContextWindow',
+  'maxTokens',
+  'omitMaxOutputTokens',
+  'preferWebsockets',
+  'useResponsesLite',
+  'serviceTiers',
+  'contextPromotionTarget',
+  'compactionModel',
+  'priority',
+  'serviceTierCost',
+  'description',
+  'isNew',
+  'isBeta',
+  'isProviderDefault',
+  'isRecommended',
+  'thinking',
+  'int',
+  'tps',
+  'compat',
+  'applyPatchToolType',
+  'editPromptVariant',
+  'isOAuth',
+  'guardrailIdentifier',
+  'guardrailVersion',
+  'guardrailTrace',
+] as const satisfies readonly (keyof Model)[];
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Copies only worker-safe model fields into the job file. `compat.extraBody`
+ * is an arbitrary request-body bag and is removed even though both broker
+ * policies would reject or overwrite it later.
  */
 function modelForWorkerJob(model: Model): Model {
-  const clone = { ...model } as Record<string, unknown>;
-  delete clone.headers;
-  delete clone.apiKey;
-  delete clone.authHeader;
-  // The session rewrites the base URL to the broker sentinel; the worker never
-  // needs the public provider origin.
-  delete clone.baseUrl;
+  const source = model as unknown as Record<string, unknown>;
+  const clone: Record<string, unknown> = {};
+  for (const key of WORKER_MODEL_FIELDS) {
+    if (Object.hasOwn(source, key)) clone[key] = source[key];
+  }
+  const compat = source.compat;
+  if (isPlainRecord(compat)) {
+    clone.compat = stripNestedExtraBody(compat);
+  }
   return clone as unknown as Model;
 }
 

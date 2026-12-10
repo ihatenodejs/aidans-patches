@@ -146,6 +146,26 @@ provider-level host test exercised the transition and pinned SDK, not the CLI
 or a least-privilege sudoers policy. Verify deployment policy separately.
 Live billing remains operator-verified.
 
+The operator also authorized `openai-codex/gpt-6.1-terra:medium` through the
+operator's ChatGPT OAuth login, in addition to the Vibe path. That path is
+attended-only and uses the same broker boundary with a fixed Codex policy:
+`POST https://chatgpt.com/backend-api/codex/responses`, no redirects, no
+worker-supplied URL or arbitrary headers, and only a bounded Responses body.
+Exactly one enabled `openai-codex` OAuth row is selected; its access token and
+account id stay in the broker process and are never written to the job,
+result, diagnostics or worker environment. The job model is built from an
+explicit worker-safe whitelist, so discovery-only fields such as
+`accountAccess` (keyed by ChatGPT account id) and `compat.extraBody` do not
+cross into the worker. The worker may send only `Authorization: Bearer N/A`,
+which the transport drops before the socket; the broker rejects any other
+authorization and injects the OAuth token itself. The broker also enforces the
+job's validated-request budget. The Codex model descriptor is resolved offline from the operator cache
+under the pinned `PI_AI_CODEX_CLIENT_VERSION` (`0.172.0`); a missing or
+mismatched row fails closed, and an expired token fails closed instead of
+silently refreshing and rotating the refresh token. WebSocket preference,
+remote compaction and `compat.extraBody` are removed by the broker model
+preparation. Production OMP execution remains blocked.
+
 The first authorized experiment is one attended review with no preset token
 limit. Record its usage and outcome before choosing settings for subsequent
 runs; do not run bulk reviews as the first experiment.

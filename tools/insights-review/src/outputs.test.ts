@@ -412,16 +412,20 @@ describe('validateWorkerOutput', () => {
     expect(result.output?.proposals).toHaveLength(1);
   });
 
-  test('rejects a structurally valid document that the apply validator rejects', () => {
+  test('recomputes a model-supplied scopeFingerprint before canonical validation', () => {
     const output = validOutput();
     output.proposals[0]!.document = observationsDocument([
       { ...canonicalObservation(), scopeFingerprint: 'f'.repeat(64) },
     ]);
     const result = validate(output);
-    expect(result.status).toBe('schema-violation');
-    expect(result.output).toBeNull();
-    expect(result.reasons[0]).toContain('proposals[0].document');
-    expect(result.reasons[0]).toContain('fingerprint');
+    expect(result.status).toBe('valid');
+    const observation = (
+      result.output!.proposals[0]!.document as {
+        observations: { scopeFingerprint: string }[];
+      }
+    ).observations[0]!;
+    expect(observation.scopeFingerprint).not.toBe('f'.repeat(64));
+    expect(observation.scopeFingerprint).toMatch(/^[0-9a-f]{64}$/);
   });
 
   test('treats injected instruction text as inert data', () => {
