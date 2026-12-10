@@ -913,6 +913,7 @@ describe('promotion merge-group handling', () => {
       permission?: 'maintain' | 'admin';
       body?: string;
       approvedAtMs?: number;
+      expiresAtMs?: number | null;
     } = {},
   ) {
     const commentId = options.commentId ?? 555;
@@ -950,7 +951,7 @@ describe('promotion merge-group handling', () => {
         sourceCommentId: commentId,
         commandDigest: sha256Hex(body),
         approvedAtMs,
-        expiresAtMs: null,
+        expiresAtMs: options.expiresAtMs ?? null,
         attributionVersion: PROMOTION_ATTRIBUTION_VERSION,
       },
       {
@@ -1525,8 +1526,35 @@ describe('promotion merge-group handling', () => {
     });
     const result = await deliver(h, mergeGroupBody());
     expect(result.gate?.ok).toBe(false);
-    expect(result.gate?.reason).toBe('APPROVAL_REVOKED');
+    expect(result.gate?.reason).toBe('APPROVAL_STALE');
+    expect(result.gate?.reasons).toContain('APPROVAL_REVOKED');
     expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails closed with APPROVAL_STALE once an approval expires', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report, { expiresAtMs: NOW + 60_000 });
+    h.clock.nowMs = NOW + 120_000;
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('APPROVAL_STALE');
+    expect(result.gate?.reasons).toContain('APPROVAL_EXPIRED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('renders an expired approval as stale evidence on the dashboard', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report, { expiresAtMs: NOW + 60_000 });
+    h.clock.nowMs = NOW + 120_000;
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    const result = await h.app.reconcile({ reportId: report.reportId });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('APPROVAL_STALE');
+    const body = h.github.pullRequest?.body ?? '';
+    expect(body).toContain(
+      `Recorded approval \`ap-group-555\` is not usable for this candidate`,
+    );
+    expect(body).toContain('(expired)');
   });
 
   test('fails when the live approval comment is unavailable', async () => {
@@ -1845,6 +1873,7 @@ describe('promotion approval authorization', () => {
     expect(approval.reviewedRelevantInputFingerprint).toBe(
       report.reviewedRelevantInputFingerprint,
     );
+    expect(approval.expiresAtMs).toBe(Date.parse(EXPIRES));
     expect(approval.attribution).toContain('did not independently verify');
     expect(approval.attribution).toContain('not a GitHub code review');
     const comment = h.github.comments[0]!;
@@ -2534,6 +2563,40 @@ describe('promotion carry-forward and idempotence', () => {
     expect(comparison?.targetReportId).toBe(next.report.reportId);
   });
 
+  test('renders approval age/expiry and comparison fingerprint evidence', async () => {
+    const first = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const next = signedReport(reportInput(CANDIDATE_B, BASE_B));
+    const h = harness({ current: first.report });
+    await h.app.reconcile({ reportEnvelope: first.envelope });
+    const approved = await approve(h, first.report);
+    expect(approved.gate?.ok).toBe(true);
+    const directBody = h.github.pullRequest!.body;
+    expect(directBody).toContain(`Approval age: \`0s\``);
+    expect(directBody).toContain(`approved \`${new Date(NOW).toISOString()}\``);
+    expect(directBody).toContain(
+      `Approval expiry: \`${new Date(Date.parse(EXPIRES)).toISOString()}\` (valid).`,
+    );
+    expect(directBody).toContain(
+      'Fingerprint match: `match` (direct approval).',
+    );
+
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
+    h.setCurrent(next.report);
+    const result = await h.app.reconcile({ reportEnvelope: next.envelope });
+    expect(result.ok).toBe(true);
+    const comparisonId = result.decision?.comparisonId;
+    expect(comparisonId).toBeTruthy();
+    const body = h.github.pullRequest!.body;
+    expect(body).toContain(`Carry-forward comparison: \`${comparisonId}\``);
+    expect(body).toContain('result `match`');
+    expect(body).toContain('approved fingerprint');
+    expect(body).toContain('target fingerprint');
+    expect(body).toContain(
+      'Fingerprint match: `match` (comparison result `match`).',
+    );
+  });
+
   test('invalidates carry-forward when a relevant input changes', async () => {
     const first = signedReport(reportInput(CANDIDATE_A, BASE_A));
     const h = harness({ current: first.report });
@@ -2569,8 +2632,10 @@ describe('promotion carry-forward and idempotence', () => {
     h.setCurrent(changed.report);
     const result = await h.app.reconcile({ reportEnvelope: changed.envelope });
     expect(result.ok).toBe(false);
-    expect(result.decision?.mode).toBeNull();
-    expect(result.reason).toBe('NO_APPROVAL');
+    expect(result.decision?.mode).toBe('carried-forward');
+    expect(result.decision?.comparisonId).toBeTruthy();
+    expect(result.reason).toBe('APPROVAL_STALE');
+    expect(result.reasons).toContain('FINGERPRINT_MISMATCH');
     expect(result.check?.headSha).toBe(CANDIDATE_B);
     const comparisons = h.store.listCarryForwards(changed.report.reportId);
     expect(comparisons).toHaveLength(1);
@@ -2735,7 +2800,8 @@ describe('promotion publication safety boundary', () => {
     expect(firstResult.check?.conclusion).not.toBe('success');
     expect(firstResult.check?.conclusion).toBe('failure');
     expect(secondResult.ok).toBe(false);
-    expect(secondResult.reason).toBe('APPROVAL_REVOKED');
+    expect(secondResult.reason).toBe('APPROVAL_STALE');
+    expect(secondResult.reasons).toContain('APPROVAL_REVOKED');
     expect(h.writer.maxActive).toBe(1);
     expect(h.github.checks).toHaveLength(1);
     expect(h.github.checks[0]!.conclusion).toBe('failure');
@@ -2823,7 +2889,8 @@ describe('promotion approval withdrawal and base movement', () => {
     expect(result.reason).toBe('APPROVAL_COMMAND_WITHDRAWN');
     expect(h.store.getRevocation(approval.approvalId)).not.toBeNull();
     expect(result.gate?.ok).toBe(false);
-    expect(result.gate?.reason).toBe('APPROVAL_REVOKED');
+    expect(result.gate?.reason).toBe('APPROVAL_STALE');
+    expect(result.gate?.reasons).toContain('APPROVAL_REVOKED');
     expect(result.gate?.check?.conclusion).toBe('failure');
   });
 
@@ -2840,7 +2907,8 @@ describe('promotion approval withdrawal and base movement', () => {
     expect(result.status).toBe('processed');
     expect(result.reason).toBe('APPROVAL_COMMENT_DELETED');
     expect(h.store.getRevocation(approval.approvalId)).not.toBeNull();
-    expect(result.gate?.reason).toBe('APPROVAL_REVOKED');
+    expect(result.gate?.reason).toBe('APPROVAL_STALE');
+    expect(result.gate?.reasons).toContain('APPROVAL_REVOKED');
     expect(result.gate?.check?.conclusion).toBe('failure');
   });
 

@@ -376,10 +376,14 @@ Report expiry is explicit: the producer requires `createdAtIso` and
 `expiresAtIso` (ISO-8601 UTC), with expiry after creation and the current time
 inside the window. There is **no default TTL**. A stored report at or past
 `expiresAtMs` is treated as `invalid` with `REPORT_EXPIRED` and blocks the gate.
-The store API supports an optional approval `expiresAtMs`; `PromotionApp`
-records approvals with no expiry, so invalidation there comes from fingerprint,
-target, authorization or explicit revocation changes. Choose a report TTL long
-enough for review but short enough to bound stale evidence; a fresh report and
+An approval recorded by `PromotionApp` expires at the signed report's
+`expiresAtIso`, so it cannot outlive the report it authorizes; it is also
+invalidated by fingerprint, target, authorization or explicit revocation
+changes. An approval that exists but is expired, revoked or no longer bound to
+the candidate (including a failed carry-forward comparison) is reported as
+`APPROVAL_STALE`, with the specific codes retained in `reasons`; only a target
+with no approval at all reports `NO_APPROVAL`. Choose a report TTL long enough
+for review but short enough to bound stale evidence; a fresh report and
 carry-forward comparison are required after expiry.
 
 ## Gate behavior

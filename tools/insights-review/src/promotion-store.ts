@@ -3416,8 +3416,8 @@ class SqlitePromotionStore {
     const comparisons = this.db
       .query<ComparisonRow, [string]>(
         `SELECT * FROM promotion_carry_forward_comparisons
-         WHERE target_report_id = ? AND result = 'match'
-         ORDER BY compared_at_ms DESC, comparison_id ASC`,
+         WHERE target_report_id = ?
+         ORDER BY (result = 'match') DESC, compared_at_ms DESC, comparison_id ASC`,
       )
       .all(report.reportId);
     for (const comparison of comparisons) {
@@ -3438,7 +3438,36 @@ class SqlitePromotionStore {
       if (decision.authorized) return decision;
       lastRefusal = decision;
     }
-    return lastRefusal;
+    if (lastRefusal) return lastRefusal;
+    // An approval exists for this target, but no comparison could bind it to
+    // the report under evaluation. That is a stale approval, never absence.
+    const related = this.db
+      .query<ApprovalRow, [string, string, string, string]>(
+        `SELECT * FROM promotion_approvals
+         WHERE repository = ? AND candidate_branch = ? AND base_branch = ?
+           AND channel = ?
+         ORDER BY approved_at_ms DESC, approval_id ASC
+         LIMIT 1`,
+      )
+      .get(
+        report.target.repository,
+        report.target.candidateBranch,
+        report.target.baseBranch,
+        report.target.channel,
+      );
+    if (!related) return null;
+    const stale = approvalRecord(related);
+    return {
+      authorized: false,
+      reason: 'APPROVAL_STALE',
+      reasons: ['APPROVAL_STALE'],
+      approvalId: stale.approvalId,
+      approvalDigest: stale.approvalDigest,
+      mode: null,
+      comparisonId: null,
+      actor: stale.actor,
+      attribution: stale.attribution,
+    };
   }
 
   private directOrCarriedApproval(
@@ -3590,9 +3619,21 @@ class SqlitePromotionStore {
       }
     }
     const uniqueReasons = [...new Set(reasons)];
+    const unusable =
+      uniqueReasons.includes('APPROVAL_EXPIRED') ||
+      uniqueReasons.includes('APPROVAL_REVOKED');
+    if (uniqueReasons.length > 0 && (unusable || mode === 'carried-forward')) {
+      if (!uniqueReasons.includes('APPROVAL_STALE'))
+        uniqueReasons.push('APPROVAL_STALE');
+    }
     return {
       authorized: uniqueReasons.length === 0,
-      reason: uniqueReasons[0] ?? 'AUTHORIZED',
+      reason:
+        uniqueReasons.length === 0
+          ? 'AUTHORIZED'
+          : unusable || mode === 'carried-forward'
+            ? 'APPROVAL_STALE'
+            : uniqueReasons[0]!,
       reasons: uniqueReasons,
       approvalId: approval.approvalId,
       approvalDigest: approval.approvalDigest,

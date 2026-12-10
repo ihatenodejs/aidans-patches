@@ -741,7 +741,8 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
     expect(revocation.status).toBe('processed');
     expect(revocation.reason).toBe('APPROVAL_COMMENT_DELETED');
     expect(revocation.gate?.gateStatus).toBe('failure');
-    expect(revocation.gate?.reason).toBe('APPROVAL_REVOKED');
+    expect(revocation.gate?.reason).toBe('APPROVAL_STALE');
+    expect(revocation.gate?.reasons).toContain('APPROVAL_REVOKED');
     expect(revocation.gate?.check).toMatchObject({
       checkRunId: checkId,
       conclusion: 'failure',
@@ -750,7 +751,8 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
 
     const after = await h.app.reconcile();
     expect(after.gateStatus).toBe('failure');
-    expect(after.reason).toBe('APPROVAL_REVOKED');
+    expect(after.reason).toBe('APPROVAL_STALE');
+    expect(after.reasons).toContain('APPROVAL_REVOKED');
   });
 
   test('fails when a changed relevant-input fingerprint invalidates prior approval', async () => {
@@ -787,7 +789,8 @@ describe('synthetic promotion gate end to end [harness-only]', () => {
     });
     expect(invalidated.ok).toBe(false);
     expect(invalidated.gateStatus).toBe('failure');
-    expect(invalidated.reason).toBe('NO_APPROVAL');
+    expect(invalidated.reason).toBe('APPROVAL_STALE');
+    expect(invalidated.reasons).toContain('FINGERPRINT_MISMATCH');
     expect(invalidated.report?.reportId).toBe(changed.report.reportId);
     expect(invalidated.check).toMatchObject({
       checkRunId: checkId,

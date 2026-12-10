@@ -388,6 +388,16 @@ function uniqueReasons(values: readonly string[]): string[] {
   return [...new Set(values)];
 }
 
+function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
 function sameTarget(
   a: {
     repository: string;
@@ -821,6 +831,56 @@ export class PromotionApp {
     };
   }
 
+  private approvalEvidence(
+    decision: PromotionDecision | null,
+    report: PromotionReportRecord | null,
+    nowMs: number,
+  ): string[] {
+    const approvalId = decision?.approvalId ?? null;
+    if (!approvalId) return [];
+    const approval = this.store.getApproval(approvalId);
+    if (!approval) return [`- Approval \`${approvalId}\`: record unavailable.`];
+    const comparison = decision?.comparisonId
+      ? this.store.getCarryForward(decision.comparisonId)
+      : null;
+    const lines = [
+      `- Approval age: \`${formatDuration(
+        nowMs - approval.approvedAtMs,
+      )}\` (approved \`${new Date(approval.approvedAtMs).toISOString()}\`).`,
+      approval.expiresAtMs === null
+        ? '- Approval expiry: none (valid until revoked).'
+        : `- Approval expiry: \`${new Date(
+            approval.expiresAtMs,
+          ).toISOString()}\` (${
+            nowMs >= approval.expiresAtMs ? 'expired' : 'valid'
+          }).`,
+      `- Approval fingerprint: \`${approval.reviewedRelevantInputFingerprint}\`.`,
+    ];
+    if (decision?.comparisonId)
+      lines.push(
+        comparison
+          ? `- Carry-forward comparison: \`${comparison.comparisonId}\` — result \`${comparison.result}\`, approved fingerprint \`${comparison.approvedFingerprint}\`, target fingerprint \`${comparison.targetFingerprint}\`.`
+          : `- Carry-forward comparison: \`${decision.comparisonId}\` (record unavailable).`,
+      );
+    const targetFingerprint =
+      comparison?.targetFingerprint ??
+      report?.reviewedRelevantInputFingerprint ??
+      null;
+    if (targetFingerprint !== null)
+      lines.push(
+        `- Fingerprint match: \`${
+          approval.reviewedRelevantInputFingerprint === targetFingerprint
+            ? 'match'
+            : 'mismatch'
+        }\`${
+          comparison
+            ? ` (comparison result \`${comparison.result}\`)`
+            : ' (direct approval)'
+        }.`,
+      );
+    return lines;
+  }
+
   private renderDashboard(
     result: Omit<PromotionGateResult, 'dashboard' | 'check'>,
   ): string {
@@ -832,6 +892,7 @@ export class PromotionApp {
       result.reasons.length === 0
         ? ['- none']
         : result.reasons.map((reason) => `- \`${reason}\``);
+    const evidence = this.approvalEvidence(decision, report, result.nowMs);
     const approval = actor
       ? [
           `- Approved by @${actor.login} (\`${actor.permission}\`) via approval \`${
@@ -842,8 +903,14 @@ export class PromotionApp {
             report?.reportId ?? 'unknown',
             report?.reviewedRelevantInputFingerprint ?? 'unknown',
           )}`,
+          ...evidence,
         ]
-      : ['- No valid maintainer approval is recorded for this candidate.'];
+      : [
+          decision?.approvalId
+            ? `- Recorded approval \`${decision.approvalId}\` is not usable for this candidate (\`${decision.reason}\`).`
+            : '- No valid maintainer approval is recorded for this candidate.',
+          ...evidence,
+        ];
     const command =
       report &&
       report.status === 'current' &&
@@ -2002,7 +2069,8 @@ export class PromotionApp {
       sourceCommentId: String(payload.comment.id),
       commandDigest,
       approvedAtMs: nowMs,
-      expiresAtMs: null,
+      // The approval cannot outlive the signed report it authorizes.
+      expiresAtMs: record.expiresAtMs,
       attributionVersion: PROMOTION_ATTRIBUTION_VERSION,
     };
     try {
