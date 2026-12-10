@@ -11,7 +11,7 @@
 //   - draft publishing writes exactly one operator-supplied path and never
 //     opens Git, the network, or an auto-merge path.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   cpSync,
@@ -139,6 +139,296 @@ export function canonicalJson(value: unknown): string {
     }
   }
   return `${render(value, 0)}\n`;
+}
+
+/**
+ * Fields the dataset validator treats as unordered sets. Must mirror
+ * `scripts/insights/validate.ts`'s `orderedSets` list.
+ */
+const SET_ARRAY_FIELDS: Readonly<Record<string, true>> = {
+  aliases: true,
+  officialLinks: true,
+  corporateRelationships: true,
+  signatureDigests: true,
+  evidence: true,
+  supersedes: true,
+  unresolved: true,
+  appliesToVersions: true,
+  targetedCategories: true,
+  historicalAliases: true,
+};
+
+/**
+ * Sort every set-array nested anywhere in a document by its canonical JSON,
+ * exactly as the validator requires. Other arrays keep their order. Mutates in
+ * place and returns the same value.
+ */
+export function canonicalizeSetArrays(value: unknown): unknown {
+  const visit = (item: unknown): void => {
+    if (Array.isArray(item)) {
+      for (const entry of item) visit(entry);
+      return;
+    }
+    if (!isPlainObject(item)) return;
+    for (const [key, child] of Object.entries(item)) {
+      if (
+        SET_ARRAY_FIELDS[key] === true &&
+        Array.isArray(child) &&
+        child.length > 1
+      ) {
+        const decorated = child.map((entry) => ({
+          entry,
+          key: canonicalJson(entry),
+        }));
+        decorated.sort((left, right) =>
+          Buffer.compare(Buffer.from(left.key), Buffer.from(right.key)),
+        );
+        for (let index = 0; index < decorated.length; index++)
+          child[index] = decorated[index]!.entry;
+      }
+      visit(child);
+    }
+  };
+  visit(value);
+  return value;
+}
+
+/**
+ * RFC 8785 fingerprint, byte-compatible with `scripts/insights/canonical.ts`.
+ * Kept local so this package stays installable without the repository scripts.
+ */
+function fingerprint(value: unknown): string {
+  canonicalJson(value);
+  function jcs(item: unknown): string {
+    if (item === null || typeof item !== 'object') return JSON.stringify(item);
+    if (Array.isArray(item)) return `[${item.map(jcs).join(',')}]`;
+    const object = item as Record<string, unknown>;
+    return `{${Object.keys(object)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${jcs(object[key])}`)
+      .join(',')}}`;
+  }
+  return createHash('sha256').update(jcs(value), 'utf8').digest('hex');
+}
+
+/**
+ * Encode the package segment exactly as `scripts/insights/ids.ts` does, so an
+ * apply never writes an ID the dataset validator would reject.
+ */
+function canonicalPackageSlug(packageName: unknown): string {
+  if (
+    typeof packageName !== 'string' ||
+    packageName.length > 255 ||
+    !/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+(?![\s\S])/.test(
+      packageName,
+    )
+  ) {
+    throw new Error('Invalid Android package name');
+  }
+  return packageName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+/**
+ * Encode the version segment exactly as `scripts/insights/ids.ts` does: dots,
+ * underscores, tildes, and hyphens survive; other characters become hyphens.
+ */
+function canonicalVersionSlug(versionName: unknown): string {
+  if (
+    typeof versionName !== 'string' ||
+    versionName.length === 0 ||
+    versionName.length > 200 ||
+    !/\S/u.test(versionName)
+  ) {
+    throw new Error('Invalid version name');
+  }
+  if (/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/u.test(versionName)) {
+    throw new Error('Version name contains a traversal component');
+  }
+  const slug =
+    versionName
+      .replace(/[^A-Za-z0-9._~-]/gu, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'unknown';
+  if (slug === '.' || slug === '..') throw new Error('Reserved version slug');
+  return slug === 'coverage.json' || slug === 'coverage-candidates.json'
+    ? `~${slug}`
+    : slug;
+}
+
+/** The validator's canonical sequence rule: 3+ digits, no excess zeros. */
+function canonicalSequence(sequence: string): boolean {
+  return sequence === (sequence.replace(/^0+/, '') || '0').padStart(3, '0');
+}
+
+/**
+ * Separator-insensitive form used only to prove an old ID still names this
+ * document's package and version. Path-style dashes and dotted versions
+ * collapse to the same value.
+ */
+function idBaseShape(base: string): string {
+  return base
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Rewrite every observation ID to the validator's canonical
+ * `obs-<package-slug>-<version-slug>-<sequence>` form and follow those IDs
+ * through record references and content fingerprints. IDs already canonical
+ * are left byte-identical.
+ *
+ * Mutates in place and returns the same value. Fails closed on duplicate or
+ * noncanonical IDs, on IDs that do not name this document's package/version,
+ * and on broken decision chains.
+ */
+export function canonicalizeObservationIds(value: unknown): unknown {
+  if (
+    !isPlainObject(value) ||
+    value.documentType !== 'observations' ||
+    !Array.isArray(value.observations)
+  ) {
+    return value;
+  }
+  const packageName = value.packageName;
+  const versionName = value.versionName;
+  if (typeof packageName !== 'string' || typeof versionName !== 'string') {
+    return value;
+  }
+  const canonicalBase = `obs-${canonicalPackageSlug(packageName)}-${canonicalVersionSlug(versionName)}`;
+  const canonicalPrefix = `${canonicalBase}-`;
+  const expectedShape = idBaseShape(canonicalBase);
+
+  const observations = value.observations as unknown[];
+  const remap = new Map<string, string>();
+  const usedIds = new Set<string>();
+  for (const entry of observations) {
+    if (!isPlainObject(entry) || typeof entry.id !== 'string') continue;
+    const match = /^(obs-.+)-([0-9]{3,})$/.exec(entry.id);
+    if (match === null) {
+      throw new Error(`observation ID has no numeric sequence: ${entry.id}`);
+    }
+    const base = match[1]!;
+    const sequence = match[2]!;
+    if (!canonicalSequence(sequence)) {
+      throw new Error(
+        `observation ID uses a noncanonical sequence: ${entry.id}`,
+      );
+    }
+    if (idBaseShape(base) !== expectedShape) {
+      throw new Error(
+        `observation ID does not match package and version: ${entry.id}`,
+      );
+    }
+    const next = `${canonicalPrefix}${sequence}`;
+    if (usedIds.has(next)) {
+      throw new Error(`duplicate canonical observation ID: ${next}`);
+    }
+    usedIds.add(next);
+    remap.set(entry.id, next);
+  }
+
+  const observationByNewId = new Map<string, Record<string, unknown>>();
+  for (const entry of observations) {
+    if (!isPlainObject(entry) || typeof entry.id !== 'string') continue;
+    const oldId = entry.id;
+    const nextId = remap.get(oldId)!;
+    entry.id = nextId;
+    let changed = nextId !== oldId;
+    const supersedes = entry.supersedes;
+    if (Array.isArray(supersedes)) {
+      const rewritten = supersedes.map((reference) =>
+        typeof reference === 'string'
+          ? (remap.get(reference) ?? reference)
+          : reference,
+      );
+      if (
+        rewritten.some((reference, index) => reference !== supersedes[index])
+      ) {
+        entry.supersedes = rewritten;
+        changed = true;
+      }
+    }
+    if (changed) {
+      const { scopeFingerprint: _ignored, ...content } = entry;
+      // The apply pipeline sorts set arrays after this step; sort them here
+      // first so the new fingerprint matches the bytes the validator sees.
+      canonicalizeSetArrays(content);
+      entry.scopeFingerprint = fingerprint(content);
+    }
+    observationByNewId.set(nextId, entry);
+  }
+
+  const decisions = value.decisions;
+  if (!Array.isArray(decisions)) return value;
+  const decisionByOldId = new Map<string, Record<string, unknown>>();
+  for (const decision of decisions) {
+    if (isPlainObject(decision) && typeof decision.id === 'string') {
+      decisionByOldId.set(decision.id, decision);
+    }
+  }
+  const resolved = new Map<string, string>();
+  const resolving = new Set<string>();
+  const resolveDecision = (decision: Record<string, unknown>): string => {
+    const oldId = decision.id as string;
+    const memo = resolved.get(oldId);
+    if (memo !== undefined) return memo;
+    if (resolving.has(oldId)) {
+      throw new Error('cyclic observation decision chain');
+    }
+    resolving.add(oldId);
+    let changed = false;
+    if (typeof decision.recordId === 'string') {
+      const mapped = remap.get(decision.recordId);
+      if (mapped !== undefined && mapped !== decision.recordId) {
+        decision.recordId = mapped;
+        changed = true;
+      }
+      if (typeof decision.recordId === 'string') {
+        const target = observationByNewId.get(decision.recordId);
+        if (
+          target !== undefined &&
+          typeof target.scopeFingerprint === 'string' &&
+          decision.scopeFingerprint !== target.scopeFingerprint
+        ) {
+          decision.scopeFingerprint = target.scopeFingerprint;
+          changed = true;
+        }
+      }
+    }
+    if (typeof decision.previousDecision === 'string') {
+      const previous = decisionByOldId.get(decision.previousDecision);
+      if (previous !== undefined) {
+        const previousId = resolveDecision(previous);
+        if (previousId !== decision.previousDecision) {
+          decision.previousDecision = previousId;
+          changed = true;
+        }
+      }
+    }
+    let nextId = oldId;
+    if (changed) {
+      const { id: _discarded, ...content } = decision;
+      nextId = fingerprint(content);
+      decision.id = nextId;
+    }
+    resolving.delete(oldId);
+    resolved.set(oldId, nextId);
+    return nextId;
+  };
+  const decisionIds = new Set<string>();
+  for (const decision of decisions) {
+    if (!isPlainObject(decision) || typeof decision.id !== 'string') continue;
+    const id = resolveDecision(decision);
+    if (decisionIds.has(id)) {
+      throw new Error(`duplicate observation decision ID: ${id}`);
+    }
+    decisionIds.add(id);
+  }
+  return value;
 }
 
 /**

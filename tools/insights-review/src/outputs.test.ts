@@ -113,6 +113,123 @@ describe('validateWorkerOutput', () => {
     expect(result.output?.proposals[0]!.documentKind).toBe('observations');
   });
 
+  test('rejects a bare observation document as a schema violation with a field path', () => {
+    const output = validOutput();
+    output.proposals[0]!.document = {
+      documentType: 'observations',
+      packageName: 'com.example.app',
+      versionName: '1.0.0',
+      category: 'diagnostics',
+      mechanism: 'firebase-performance',
+      presence: 'documented',
+      analysisScope: 'documented source only',
+      evidence: [{ type: 'docs-path', path: 'docs/notes.md' }],
+    };
+    const result = validate(output);
+    expect(result.status).toBe('schema-violation');
+    expect(result.output).toBeNull();
+    expect(result.reasons[0]).toContain(
+      'proposals[0].document.observations must be an array',
+    );
+    expect(result.reasons[0]).toContain('canonical observations document');
+  });
+
+  test('accepts a canonical observations document with multiple observations', () => {
+    const output = validOutput();
+    const document = {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.app',
+      versionName: '1.0.0',
+      versionCode: 1,
+      observations: [
+        {
+          id: 'obs-com-example-app-1-0-0-001',
+          category: 'diagnostics',
+          mechanism: 'firebase-performance',
+        },
+        {
+          id: 'obs-com-example-app-1-0-0-002',
+          category: 'diagnostics',
+          mechanism: 'firebase-crashlytics',
+        },
+      ],
+      decisions: [],
+    };
+    output.proposals[0]!.document = document;
+    const result = validate(output);
+    expect(result.status).toBe('valid');
+    expect(result.output?.proposals).toHaveLength(1);
+    expect(document.observations).toHaveLength(2);
+  });
+
+  test('accepts one observation per proposal when each document stays canonical', () => {
+    const output = validOutput();
+    const document = (id: string) => ({
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.app',
+      versionName: '1.0.0',
+      versionCode: 1,
+      observations: [{ id, category: 'diagnostics' }],
+      decisions: [],
+    });
+    output.proposals = [
+      {
+        documentKind: 'observations',
+        document: document('obs-com-example-app-1-0-0-001'),
+        evidenceIds: ['ev-002'],
+      },
+      {
+        documentKind: 'observations',
+        document: document('obs-com-example-app-1-0-0-002'),
+        evidenceIds: ['ev-002'],
+      },
+    ];
+    const result = validate(output);
+    expect(result.status).toBe('valid');
+    expect(result.output?.proposals).toHaveLength(2);
+  });
+
+  test('requires canonical collection arrays for coverage proposal kinds', () => {
+    const bareCandidate = validate({
+      ...validOutput(),
+      kind: 'coverage-proposal',
+      proposals: [
+        {
+          documentKind: 'coverage-candidate',
+          document: {
+            documentType: 'coverage-candidates',
+            id: 'cand-com-example-app-001',
+          },
+          evidenceIds: [],
+        },
+      ],
+    });
+    expect(bareCandidate.status).toBe('schema-violation');
+    expect(bareCandidate.reasons[0]).toContain(
+      'proposals[0].document.candidates must be an array',
+    );
+
+    const canonicalCandidate = validate({
+      ...validOutput(),
+      kind: 'coverage-proposal',
+      proposals: [
+        {
+          documentKind: 'coverage-candidate',
+          document: {
+            documentType: 'coverage-candidates',
+            schemaVersion: 1,
+            packageName: 'com.example.app',
+            candidates: [],
+          },
+          evidenceIds: [],
+        },
+      ],
+    });
+    expect(canonicalCandidate.status).toBe('valid');
+  });
+
   test('rejects invalid JSON with reasons', () => {
     const result = validateWorkerOutput(task, '{not json', packet);
     expect(result.status).toBe('invalid-json');
@@ -179,6 +296,7 @@ describe('validateWorkerOutput', () => {
     output.proposals[0]!.document = {
       documentType: 'observations',
       evidence: [{ type: 'docs-path', path: 'docs/secret.md' }],
+      observations: [],
     };
     expect(validate(output).status).toBe('invented-path');
   });
@@ -189,6 +307,7 @@ describe('validateWorkerOutput', () => {
       documentType: 'observations',
       path: 'apps/com.other.app/1.0.0/observations.json',
       evidence: [{ type: 'docs-path', path: 'docs/notes.md' }],
+      observations: [],
     };
     expect(validate(output).status).toBe('out-of-scope-edit');
   });

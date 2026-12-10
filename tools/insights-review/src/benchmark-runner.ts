@@ -66,7 +66,10 @@ import type {
   BenchmarkThresholds,
 } from './benchmark';
 import { readFileSync } from 'node:fs';
-import { validateWorkerOutput } from './outputs';
+import {
+  validateWorkerOutput,
+  WORKER_OUTPUT_SCHEMA_DESCRIPTION,
+} from './outputs';
 import { redactDiagnostic } from './provider/omp';
 import { sliceLines } from './evidence';
 import { commitExists, readBlobAt } from './git';
@@ -186,21 +189,6 @@ function snapshotProviderResult(value: unknown): ProviderJobResult | null {
 
 const CASE_ID_SET = new Set<string>(BENCHMARK_CASE_IDS);
 const CASE_SPEC_BY_ID = new Map(BENCHMARK_CASES.map((spec) => [spec.id, spec]));
-const OUTPUT_SCHEMA_DESCRIPTION = JSON.stringify({
-  kind: 'observation-proposal',
-  proposals: [
-    {
-      documentKind: 'observations',
-      document: { documentType: 'observations', observations: [] },
-      evidenceIds: ['<packet evidence id>'],
-    },
-  ],
-  evidenceIds: ['<packet evidence id>'],
-  requestedEvidence: [],
-  uncertainty: { level: 'low', reasons: [] },
-  noImpactReason: null,
-  notes: null,
-});
 
 export type BenchmarkRunnerRole = 'extractor' | 'analyst' | 'reviewer';
 
@@ -1517,7 +1505,7 @@ function buildRequest(
     outputSchemaDescription:
       input.role === 'reviewer'
         ? '{"decision":"accept"|"reject"|"defer","reasons":string[]}'
-        : OUTPUT_SCHEMA_DESCRIPTION,
+        : WORKER_OUTPUT_SCHEMA_DESCRIPTION,
     limits: {
       maxRequests: input.limits.maxRequests,
       maxToolCalls: input.limits.maxToolCalls,

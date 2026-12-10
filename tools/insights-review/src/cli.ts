@@ -77,7 +77,12 @@ const COMMANDS: Record<string, CommandEntry> = {
     handler: backfillCommand,
     help: commandHelp(
       'backfill',
-      '--mode plan|report|run|apply [--app <package>]... [--max-tasks <n>] [--out <dir>] [--json <path>] [--dry-run]',
+      '--mode plan|report|run|apply [--app <package>]... [--max-tasks <n>] [--out <dir>] [--json <path>] [--dry-run]\n' +
+        '              [--attended-broker]\n\n' +
+        '`run` dry-runs the deterministic fake provider. `--attended-broker` is valid only\n' +
+        "with `--mode run` and a provider.kind of 'omp': it still requires the approved\n" +
+        'benchmark gate, then dispatches through the explicitly attended, broker-sandboxed\n' +
+        'adapter. Without the flag the production OMP path stays fail-closed.',
     ),
   },
   diff: {
@@ -221,6 +226,16 @@ async function resolveDeps(
       createAttendedBrokerProvider(config, auth, linux);
     base.runWorkerProfileProbe = (profile, paths, probeOptions) =>
       probeWorkerProfile(profile, paths, probeOptions);
+  }
+  if (command === 'backfill') {
+    // `backfill --mode run --attended-broker` is the only backfill provider
+    // path. Import the adapter only when that explicit pilot constructs it, so
+    // plan/report/apply and ordinary dry runs never load the OMP broker.
+    base.createAttendedBrokerProvider = async (config, auth, linux) => {
+      const { createAttendedBrokerProvider } =
+        await import('./provider/attended-broker-provider');
+      return createAttendedBrokerProvider(config, auth, linux);
+    };
   }
   return { ...base, ...overrides, io };
 }

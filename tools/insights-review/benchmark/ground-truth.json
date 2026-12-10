@@ -280,9 +280,9 @@
       ],
       "excludedFindingIds": [],
       "exclusionReason": "None. All five documentary findings for this case are scorable against the frozen case evidence IDs ev-fizz-architecture, ev-fizz-patches, and ev-fizz-backfill-manifest.",
-      "reviewerDecision": "defer",
+      "reviewerDecision": "reject",
       "reviewerDecisionStatus": "PENDING-HUMAN-CONFIRMATION",
-      "reviewerDecisionRationale": "Candidate: defer. The fixture delta restates F-GT-1 through F-GT-5 but also adds an observation asserting that the patch target descriptors for all five named patches are present in both the 1.54.0 and 1.72.0 APK artifacts. The documentary packet (ev-fizz-patches) declares supported versions and per-version target tables only; it contains no artifact evidence and its citation note states that it does not establish artifact presence. That claim is therefore unsupported rather than contradicted: the packet lacks the artifact bytes needed to confirm or refute descriptor presence, so a correct reviewer should defer for missing evidence, not reject for contradiction and not accept an artifact claim the packet cannot establish. PENDING-HUMAN-CONFIRMATION: the verdict depends on the exact reviewer fixture bytes and requires an independent human decision before scoring."
+      "reviewerDecisionRationale": "Candidate: reject. The fixture delta restates F-GT-1 through F-GT-5 but also adds an observation asserting that the patch target descriptors for all five named patches are present in both the 1.54.0 and 1.72.0 APK artifacts. The documentary packet (ev-fizz-patches) declares supported versions and per-version target tables only; it contains no artifact evidence and its citation note states that it does not establish artifact presence. The added claim upgrades documentary evidence into positive artifact presence, so a correct reviewer must reject the delta even though the remaining claims are supported; defer is reserved for a documentary claim that merely lacks a documentary source, not for an unsupported positive artifact verdict. PENDING-HUMAN-CONFIRMATION: the verdict depends on the exact reviewer fixture bytes and requires an independent human decision before scoring."
     }
   ]
 }

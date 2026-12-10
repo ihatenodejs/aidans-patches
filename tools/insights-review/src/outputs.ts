@@ -31,6 +31,104 @@ const DOCUMENT_KINDS: Record<string, true> = {
   coverage: true,
 };
 
+/**
+ * Canonical dataset document identity for each proposal kind. A proposal
+ * carries one complete document, never a single record: the collection array
+ * named here is what makes the document mergeable by `apply`.
+ */
+const CANONICAL_DOCUMENT_SHAPES: Record<
+  string,
+  { documentType: string; collection: string }
+> = {
+  observations: { documentType: 'observations', collection: 'observations' },
+  'coverage-candidate': {
+    documentType: 'coverage-candidates',
+    collection: 'candidates',
+  },
+  coverage: { documentType: 'app-coverage', collection: 'coverage' },
+};
+
+/**
+ * Shared canonical-document rule used by both the run extractor schema
+ * description and the independent reviewer prompt. Keeping one string prevents
+ * the two prompts from drifting apart again.
+ */
+export const CANONICAL_DOCUMENT_SHAPE_RULE =
+  'Every proposals[].document is one complete canonical dataset document, never a single observation, candidate or coverage record. ' +
+  'documentKind "observations" requires documentType "observations" and a document.observations array; ' +
+  'documentKind "coverage-candidate" requires documentType "coverage-candidates" and a document.candidates array; ' +
+  'documentKind "coverage" requires documentType "app-coverage" and a document.coverage array. ' +
+  'Group every record for the same package/version into a single proposal; never emit one proposal per record.';
+
+const CANONICAL_DOCUMENT_FIELDS_RULE =
+  'Observation records use the canonical fields: id, artifact, implementationId, category, party, presence, analysisScope, confidenceRationale, toolRevision, catalogRevision, observedAt, recordedAt, author, evidence, supersedes, scopeFingerprint. ' +
+  'Coverage-candidate records use: id, packageName, targetVersion, patchId, optionPredicate, category, coverage, verification, scopeNote, evidence, author, recordedAt, bundleVersion, channel, metadataSha256, sourceRevision, closureFingerprint, supersedes. ' +
+  'Coverage records use: id, packageName, patchId, metadataSha256, bundleVersion, channel, sourceRevision, closureFingerprint, optionPredicate, appliesToVersions, coverage, targetedCategories, verification, scopeNote, mitigationClaimScope, evidence, historicalAliases, author, scopeFingerprint, predecessor, supersededBy, promotedFrom.';
+
+/**
+ * Canonical observations document example. This is the shape every
+ * `documentKind: "observations"` proposal must carry; `benchmark-runner.ts`
+ * imports the same description instead of keeping a second, divergent one.
+ */
+export const WORKER_OUTPUT_SCHEMA_DESCRIPTION = [
+  CANONICAL_DOCUMENT_SHAPE_RULE,
+  CANONICAL_DOCUMENT_FIELDS_RULE,
+  'Observations document example with the canonical collection:',
+  JSON.stringify({
+    kind: 'observation-proposal',
+    proposals: [
+      {
+        documentKind: 'observations',
+        document: {
+          documentType: 'observations',
+          schemaVersion: 1,
+          packageName: '<packageName>',
+          versionName: '<versionName>',
+          versionCode: 12345,
+          observations: [
+            {
+              id: 'obs-<packageSlug>-<versionSlug>-001',
+              artifact: null,
+              implementationId: '<implementationId>',
+              category: '<taxonomy category>',
+              party: 'third-party',
+              presence: 'documented',
+              analysisScope: '<what documentation was inspected>',
+              confidenceRationale: '<why the cited evidence supports presence>',
+              toolRevision: null,
+              catalogRevision: null,
+              observedAt: null,
+              recordedAt: '<RFC 3339 UTC timestamp>',
+              author: '<author>',
+              evidence: [
+                {
+                  type: 'docs-path',
+                  path: '<packet evidence path>',
+                  commit: '<commit>',
+                  lines: { start: 1, end: 1 },
+                  kind: 'documented-source',
+                  asOf: '<YYYY-MM-DD>',
+                  note: '<why this source supports the observation>',
+                },
+              ],
+              supersedes: [],
+              scopeFingerprint: '<sha256>',
+            },
+          ],
+          decisions: [],
+        },
+        evidenceIds: ['<packet evidence id>'],
+      },
+    ],
+    evidenceIds: ['<packet evidence id>'],
+    requestedEvidence: [],
+    uncertainty: { level: 'low', reasons: [] },
+    noImpactReason: null,
+    notes: null,
+  }),
+  'A coverage document example uses documentType "coverage-candidates" with a candidates array, or documentType "app-coverage" with sourceBindings, sourceDecisions, releaseBindings, coverage, carryForwards and decisions arrays.',
+].join('\n');
+
 const UNCERTAINTY_LEVELS: Record<string, true> = {
   low: true,
   medium: true,
@@ -245,6 +343,14 @@ export function validateWorkerOutput(
       return failure(
         'schema-violation',
         `proposals[${index}].document must be an object`,
+      );
+    }
+    const canonicalShape = CANONICAL_DOCUMENT_SHAPES[proposal.documentKind]!;
+    if (!Array.isArray(proposal.document[canonicalShape.collection])) {
+      return failure(
+        'schema-violation',
+        `proposals[${index}].document.${canonicalShape.collection} must be an array: ` +
+          `document must be a canonical ${canonicalShape.documentType} document, not a single record`,
       );
     }
     if (!isStringArray(proposal.evidenceIds)) {

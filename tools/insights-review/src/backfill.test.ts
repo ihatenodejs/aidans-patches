@@ -26,7 +26,6 @@ import { applyDocuments, canonicalJson } from './publisher';
 import { sha256Hex } from './paths';
 import { createStorage } from './storage';
 import type { InsightsStorage } from './storage';
-import { versionSlug } from './taskkey';
 import type {
   DiscoveryRequest,
   DiscoveryResult,
@@ -276,7 +275,23 @@ function seedAccepted(
 }
 
 function observationsPath(packageName: string, version: string): string {
-  return `apps/${packageName}/${versionSlug(version)}/observations.json`;
+  return `apps/${packageName}/${version}/observations.json`;
+}
+
+function observationDocument(
+  observations: Array<Record<string, unknown>>,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    documentType: 'observations',
+    packageName: 'com.alpha',
+    versionName: '1.0.0',
+    versionCode: 1,
+    decisions: [],
+    observations,
+    ...overrides,
+  };
 }
 
 interface Captured {
@@ -298,6 +313,7 @@ interface HarnessOptions {
   storage?: InsightsStorage;
   onDiscover?: (request: DiscoveryRequest) => void;
   validateDocuments?: CommandDeps['validateDocuments'];
+  createAttendedBrokerProvider?: CommandDeps['createAttendedBrokerProvider'];
   /** Opt in to the production validator fallback (repo script) instead. */
   realValidator?: boolean;
 }
@@ -325,6 +341,11 @@ function overrides(
     validateDocuments: options.realValidator
       ? undefined
       : (options.validateDocuments ?? (() => ({ ok: true, reasons: [] }))),
+    ...(options.createAttendedBrokerProvider === undefined
+      ? {}
+      : {
+          createAttendedBrokerProvider: options.createAttendedBrokerProvider,
+        }),
     nowMs: () => FIXED_NOW,
   };
 }
@@ -1165,6 +1186,82 @@ describe('backfill run', () => {
     expect(provider.disposed).toBe(false);
   });
 
+  test('rejects --attended-broker outside --mode run before loading config', async () => {
+    const root = tempRoot();
+    const result = await runBackfill(root, [
+      '--mode',
+      'plan',
+      '--attended-broker',
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.out).toEqual([]);
+    expect(parseEnvelope(result.err)).toMatchObject({
+      ok: false,
+      error: {
+        kind: 'usage',
+        message: expect.stringContaining(
+          '--attended-broker is only supported with --mode run',
+        ),
+      },
+    });
+  });
+
+  test('rejects --attended-broker when the configured provider is not omp', async () => {
+    const root = tempRoot();
+    const result = await runBackfill(
+      root,
+      ['--mode', 'run', '--attended-broker'],
+      { config: configFor(root) },
+    );
+    expect(result.code).toBe(2);
+    expect(result.out).toEqual([]);
+    expect(parseEnvelope(result.err)).toMatchObject({
+      ok: false,
+      error: {
+        kind: 'usage',
+        message: expect.stringContaining(
+          "--attended-broker requires provider.kind 'omp'",
+        ),
+      },
+    });
+  });
+
+  test('checks the benchmark gate before the attended broker factory', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    config.provider.kind = 'omp';
+    const tasks = [taskFixture('com.alpha', 'baseline', 'a')];
+    let attendedCalls = 0;
+    let controllerCalls = 0;
+    const result = await runBackfill(
+      root,
+      ['--mode', 'run', '--attended-broker', '--max-tasks', '1'],
+      {
+        config,
+        discovery: discoveryResult(tasks),
+        createAttendedBrokerProvider: async () => {
+          attendedCalls += 1;
+          return fakeProvider();
+        },
+        controller: async () => {
+          controllerCalls += 1;
+          return emptyReport();
+        },
+      },
+    );
+    expect(result.code).toBe(1);
+    expect(result.out).toEqual([]);
+    expect(parseEnvelope(result.err)).toMatchObject({
+      ok: false,
+      error: {
+        kind: 'failure',
+        message: expect.stringContaining('BENCHMARK_GATE_REQUIRED'),
+      },
+    });
+    expect(attendedCalls).toBe(0);
+    expect(controllerCalls).toBe(0);
+  });
+
   test('fails closed when inventory discovery failed', async () => {
     const root = tempRoot();
     const result = await runBackfill(root, ['--mode', 'run'], {
@@ -1433,6 +1530,488 @@ describe('backfill apply', () => {
     expect(existsSync(join(config.datasetPath, path))).toBe(false);
   });
 
+  test('merges same-path observation proposals into one document', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    const firstObservation = { id: 'obs-com-alpha-1.0.0-001' };
+    const secondObservation = { id: 'obs-com-alpha-1.0.0-002' };
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: observationDocument([firstObservation]),
+        },
+        {
+          documentKind: 'observations',
+          document: observationDocument([secondObservation]),
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toBeNull();
+    expect(document.apps[0]!.documents).toBe(1);
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+      canonicalJson(observationDocument([firstObservation, secondObservation])),
+    );
+  });
+
+  test('same-path observation proposals with conflicting identity are refused', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: observationDocument([{ id: 'obs-com-alpha-1.0.0-001' }]),
+        },
+        {
+          documentKind: 'observations',
+          document: observationDocument([{ id: 'obs-com-alpha-1.0.0-002' }], {
+            versionName: '1.0.1',
+          }),
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({
+      code: 'invalid-document',
+      message: expect.stringContaining('versionName'),
+    });
+    expect(document.apps).toEqual([]);
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('same-path observation proposals with duplicate IDs are refused', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: observationDocument([{ id: 'obs-com-alpha-1.0.0-001' }]),
+        },
+        {
+          documentKind: 'observations',
+          document: observationDocument([{ id: 'obs-com-alpha-1.0.0-001' }]),
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(1);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toMatchObject({
+      code: 'invalid-document',
+      message: expect.stringContaining('duplicate observation id'),
+    });
+    expect(document.apps).toEqual([]);
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('single observation proposal passes through unchanged', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    const proposal = observationDocument([{ id: 'obs-com-alpha-1.0.0-001' }]);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toBeNull();
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+      canonicalJson(proposal),
+    );
+  });
+
+  test('normalizes path-style observation IDs to dotted canonical IDs before apply', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const version = '26.9.2.50367';
+    const task = taskFixture('com.adobe.reader', 'baseline', 'a', { version });
+    const path = observationsPath('com.adobe.reader', version);
+    const proposal = observationDocument(
+      [{ id: 'obs-com-adobe-reader-26-9-2-50367-001' }],
+      {
+        packageName: 'com.adobe.reader',
+        versionName: version,
+        versionCode: 1932150367,
+      },
+    );
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toBeNull();
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+    const written = JSON.parse(
+      readFileSync(join(config.datasetPath, path), 'utf8'),
+    ) as {
+      observations: Array<{ id: string; scopeFingerprint: string }>;
+    };
+    expect(written.observations[0]!.id).toBe(
+      'obs-com-adobe-reader-26.9.2.50367-001',
+    );
+    expect(written.observations[0]!.scopeFingerprint).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test('rewrites decision references and their fingerprints after ID normalization', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const version = '26.9.2.50367';
+    const task = taskFixture('com.adobe.reader', 'baseline', 'a', { version });
+    const path = observationsPath('com.adobe.reader', version);
+    const dashedId = 'obs-com-adobe-reader-26-9-2-50367-001';
+    const proposal = observationDocument([{ id: dashedId }], {
+      packageName: 'com.adobe.reader',
+      versionName: version,
+      decisions: [
+        {
+          id: 'old-decision-id',
+          recordId: dashedId,
+          scopeFingerprint: '0'.repeat(64),
+          disposition: 'accepted',
+          reviewer: 'second reviewer',
+          decidedAt: '2026-01-01T00:00:00Z',
+          previousDecision: null,
+        },
+      ],
+    });
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const written = JSON.parse(
+      readFileSync(join(config.datasetPath, path), 'utf8'),
+    ) as {
+      observations: Array<{ id: string; scopeFingerprint: string }>;
+      decisions: Array<{
+        id: string;
+        recordId: string;
+        scopeFingerprint: string;
+      }>;
+    };
+    expect(written.decisions[0]!.recordId).toBe(
+      'obs-com-adobe-reader-26.9.2.50367-001',
+    );
+    expect(written.decisions[0]!.scopeFingerprint).toBe(
+      written.observations[0]!.scopeFingerprint,
+    );
+    expect(written.decisions[0]!.id).not.toBe('old-decision-id');
+    expect(written.decisions[0]!.id).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test('duplicate canonical observation IDs fail closed before any write', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const version = '26.9.2.50367';
+    const task = taskFixture('com.adobe.reader', 'baseline', 'a', { version });
+    const path = observationsPath('com.adobe.reader', version);
+    const proposal = observationDocument(
+      [
+        { id: 'obs-com-adobe-reader-26.9.2.50367-001' },
+        { id: 'obs-com-adobe-reader-26-9-2-50367-001' },
+      ],
+      { packageName: 'com.adobe.reader', versionName: version },
+    );
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(1);
+    expect(result.err.join('\n')).toContain(
+      'duplicate canonical observation ID',
+    );
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('observation IDs without a numeric sequence fail closed', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const version = '26.9.2.50367';
+    const task = taskFixture('com.adobe.reader', 'baseline', 'a', { version });
+    const path = observationsPath('com.adobe.reader', version);
+    const proposal = observationDocument(
+      [{ id: 'obs-com-adobe-reader-26-9-2-50367-latest' }],
+      { packageName: 'com.adobe.reader', versionName: version },
+    );
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(1);
+    expect(result.err.join('\n')).toContain('no numeric sequence');
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
+  test('already canonical observation IDs stay byte-identical', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    const proposal = observationDocument([
+      { id: 'obs-com-alpha-1.0.0-001', scopeFingerprint: 'a'.repeat(64) },
+    ]);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+      canonicalJson(proposal),
+    );
+  });
+
+  test('canonicalizes reverse-ordered evidence before validation', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    const evidenceA = {
+      asOf: '2026-01-01',
+      kind: 'documented-source',
+      note: 'alpha',
+      path: 'docs/a.md',
+      type: 'docs-path',
+    };
+    const evidenceZ = {
+      asOf: '2026-01-01',
+      kind: 'documented-source',
+      note: 'zeta',
+      path: 'docs/z.md',
+      type: 'docs-path',
+    };
+    const observations = [
+      { id: 'obs-com-alpha-1.0.0-002', evidence: [evidenceZ, evidenceA] },
+      { id: 'obs-com-alpha-1.0.0-001', evidence: [] },
+    ];
+    const proposal = observationDocument(observations);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    let validated: {
+      observations: Array<{
+        id: string;
+        evidence: Array<{ path?: string }>;
+      }>;
+    } | null = null;
+    const result = await runBackfill(root, ['--mode', 'apply'], {
+      config,
+      validateDocuments: (_datasetRoot, documents) => {
+        validated = documents[0]!.document as typeof validated;
+        return { ok: true, reasons: [] };
+      },
+    });
+
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toBeNull();
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+    expect(validated).not.toBeNull();
+    expect(validated!.observations.map((entry) => entry.id)).toEqual([
+      'obs-com-alpha-1.0.0-002',
+      'obs-com-alpha-1.0.0-001',
+    ]);
+    expect(
+      validated!.observations[0]!.evidence.map((entry) => entry.path),
+    ).toEqual(['docs/a.md', 'docs/z.md']);
+  });
+
+  test('writes sorted set arrays and preserves other array order', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    const evidenceA = {
+      asOf: '2026-01-01',
+      kind: 'documented-source',
+      note: 'alpha',
+      path: 'docs/a.md',
+      type: 'docs-path',
+    };
+    const evidenceZ = {
+      asOf: '2026-01-01',
+      kind: 'documented-source',
+      note: 'zeta',
+      path: 'docs/z.md',
+      type: 'docs-path',
+    };
+    const observations = [
+      { id: 'obs-com-alpha-1.0.0-002', evidence: [evidenceZ, evidenceA] },
+      { id: 'obs-com-alpha-1.0.0-001', evidence: [] },
+    ];
+    const proposal = observationDocument(observations);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([{ documentKind: 'observations', document: proposal }]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toBeNull();
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+
+    const expected = observationDocument([
+      { id: 'obs-com-alpha-1.0.0-002', evidence: [evidenceA, evidenceZ] },
+      { id: 'obs-com-alpha-1.0.0-001', evidence: [] },
+    ]);
+    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+      canonicalJson(expected),
+    );
+    const written = JSON.parse(
+      readFileSync(join(config.datasetPath, path), 'utf8'),
+    ) as {
+      observations: Array<{
+        id: string;
+        evidence: Array<{ path?: string }>;
+      }>;
+    };
+    expect(written.observations.map((entry) => entry.id)).toEqual([
+      'obs-com-alpha-1.0.0-002',
+      'obs-com-alpha-1.0.0-001',
+    ]);
+    expect(
+      written.observations[0]!.evidence.map((entry) => entry.path),
+    ).toEqual(['docs/a.md', 'docs/z.md']);
+  });
+
+  test('merges same-path coverage-candidate proposals with matching identity', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = 'apps/com.alpha/coverage-candidates.json';
+    const base = {
+      schemaVersion: 1,
+      documentType: 'coverage-candidates',
+      packageName: 'com.alpha',
+    };
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'coverage-candidate',
+          document: { ...base, candidates: [{ id: 'cand-com-alpha-001' }] },
+        },
+        {
+          documentKind: 'coverage-candidate',
+          document: { ...base, candidates: [{ id: 'cand-com-alpha-002' }] },
+        },
+      ]),
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(0);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.error).toBeNull();
+    expect(document.apps[0]!.result.applied).toEqual([path]);
+    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+      canonicalJson({
+        ...base,
+        candidates: [
+          { id: 'cand-com-alpha-001' },
+          { id: 'cand-com-alpha-002' },
+        ],
+      }),
+    );
+  });
+
   test('stale base is refused before writes', async () => {
     const root = tempRoot();
     const config = configFor(root);
@@ -1441,7 +2020,7 @@ describe('backfill apply', () => {
       inputs: [
         {
           kind: 'prior-accepted',
-          path: 'insights/apps/com.alpha/1-0-0/observations.json',
+          path: 'insights/apps/com.alpha/1.0.0/observations.json',
           revision: null,
           sha256: reviewedBase,
         },
@@ -1498,7 +2077,7 @@ describe('backfill apply', () => {
       inputs: [
         {
           kind: 'prior-accepted',
-          path: 'insights/apps/com.alpha/1-0-0/observations.json',
+          path: 'insights/apps/com.alpha/1.0.0/observations.json',
           revision: null,
           sha256: reviewedBase,
         },

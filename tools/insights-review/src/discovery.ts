@@ -156,8 +156,8 @@ function isSafeRepoPath(value: unknown): value is string {
 function versionSlug(version: string): string | null {
   const slug = version
     .toLowerCase()
-    .replace(/[^a-z0-9.]+/g, '~')
-    .replace(/\./g, '-')
+    .replace(/[^a-z0-9._~-]/g, '-')
+    .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '');
   return slug.length > 0 ? slug : null;
 }

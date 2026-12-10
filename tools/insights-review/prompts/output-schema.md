@@ -38,15 +38,34 @@ Required fields: `kind`, `proposals`, `evidenceIds`, `requestedEvidence`,
 ```json
 {
   "documentKind": "observations",
-  "document": {},
+  "document": {
+    "documentType": "observations",
+    "schemaVersion": 1,
+    "packageName": "com.example.app",
+    "versionName": "1.2.3",
+    "versionCode": 12345,
+    "observations": [{ "id": "obs-com-example-app-1-2-3-001" }],
+    "decisions": []
+  },
   "evidenceIds": ["ev-001"]
 }
 ```
 
 - `documentKind`: `observations`, `coverage-candidate`, or `coverage`.
-- `document`: the complete proposed document content, matching the canonical
-  document kind. It is validated structurally and semantically before use and is
-  never written directly by a worker.
+- `document`: one complete canonical dataset document, never a single
+  observation, candidate, or coverage record.
+  - `observations` → `documentType: "observations"`, with an `observations`
+    array of complete observation records and a `decisions` array.
+  - `coverage-candidate` → `documentType: "coverage-candidates"`, with a
+    `candidates` array.
+  - `coverage` → `documentType: "app-coverage"`, with `sourceBindings`,
+    `sourceDecisions`, `releaseBindings`, `coverage`, `carryForwards`, and
+    `decisions` arrays.
+- Group every record for the same package/version into one proposal: put
+  multiple observations in `document.observations` rather than emitting one
+  proposal per observation.
+- A document that is a bare record or lacks its canonical collection array is a
+  `schema-violation`; `apply` cannot merge it.
 - `evidenceIds`: non-empty array of evidence-index IDs cited by this record.
 
 Proposals must stay within the task's exact package, version, variant, and

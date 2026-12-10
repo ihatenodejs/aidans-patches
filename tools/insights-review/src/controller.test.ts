@@ -805,6 +805,21 @@ describe('controller: review routing', () => {
         'reviewer',
       ]);
       expect(provider.calls[1]!.instructions).toContain('PROPOSAL_JSON');
+      expect(provider.calls[0]!.outputSchemaDescription).toContain(
+        '"documentType":"observations"',
+      );
+      expect(provider.calls[0]!.outputSchemaDescription).toContain(
+        '"observations"',
+      );
+      expect(provider.calls[0]!.instructions).toContain(
+        'canonical dataset document',
+      );
+      expect(provider.calls[1]!.instructions).toContain(
+        'documentType "observations"',
+      );
+      expect(provider.calls[1]!.instructions).toContain(
+        'Never accept a bare observation object',
+      );
       const ledger = storage.exportLedger() as {
         reviews: Array<{ decision: string; reviewerModel: string | null }>;
       };

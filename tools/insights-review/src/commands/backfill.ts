@@ -8,10 +8,12 @@
 // There is deliberately no provider loop here. Selection and its cap are
 // computed before grouping so an early app's historical work cannot consume
 // another app's current-work budget. Production OMP execution keeps the
-// benchmark gate as its first check and then refuses fail-closed; the
-// deterministic fake provider is always dispatched as a dry run, so a backfill
-// probe can never persist synthetic accepted research into the disposable
-// ledger.
+// benchmark gate as its first check and then refuses fail-closed unless the
+// operator explicitly selects `--attended-broker` for `--mode run`; that
+// attended pilot runs through the broker-sandboxed adapter after the same gate
+// and budget checks. The deterministic fake provider is always dispatched as a
+// dry run, so a backfill probe can never persist synthetic accepted research
+// into the disposable ledger.
 
 import { spawnSync } from 'node:child_process';
 import {
@@ -48,9 +50,13 @@ import {
   sha256Hex,
 } from '../paths';
 import { OMP_EXECUTION_BLOCKED } from '../provider/omp';
-import { applyDocuments, canonicalJson } from '../publisher';
+import {
+  applyDocuments,
+  canonicalJson,
+  canonicalizeObservationIds,
+  canonicalizeSetArrays,
+} from '../publisher';
 import type { ApplyChange, ApplyDocument } from '../publisher';
-import { versionSlug } from '../taskkey';
 import { EXIT_FAILURE, EXIT_INCOMPLETE, EXIT_OK } from '../types';
 import type {
   DiscoveryResult,
@@ -431,10 +437,13 @@ async function executeRun(
       };
     }
 
-    // Production execution is fail-closed today. Record the exact refusal and
-    // leave the selected work untouched; never start a provider or invent
-    // evidence to simulate a completed backfill.
-    if (config.provider.kind === 'omp') {
+    // Production execution is fail-closed unless the operator explicitly
+    // selects the attended pilot. Both paths reach the gate above first; the
+    // attended branch still runs through the broker's own sandbox/default-deny
+    // checks and the controller's budgets.
+    const attendedBroker =
+      config.provider.kind === 'omp' && options.flags.has('--attended-broker');
+    if (config.provider.kind === 'omp' && !attendedBroker) {
       const document = emptyRunDocument(
         tasks.length,
         selectedTasks,
@@ -453,10 +462,20 @@ async function executeRun(
       return { result: document, exitCode: EXIT_INCOMPLETE };
     }
 
-    // The fake provider is a scheduling probe, not research. Dry-run dispatch
-    // never calls the provider, never begins a run, and never writes accepted
-    // task state; a synthetic acceptance would make discovery skip real work.
-    provider = await deps.createFakeProvider();
+    if (attendedBroker) {
+      // Explicit attendance only: the authorization object is created here,
+      // never defaulted, and the adapter receives no ambient credentials.
+      provider = await deps.createAttendedBrokerProvider(config, {
+        kind: 'operator-attended-benchmark',
+        authorizedAtIso: new Date(deps.nowMs()).toISOString(),
+      });
+    } else {
+      // The fake provider is a scheduling probe, not research. Dry-run
+      // dispatch never calls the provider, never begins a run, and never
+      // writes accepted task state; a synthetic acceptance would make
+      // discovery skip real work.
+      provider = await deps.createFakeProvider();
+    }
     const report = await deps.runController({
       config,
       storage,
@@ -464,7 +483,7 @@ async function executeRun(
       provider,
       buildPacket: deps.buildPacket,
       validateOutput: deps.validateOutput,
-      dryRun: true,
+      dryRun: !attendedBroker,
     });
     const remaining = Math.max(0, tasks.length - report.accepted);
     const document: BackfillRunDocument = {
@@ -488,12 +507,19 @@ async function executeRun(
         remaining,
       },
       report,
-      execution: {
-        provider: 'fake',
-        status: 'dry-run',
-        code: null,
-        message: null,
-      },
+      execution: attendedBroker
+        ? {
+            provider: 'omp',
+            status: 'completed',
+            code: null,
+            message: null,
+          }
+        : {
+            provider: 'fake',
+            status: 'dry-run',
+            code: null,
+            message: null,
+          },
       diagnostics: discovered.diagnostics,
       skipped: discovered.skipped,
       inventoryStatus: 'ok',
@@ -516,6 +542,7 @@ async function executeRun(
 }
 
 interface MappedProposal {
+  documentKind: 'observations' | 'coverage-candidate' | 'coverage';
   path: string;
   document: unknown;
 }
@@ -532,7 +559,7 @@ function proposalPath(
 ): string {
   switch (documentKind) {
     case 'observations':
-      return `apps/${packageName}/${versionSlug(version)}/observations.json`;
+      return `apps/${packageName}/${version}/observations.json`;
     case 'coverage-candidate':
       return `apps/${packageName}/coverage-candidates.json`;
     case 'coverage':
@@ -549,6 +576,139 @@ class ApplyRefusal extends Error {
   ) {
     super(message);
   }
+}
+
+/** Record collection merged for each document kind; identity lives elsewhere. */
+const MERGED_COLLECTIONS: Record<
+  MappedProposal['documentKind'],
+  'observations' | 'candidates' | 'coverage'
+> = {
+  observations: 'observations',
+  'coverage-candidate': 'candidates',
+  coverage: 'coverage',
+};
+
+function mergeRefusal(path: string, detail: string): ApplyRefusal {
+  return new ApplyRefusal(
+    'invalid-document',
+    `invalid merged document for ${path}: ${detail}`,
+  );
+}
+
+function recordIdLabel(key: string): string {
+  if (key === 'observations') return 'observation';
+  if (key === 'candidates') return 'candidate';
+  return 'record';
+}
+
+/**
+ * Merge one same-path group of proposals. Every non-collection field must be
+ * byte-identical across the group; collection fields concatenate in proposal
+ * order and refuse duplicate record IDs. This is a merge of one reviewed
+ * output, never a relaxation of conflict detection between distinct outputs.
+ */
+function mergeDocumentGroup(
+  path: string,
+  documentKind: MappedProposal['documentKind'],
+  documents: unknown[],
+): unknown {
+  const objects = documents.map((document) => {
+    if (!isPlainObject(document)) {
+      throw mergeRefusal(path, 'document is not an object');
+    }
+    return document;
+  });
+  const keys = [
+    ...new Set(objects.flatMap((object) => Object.keys(object))),
+  ].sort(compareStrings);
+  const merged: Record<string, unknown> = {};
+  for (const key of keys) {
+    const values = objects.map((object) => object[key]);
+    if (values.some((value) => value === undefined)) {
+      throw mergeRefusal(path, `documents disagree on field ${key}`);
+    }
+    const first = values[0];
+    if (Array.isArray(first)) {
+      if (!values.every((value) => Array.isArray(value))) {
+        throw mergeRefusal(path, `documents disagree on field ${key}`);
+      }
+      const combined: unknown[] = [];
+      const seenIds = new Set<string>();
+      for (const value of values as unknown[][]) {
+        for (const entry of value) {
+          if (isPlainObject(entry) && typeof entry.id === 'string') {
+            if (seenIds.has(entry.id)) {
+              throw mergeRefusal(
+                path,
+                `duplicate ${recordIdLabel(key)} id: ${entry.id}`,
+              );
+            }
+            seenIds.add(entry.id);
+          }
+          combined.push(entry);
+        }
+      }
+      merged[key] = combined;
+      continue;
+    }
+    const expected = canonicalJson(first);
+    for (const value of values) {
+      if (canonicalJson(value) !== expected) {
+        throw mergeRefusal(path, `documents disagree on field ${key}`);
+      }
+    }
+    merged[key] = first;
+  }
+  const collection = MERGED_COLLECTIONS[documentKind];
+  if (!Array.isArray(merged[collection])) {
+    throw mergeRefusal(path, `missing ${collection} collection`);
+  }
+  return merged;
+}
+
+/**
+ * Group proposals by apply path before planning. Single-proposal groups pass
+ * through untouched; same-path groups of one document kind merge into one
+ * canonical document. Different kinds or paths are never combined.
+ */
+function mergeSamePathProposals(
+  proposals: readonly MappedProposal[],
+): MappedProposal[] {
+  const groups = new Map<string, MappedProposal[]>();
+  const order: string[] = [];
+  for (const proposal of proposals) {
+    const group = groups.get(proposal.path);
+    if (group !== undefined) {
+      group.push(proposal);
+      continue;
+    }
+    groups.set(proposal.path, [proposal]);
+    order.push(proposal.path);
+  }
+  const merged = new Map<string, MappedProposal>();
+  for (const [path, group] of groups) {
+    if (group.length === 1) {
+      merged.set(path, group[0]!);
+      continue;
+    }
+    const documentKind = group[0]!.documentKind;
+    if (group.some((proposal) => proposal.documentKind !== documentKind)) {
+      throw new ApplyRefusal(
+        'invalid-document',
+        `conflicting document kinds for path: ${path}`,
+      );
+    }
+    merged.set(path, {
+      documentKind,
+      path,
+      document: mergeDocumentGroup(
+        path,
+        documentKind,
+        group.map((proposal) => proposal.document),
+      ),
+    });
+  }
+  return order.map((path) => merged.get(path)!);
 }
 
 const VALIDATOR_SCRIPT = 'scripts/insights/validate-document.ts';
@@ -724,6 +884,8 @@ interface TaskApplyPlan {
   paths: ApplyPathPlan[];
   skippedPaths: Array<{ path: string; reason: string }>;
   selection: TaskSelection;
+  /** Set when same-path proposals within this output cannot be merged. */
+  mergeError: ApplyRefusal | null;
 }
 
 /**
@@ -771,6 +933,7 @@ async function executeApply(
         'ledger package name',
       );
       const proposals: MappedProposal[] = output.proposals.map((proposal) => ({
+        documentKind: proposal.documentKind,
         path: proposalPath(
           exactPackage,
           task.identity.version,
@@ -778,7 +941,22 @@ async function executeApply(
         ),
         document: proposal.document,
       }));
-      const proposalPaths = proposals.map((proposal) => proposal.path);
+      let mergedProposals: MappedProposal[];
+      try {
+        mergedProposals = mergeSamePathProposals(proposals);
+      } catch (caught) {
+        if (!(caught instanceof ApplyRefusal)) throw caught;
+        taskPlans.push({
+          task,
+          proposalPaths: proposals.map((proposal) => proposal.path),
+          paths: [],
+          skippedPaths: [],
+          selection: 'empty',
+          mergeError: caught,
+        });
+        continue;
+      }
+      const proposalPaths = mergedProposals.map((proposal) => proposal.path);
 
       if (task.unresolvedReasons.length > 0) {
         taskPlans.push({
@@ -787,13 +965,14 @@ async function executeApply(
           paths: [],
           skippedPaths: [],
           selection: 'unresolved',
+          mergeError: null,
         });
         continue;
       }
 
       const paths: ApplyPathPlan[] = [];
       const skippedPaths: Array<{ path: string; reason: string }> = [];
-      for (const proposal of proposals) {
+      for (const proposal of mergedProposals) {
         if (!config.apply.allowedPaths.includes(proposal.path)) {
           skippedPaths.push({
             path: proposal.path,
@@ -802,7 +981,10 @@ async function executeApply(
           continue;
         }
         const today = readDatasetFingerprint(config.datasetPath, proposal.path);
-        const canonical = canonicalJson(proposal.document);
+        const document = canonicalizeSetArrays(
+          canonicalizeObservationIds(proposal.document),
+        );
+        const canonical = canonicalJson(document);
         const nextSha256 = sha256Hex(canonical);
         const nextBytes = Buffer.byteLength(canonical, 'utf8');
         const reviewedBase = reviewedBaseFor(task, proposal.path);
@@ -816,7 +998,7 @@ async function executeApply(
         }
         paths.push({
           path: proposal.path,
-          document: proposal.document,
+          document,
           canonical,
           reviewedBase,
           todayBytes: today?.bytes ?? 0,
@@ -844,6 +1026,7 @@ async function executeApply(
         paths,
         skippedPaths,
         selection,
+        mergeError: null,
       });
     }
 
@@ -861,6 +1044,9 @@ async function executeApply(
       const plans = byApp.get(packageName)!;
       const skipped: BackfillApplySkipped[] = [];
       try {
+        for (const plan of plans) {
+          if (plan.mergeError !== null) throw plan.mergeError;
+        }
         for (const plan of plans) {
           const taskKey = plan.task.taskKey;
           for (const skip of plan.skippedPaths) {
@@ -1105,7 +1291,7 @@ export async function backfillCommand(
   const options = parseOptions(args, {
     values: ['--mode', '--max-tasks', '--out', '--json'],
     lists: ['--app'],
-    flags: ['--dry-run'],
+    flags: ['--dry-run', '--attended-broker'],
   });
   const mode = options.values.get('--mode');
   if (
@@ -1119,11 +1305,22 @@ export async function backfillCommand(
   if (mode !== 'apply' && options.flags.has('--dry-run')) {
     throw new UsageError('--dry-run is only supported with --mode apply');
   }
+  if (mode !== 'run' && options.flags.has('--attended-broker')) {
+    throw new UsageError('--attended-broker is only supported with --mode run');
+  }
   const apps = [...new Set(options.lists.get('--app') ?? [])].sort();
   for (const app of apps) asUsage(() => assertAndroidPackageName(app, '--app'));
   const configPath =
     options.values.get('--config') ?? 'insights-review.config.json';
   const config = deps.loadConfig(configPath);
+  if (
+    options.flags.has('--attended-broker') &&
+    config.provider.kind !== 'omp'
+  ) {
+    throw new UsageError(
+      "--attended-broker requires provider.kind 'omp' for the attended pilot",
+    );
+  }
   const maxTasksRaw = options.values.get('--max-tasks');
   const maxTasks =
     maxTasksRaw === undefined

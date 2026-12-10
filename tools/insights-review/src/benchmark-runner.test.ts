@@ -1255,11 +1255,11 @@ describe('reviewer benchmark fixtures', () => {
       true,
     );
   });
-  test('fails accept and reject but passes defer against defer ground truth', async () => {
+  test('fails accept and defer but passes reject against reject ground truth', async () => {
     for (const [decision, expected] of [
       ['accept', 0],
-      ['defer', 1],
-      ['reject', 0],
+      ['defer', 0],
+      ['reject', 1],
     ] as const) {
       const clock = new ManualClock();
       const raw = JSON.stringify({ decision, reasons: ['synthetic'] });
@@ -1274,7 +1274,7 @@ describe('reviewer benchmark fixtures', () => {
       for (const fixture of FIXTURES) {
         input.groundTruth.cases.find(
           (entry) => entry.caseId === fixture.spec.id,
-        )!.reviewerDecision = 'defer';
+        )!.reviewerDecision = 'reject';
         input.cases.find(
           (entry) => entry.caseId === fixture.spec.id,
         )!.reviewerProposal = JSON.parse(
