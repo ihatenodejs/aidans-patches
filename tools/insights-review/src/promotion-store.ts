@@ -418,6 +418,45 @@ export interface PromotionTargetLease {
   expiresAtMs: number;
 }
 
+export type PromotionCheckConclusion =
+  | 'action_required'
+  | 'cancelled'
+  | 'failure'
+  | 'neutral'
+  | 'success'
+  | 'skipped'
+  | 'stale'
+  | 'timed_out';
+
+const CHECK_CONCLUSIONS: readonly PromotionCheckConclusion[] = [
+  'action_required',
+  'cancelled',
+  'failure',
+  'neutral',
+  'success',
+  'skipped',
+  'stale',
+  'timed_out',
+];
+
+/**
+ * The last promotion check run this App published for one target. The ledger
+ * is what lets a later candidate neutralize an older head's still-green
+ * check without scanning foreign Apps' runs.
+ */
+export interface PromotionCheckPublicationInput {
+  target: PromotionTarget;
+  headSha: string;
+  /** Null while the check is still in progress. */
+  conclusion: PromotionCheckConclusion | null;
+  updatedAtMs: number;
+}
+
+export interface PromotionCheckPublicationRecord extends PromotionCheckPublicationInput {
+  /** Stable canonical identity of the target, one row per target. */
+  targetId: string;
+}
+
 export interface PromotionAcquireLeaseInput {
   target: PromotionTarget;
   holderId: string;
@@ -809,6 +848,23 @@ const MIGRATIONS: readonly string[] = [
     BEFORE DELETE ON promotion_event_delivery_completions
     BEGIN SELECT RAISE(ABORT, 'promotion delivery completions are append-only'); END;
   `,
+  `
+  CREATE TABLE promotion_check_publications (
+    target_id TEXT PRIMARY KEY,
+    repository TEXT NOT NULL,
+    candidate_branch TEXT NOT NULL,
+    base_branch TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    conclusion TEXT CHECK (
+      conclusion IS NULL OR conclusion IN (
+        'action_required', 'cancelled', 'failure', 'neutral',
+        'success', 'skipped', 'stale', 'timed_out'
+      )
+    ),
+    updated_at_ms INTEGER NOT NULL
+  );
+  `,
 ];
 
 function invalid(message: string): never {
@@ -919,6 +975,16 @@ const REQUIRED_SCHEMA_COLUMNS: Readonly<Record<string, readonly string[]>> = {
     'result_digest',
     'completion_json',
   ],
+  promotion_check_publications: [
+    'target_id',
+    'repository',
+    'candidate_branch',
+    'base_branch',
+    'channel',
+    'head_sha',
+    'conclusion',
+    'updated_at_ms',
+  ],
 };
 
 const REQUIRED_SCHEMA_INDEXES: readonly string[] = [
@@ -968,6 +1034,19 @@ function assertRevision(value: unknown, label: string): string {
     invalid(`${label} must be a full 40-character lowercase commit SHA`);
   }
   return value;
+}
+
+function assertCheckConclusion(
+  value: unknown,
+  label: string,
+): PromotionCheckConclusion {
+  if (
+    typeof value !== 'string' ||
+    !CHECK_CONCLUSIONS.includes(value as PromotionCheckConclusion)
+  ) {
+    invalid(`${label} is not a GitHub check conclusion`);
+  }
+  return value as PromotionCheckConclusion;
 }
 
 function assertDigest(value: unknown, label: string): string {
@@ -1390,6 +1469,43 @@ function leaseRecord(row: LeaseRow): PromotionTargetLease {
     acquiredAtMs: row.acquired_at_ms,
     updatedAtMs: row.updated_at_ms,
     expiresAtMs: row.expires_at_ms,
+  };
+}
+
+interface CheckPublicationRow {
+  target_id: string;
+  repository: string;
+  candidate_branch: string;
+  base_branch: string;
+  channel: string;
+  head_sha: string;
+  conclusion: PromotionCheckConclusion | null;
+  updated_at_ms: number;
+}
+
+function targetIdFor(target: PromotionTarget): string {
+  return [
+    target.repository,
+    target.candidateBranch,
+    target.baseBranch,
+    target.channel,
+  ].join(':');
+}
+
+function checkPublicationRecord(
+  row: CheckPublicationRow,
+): PromotionCheckPublicationRecord {
+  return {
+    targetId: row.target_id,
+    target: {
+      repository: row.repository,
+      candidateBranch: row.candidate_branch,
+      baseBranch: row.base_branch,
+      channel: row.channel,
+    },
+    headSha: row.head_sha,
+    conclusion: row.conclusion,
+    updatedAtMs: row.updated_at_ms,
   };
 }
 
@@ -3044,6 +3160,76 @@ class SqlitePromotionStore {
       )
       .all()
       .map(leaseRecord);
+  }
+
+  /**
+   * Record the last check this App published for a target. Publishing a newer
+   * head replaces the prior row; reconciliations that could not complete are
+   * retained by the caller so a retry still sees the superseded head.
+   */
+  recordCheckPublication(
+    input: PromotionCheckPublicationInput,
+  ): PromotionCheckPublicationRecord {
+    assertRecord(input, 'check publication');
+    const target = assertTarget(input.target);
+    const headSha = assertRevision(input.headSha, 'headSha');
+    const conclusion =
+      input.conclusion === null
+        ? null
+        : assertCheckConclusion(input.conclusion, 'conclusion');
+    const updatedAtMs = assertClock(input.updatedAtMs, 'updatedAtMs');
+    const targetId = targetIdFor(target);
+    this.db.run(
+      `INSERT INTO promotion_check_publications (
+        target_id, repository, candidate_branch, base_branch, channel,
+        head_sha, conclusion, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (target_id) DO UPDATE SET
+        repository = excluded.repository,
+        candidate_branch = excluded.candidate_branch,
+        base_branch = excluded.base_branch,
+        channel = excluded.channel,
+        head_sha = excluded.head_sha,
+        conclusion = excluded.conclusion,
+        updated_at_ms = excluded.updated_at_ms`,
+      [
+        targetId,
+        target.repository,
+        target.candidateBranch,
+        target.baseBranch,
+        target.channel,
+        headSha,
+        conclusion,
+        updatedAtMs,
+      ],
+    );
+    return {
+      targetId,
+      target,
+      headSha,
+      conclusion,
+      updatedAtMs,
+    };
+  }
+
+  listCheckPublications(
+    target?: PromotionTarget,
+  ): PromotionCheckPublicationRecord[] {
+    if (target === undefined) {
+      return this.db
+        .query<CheckPublicationRow, []>(
+          'SELECT * FROM promotion_check_publications ORDER BY target_id',
+        )
+        .all()
+        .map(checkPublicationRecord);
+    }
+    const checked = assertTarget(target);
+    return this.db
+      .query<CheckPublicationRow, [string]>(
+        'SELECT * FROM promotion_check_publications WHERE target_id = ?',
+      )
+      .all(targetIdFor(checked))
+      .map(checkPublicationRecord);
   }
 
   private nextFencingToken(): number {

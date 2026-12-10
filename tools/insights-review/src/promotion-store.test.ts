@@ -649,7 +649,8 @@ describe('promotion store: signed report envelopes', () => {
       raw.run('DROP TABLE promotion_event_deliveries_v2_old');
       raw.run(indexSql);
       for (const sql of triggerSql) raw.run(sql);
-      raw.run('DELETE FROM promotion_schema_migrations WHERE version = 2');
+      raw.run('DROP TABLE promotion_check_publications');
+      raw.run('DELETE FROM promotion_schema_migrations WHERE version >= 2');
       raw.run('UPDATE promotion_schema_version SET version = 1');
     } finally {
       raw.close();
@@ -708,7 +709,7 @@ describe('promotion store: signed report envelopes', () => {
             'SELECT version FROM promotion_schema_version',
           )
           .get()?.version,
-      ).toBe(2);
+      ).toBe(3);
       expect(
         check
           .query<{ version: number }, []>(
@@ -716,7 +717,7 @@ describe('promotion store: signed report envelopes', () => {
           )
           .all()
           .map((row) => row.version),
-      ).toEqual([1, 2]);
+      ).toEqual([1, 2, 3]);
       expect(
         check
           .query<{ name: string }, []>(
@@ -1961,6 +1962,122 @@ describe('promotion store: merge-group deliveries', () => {
         'INVALID_INPUT',
       );
       expect(store.listEventDeliveries()).toHaveLength(0);
+    });
+  });
+});
+
+describe('promotion store: check publication ledger', () => {
+  const otherTarget: PromotionTarget = { ...TARGET, channel: 'beta' };
+
+  test('upserts one publication per target and lists it by exact target', () => {
+    withStore((store) => {
+      expect(store.listCheckPublications()).toEqual([]);
+      const first = store.recordCheckPublication({
+        target: TARGET,
+        headSha: A,
+        conclusion: 'success',
+        updatedAtMs: T0,
+      });
+      expect(first).toMatchObject({
+        target: TARGET,
+        headSha: A,
+        conclusion: 'success',
+        updatedAtMs: T0,
+      });
+      expect(store.listCheckPublications(TARGET)).toEqual([first]);
+
+      const other = store.recordCheckPublication({
+        target: otherTarget,
+        headSha: B,
+        conclusion: 'failure',
+        updatedAtMs: T0 + 1_000,
+      });
+      expect(store.listCheckPublications()).toHaveLength(2);
+      expect(store.listCheckPublications(TARGET)).toEqual([first]);
+      expect(store.listCheckPublications(otherTarget)).toEqual([other]);
+
+      const moved = store.recordCheckPublication({
+        target: TARGET,
+        headSha: C,
+        conclusion: 'neutral',
+        updatedAtMs: T1,
+      });
+      expect(moved.targetId).toBe(first.targetId);
+      expect(moved.headSha).toBe(C);
+      expect(moved.conclusion).toBe('neutral');
+      expect(store.listCheckPublications(TARGET)).toEqual([moved]);
+      expect(store.listCheckPublications(otherTarget)).toEqual([other]);
+    });
+  });
+
+  test('persists the latest publication across reopen', () => {
+    const path = databasePath();
+    const original = createPromotionStore(path, storeOptions());
+    try {
+      original.recordCheckPublication({
+        target: TARGET,
+        headSha: A,
+        conclusion: null,
+        updatedAtMs: T0,
+      });
+      original.recordCheckPublication({
+        target: TARGET,
+        headSha: B,
+        conclusion: 'success',
+        updatedAtMs: T1,
+      });
+    } finally {
+      original.close();
+    }
+    const reopened = createPromotionStore(path, storeOptions());
+    try {
+      expect(reopened.listCheckPublications(TARGET)).toEqual([
+        {
+          targetId: `${TARGET.repository}:${TARGET.candidateBranch}:${TARGET.baseBranch}:${TARGET.channel}`,
+          target: TARGET,
+          headSha: B,
+          conclusion: 'success',
+          updatedAtMs: T1,
+        },
+      ]);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  test('rejects malformed publications', () => {
+    withStore((store) => {
+      expectPromotionError(
+        () =>
+          store.recordCheckPublication({
+            target: TARGET,
+            headSha: 'not-a-sha',
+            conclusion: 'success',
+            updatedAtMs: T0,
+          }),
+        'INVALID_INPUT',
+      );
+      expectPromotionError(
+        () =>
+          store.recordCheckPublication({
+            target: TARGET,
+            headSha: A,
+            conclusion: 'green' as never,
+            updatedAtMs: T0,
+          }),
+        'INVALID_INPUT',
+      );
+      expectPromotionError(
+        () =>
+          store.recordCheckPublication({
+            target: TARGET,
+            headSha: A,
+            conclusion: 'success',
+            updatedAtMs: -1,
+          }),
+        'INVALID_CLOCK',
+      );
+      expect(store.listCheckPublications()).toEqual([]);
     });
   });
 });

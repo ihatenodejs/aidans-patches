@@ -19,6 +19,7 @@ import type {
   GitHubCheckRun,
   GitHubCheckRunInput,
   GitHubCommitInfo,
+  GitHubComparison,
   GitHubIssueComment,
   GitHubMergeQueueEntry,
   GitHubPullRequest,
@@ -247,6 +248,7 @@ class FakeGitHub {
   commitFailure = false;
   commitCalls: string[] = [];
   compareFailuresRemaining = 0;
+  comparisonOverrides = new Map<string, GitHubComparison>();
   queueFailure = false;
   queueCallHook: ((call: number) => void) | null = null;
   queueCalls = 0;
@@ -308,6 +310,8 @@ class FakeGitHub {
       this.compareFailuresRemaining -= 1;
       throw new Error('compare unavailable');
     }
+    const overridden = this.comparisonOverrides.get(`${base}...${head}`);
+    if (overridden) return overridden;
     if (base === head)
       return { status: 'identical', aheadBy: 0, behindBy: 0, totalCommits: 0 };
     return { status: 'ahead', aheadBy: 1, behindBy: 0, totalCommits: 1 };
@@ -463,6 +467,18 @@ class FakeGitHub {
     };
     this.checks.push(check);
     return { checkRun: check, created: true };
+  }
+
+  async findCheckRun(headSha: string, name: string) {
+    const owned = this.checks
+      .filter(
+        (check) =>
+          check.name === name &&
+          check.headSha === headSha &&
+          check.appId === 42,
+      )
+      .sort((a, b) => b.id - a.id);
+    return owned[0] ?? null;
   }
 }
 
@@ -3038,5 +3054,171 @@ describe('promotion production report and live approval comment', () => {
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('APPROVAL_COMMENT_UNAVAILABLE');
     expect(result.check?.conclusion).toBe('failure');
+  });
+});
+
+describe('promotion superseded check reconciliation', () => {
+  async function publishedFirstHead() {
+    const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const h = harness({ current: fixture.report });
+    await h.app.reconcile({ reportEnvelope: fixture.envelope });
+    const approved = await approve(h, fixture.report);
+    expect(approved.gate?.gateStatus).toBe('success');
+    const check = h.github.checks.find(
+      (entry) =>
+        entry.headSha === CANDIDATE_A && entry.name === PROMOTION_CHECK_NAME,
+    );
+    expect(check?.conclusion).toBe('success');
+    return { h, ...fixture };
+  }
+
+  function moveCandidateToB(h: Harness): PromotionReportEnvelope {
+    const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
+    h.setCurrent(fixture.report);
+    return fixture.envelope;
+  }
+
+  test('neutralizes a published success after the candidate moves ahead', async () => {
+    const { h } = await publishedFirstHead();
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'behind',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 1,
+    });
+
+    const result = await h.app.reconcile({ reportEnvelope: envelope });
+    expect(result.reasons).not.toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(result.check?.headSha).toBe(CANDIDATE_B);
+    const oldCheck = h.github.checks.find(
+      (entry) => entry.headSha === CANDIDATE_A,
+    );
+    expect(oldCheck?.status).toBe('completed');
+    expect(oldCheck?.conclusion).toBe('neutral');
+  });
+
+  test('reports unavailable read capability as a reason without changing the gate', async () => {
+    const { h } = await publishedFirstHead();
+    Object.defineProperty(h.github, 'findCheckRun', {
+      value: undefined,
+      configurable: true,
+    });
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'behind',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 1,
+    });
+
+    const result = await h.app.reconcile({ reportEnvelope: envelope });
+    expect(result.reasons).toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(result.gateStatus).toBe('success');
+    expect(result.reason).toBe('AUTHORIZED');
+    expect(
+      h.github.checks.find((entry) => entry.headSha === CANDIDATE_A)
+        ?.conclusion,
+    ).toBe('success');
+    expect(
+      h.github.checkInputs.some(
+        (input) =>
+          input.headSha === CANDIDATE_A && input.conclusion === 'neutral',
+      ),
+    ).toBe(false);
+  });
+
+  test('leaves a diverged older head untouched', async () => {
+    const { h } = await publishedFirstHead();
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'diverged',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 2,
+    });
+
+    const result = await h.app.reconcile({ reportEnvelope: envelope });
+    expect(result.reasons).not.toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(
+      h.github.checks.find((entry) => entry.headSha === CANDIDATE_A)
+        ?.conclusion,
+    ).toBe('success');
+  });
+
+  test('never touches another App run at a superseded head', async () => {
+    const { h } = await publishedFirstHead();
+    h.github.checks = h.github.checks.filter(
+      (entry) => entry.headSha !== CANDIDATE_A,
+    );
+    const foreign: GitHubCheckRun = {
+      id: 9_999,
+      name: PROMOTION_CHECK_NAME,
+      headSha: CANDIDATE_A,
+      status: 'completed',
+      conclusion: 'success',
+      htmlUrl: `https://github.com/${REPOSITORY}/runs/9999`,
+      appId: 7,
+      output: null,
+    };
+    h.github.checks.push(foreign);
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'behind',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 1,
+    });
+
+    const result = await h.app.reconcile({ reportEnvelope: envelope });
+    expect(result.reasons).not.toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(foreign.conclusion).toBe('success');
+    expect(
+      h.github.checks.some(
+        (entry) => entry.headSha === CANDIDATE_A && entry.appId === 42,
+      ),
+    ).toBe(false);
+  });
+
+  test('is idempotent when reconciliation is retried', async () => {
+    const { h } = await publishedFirstHead();
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'behind',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 1,
+    });
+    await h.app.reconcile({ reportEnvelope: envelope });
+    const neutralizations = () =>
+      h.github.checkInputs.filter(
+        (input) =>
+          input.headSha === CANDIDATE_A && input.conclusion === 'neutral',
+      ).length;
+    expect(neutralizations()).toBe(1);
+
+    const retried = await h.app.reconcile();
+    expect(retried.reasons).not.toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(neutralizations()).toBe(1);
+    expect(
+      h.github.checks.find((entry) => entry.headSha === CANDIDATE_A)
+        ?.conclusion,
+    ).toBe('neutral');
+    expect(
+      h.github.checks.find((entry) => entry.headSha === CANDIDATE_B)
+        ?.conclusion,
+    ).toBe('success');
   });
 });

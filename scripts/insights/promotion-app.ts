@@ -59,6 +59,7 @@ import {
   PromotionStoreError,
   promotionApprovalAttribution,
   type PromotionActor,
+  type PromotionCheckPublicationRecord,
   type PromotionDecision,
   type PromotionReportRecord,
   type PromotionStore,
@@ -270,6 +271,11 @@ export interface PromotionGitHub {
   upsertCheckRun(
     input: GitHubCheckRunInput,
   ): Promise<{ checkRun: GitHubCheckRun; created: boolean }>;
+  /**
+   * Optional read capability for this App's newest run at a head. When absent,
+   * superseded-check reconciliation reports unavailability and changes nothing.
+   */
+  findCheckRun?(headSha: string, name: string): Promise<GitHubCheckRun | null>;
 }
 
 export interface PromotionAppOptions {
@@ -1083,6 +1089,96 @@ export class PromotionApp {
     };
   }
 
+  /**
+   * Neutralize this App's still-green gate on an older head only when the
+   * current candidate is strictly ahead of it. Missing read capability or any
+   * reconciliation error is a reason, never a gate outcome, and never touches
+   * a foreign App's run.
+   */
+  private async reconcileSupersededChecks(
+    result: PromotionEvaluation,
+    publication: PromotionGateCheckPublication,
+    reasons: string[],
+  ): Promise<void> {
+    const target = this.target();
+    const candidate = publication.headSha;
+    let records: PromotionCheckPublicationRecord[];
+    try {
+      records = this.store.listCheckPublications(target);
+    } catch {
+      reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+      return;
+    }
+    let pending = false;
+    for (const record of records) {
+      if (record.headSha === candidate) continue;
+      if (record.conclusion !== 'success') continue;
+      const findCheckRun = this.github.findCheckRun;
+      if (typeof findCheckRun !== 'function') {
+        reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+        pending = true;
+        continue;
+      }
+      let existing: GitHubCheckRun | null;
+      try {
+        existing = await findCheckRun.call(
+          this.github,
+          record.headSha,
+          PROMOTION_CHECK_NAME,
+        );
+      } catch {
+        reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+        pending = true;
+        continue;
+      }
+      if (!existing) continue;
+      let comparison: GitHubComparison;
+      try {
+        comparison = await this.github.compareCommits(
+          candidate,
+          record.headSha,
+        );
+      } catch {
+        reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+        pending = true;
+        continue;
+      }
+      if (comparison.status !== 'behind') continue;
+      try {
+        await this.github.upsertCheckRun({
+          name: PROMOTION_CHECK_NAME,
+          headSha: record.headSha,
+          status: 'completed',
+          conclusion: 'neutral',
+          output: {
+            title: `Promotion gate superseded for ${record.headSha}`,
+            summary:
+              `Candidate ${candidate} is ahead of ${record.headSha}; ` +
+              'the earlier promotion gate result no longer applies.',
+          },
+          startedAt: new Date(record.updatedAtMs).toISOString(),
+          completedAt: new Date(result.nowMs).toISOString(),
+        });
+      } catch {
+        reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+        pending = true;
+      }
+    }
+    // Keep the superseded row when reconciliation could not complete so a
+    // retry still sees it; recording is otherwise idempotent.
+    if (pending) return;
+    try {
+      this.store.recordCheckPublication({
+        target,
+        headSha: candidate,
+        conclusion: publication.conclusion ?? null,
+        updatedAtMs: result.nowMs,
+      });
+    } catch {
+      reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+    }
+  }
+
   /** Authenticate before queueing or consulting GitHub; this does not accept a report. */
   verifyIncomingEnvelope(envelope: unknown): void {
     const verification = this.store.verifyIncomingEnvelope(
@@ -1850,6 +1946,19 @@ export class PromotionApp {
             check = await this.publishCheck(effective);
           } catch {
             check = null;
+          }
+        }
+        if (check) {
+          try {
+            await this.reconcileSupersededChecks(
+              effective,
+              check,
+              publicationReasons,
+            );
+          } catch {
+            publicationReasons.push(
+              'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+            );
           }
         }
         return effective;
