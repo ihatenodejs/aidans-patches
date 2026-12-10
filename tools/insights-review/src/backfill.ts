@@ -424,6 +424,31 @@ export function parseLedgerValidOutputs(
   );
 }
 
+/** Latest independent accepted reviewer identity per task, from the ledger. */
+export function parseLedgerAcceptedReviews(
+  ledger: unknown,
+): Map<string, string> {
+  if (!isPlainObject(ledger) || !Array.isArray(ledger.reviews))
+    return new Map();
+  const latest = new Map<string, string>();
+  for (const row of ledger.reviews) {
+    if (!isPlainObject(row)) continue;
+    const taskKey = row.taskKey;
+    const decision = row.decision;
+    const reviewerModel = row.reviewerModel;
+    if (
+      typeof taskKey !== 'string' ||
+      decision !== 'accept' ||
+      typeof reviewerModel !== 'string' ||
+      reviewerModel.trim().length === 0
+    ) {
+      continue;
+    }
+    latest.set(taskKey, reviewerModel);
+  }
+  return latest;
+}
+
 /** Manifest target classification drives the global priority tier. */
 function taskPriority(
   task: PlannedTask,

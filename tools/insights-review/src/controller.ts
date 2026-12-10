@@ -191,6 +191,13 @@ export function assessOutputRisk(
     reasons.push('absence-claim:no-impact-proposal');
   } else if (output.kind === 'needs-more-evidence') {
     reasons.push('insufficient-evidence');
+  } else if (
+    output.kind === 'observation-proposal' &&
+    output.proposals.length > 0
+  ) {
+    // New observations are the claims plan 10 must independently review; the
+    // low-risk heuristic must not auto-accept them.
+    reasons.push('new-observation');
   }
   if (output.uncertainty?.level === 'high') {
     reasons.push(`high-uncertainty:${output.kind}`);

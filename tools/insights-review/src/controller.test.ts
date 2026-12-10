@@ -1375,6 +1375,23 @@ describe('controller: review routing', () => {
     ).toContain('absence-claim:no-change');
   });
 
+  test('new observations always require independent review', () => {
+    const task = makeTask('com.example.app');
+    const output = workerOutput({
+      proposals: [
+        {
+          documentKind: 'observations',
+          document: {
+            documentType: 'observations',
+            observations: [{ id: 'obs-com-example-app-1.0.0-001' }],
+          },
+          evidenceIds: [],
+        },
+      ],
+    });
+    expect(assessOutputRisk(task, output).reasons).toContain('new-observation');
+  });
+
   test('review sampling and bucket helpers are deterministic', () => {
     expect(reviewSampleBucket('tk-1', 'seed')).toBe(
       reviewSampleBucket('tk-1', 'seed'),

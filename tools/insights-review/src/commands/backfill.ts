@@ -34,6 +34,7 @@ import {
   inventoryFailureCodes,
   isArtifactBlockedTask,
   parseLedgerTasks,
+  parseLedgerAcceptedReviews,
   parseLedgerValidOutputs,
 } from '../backfill';
 import type {
@@ -57,6 +58,7 @@ import {
   canonicalizeSetArrays,
 } from '../publisher';
 import type { ApplyChange, ApplyDocument } from '../publisher';
+import { fingerprint } from '../../../../scripts/insights/canonical';
 import { EXIT_FAILURE, EXIT_INCOMPLETE, EXIT_OK } from '../types';
 import type {
   DiscoveryResult,
@@ -878,6 +880,70 @@ interface ApplyPathPlan {
 type TaskSelection =
   'unresolved' | 'empty' | 'unchanged' | 'selected' | 'capped';
 
+function documentHasObservations(document: unknown): boolean {
+  return (
+    isPlainObject(document) &&
+    document.documentType === 'observations' &&
+    Array.isArray(document.observations) &&
+    document.observations.length > 0
+  );
+}
+
+/**
+ * Add canonical accepted decisions for observations that do not already have
+ * one. The reviewer identity is the independent reviewer model recorded in the
+ * ledger; the controller has already recomputed each observation fingerprint.
+ */
+function addAcceptedDecisions(
+  document: unknown,
+  reviewer: string,
+  decidedAt: string,
+): unknown {
+  if (!documentHasObservations(document)) return document;
+  const target = document as Record<string, unknown>;
+  const observations = target.observations as Array<Record<string, unknown>>;
+  const decisions = Array.isArray(target.decisions)
+    ? [...target.decisions]
+    : [];
+  const accepted = new Set(
+    decisions
+      .filter(isPlainObject)
+      .filter((decision) => decision.disposition === 'accepted')
+      .map((decision) => decision.recordId)
+      .filter((recordId): recordId is string => typeof recordId === 'string'),
+  );
+  for (const observation of observations) {
+    if (!isPlainObject(observation)) continue;
+    const recordId = observation.id;
+    const scopeFingerprint = observation.scopeFingerprint;
+    if (
+      typeof recordId !== 'string' ||
+      typeof scopeFingerprint !== 'string' ||
+      accepted.has(recordId)
+    ) {
+      continue;
+    }
+    const content = {
+      recordId,
+      scopeFingerprint,
+      disposition: 'accepted' as const,
+      reviewer,
+      decidedAt,
+      previousDecision: null,
+    };
+    decisions.push({ id: fingerprint(content), ...content });
+    accepted.add(recordId);
+  }
+  decisions.sort((left, right) => {
+    if (!isPlainObject(left) || !isPlainObject(right)) return 0;
+    const leftKey = `${String(left.decidedAt)}\u0000${String(left.id)}`;
+    const rightKey = `${String(right.decidedAt)}\u0000${String(right.id)}`;
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  });
+  target.decisions = decisions;
+  return target;
+}
+
 interface TaskApplyPlan {
   task: LedgerTaskRecord;
   proposalPaths: string[];
@@ -906,6 +972,7 @@ async function executeApply(
     storage.migrate();
     const ledger = storage.exportLedger();
     const outputs = parseLedgerValidOutputs(ledger);
+    const reviews = parseLedgerAcceptedReviews(ledger);
     const allowedApps = new Set(apps);
     const eligible = parseLedgerTasks(ledger)
       .filter(
@@ -928,6 +995,7 @@ async function executeApply(
     let outstandingSlots = 0;
     for (const task of eligible) {
       const output = outputs.get(task.taskKey)!;
+      const reviewerModel = reviews.get(task.taskKey) ?? null;
       const exactPackage = assertAndroidPackageName(
         task.identity.packageName,
         'ledger package name',
@@ -958,6 +1026,26 @@ async function executeApply(
       }
       const proposalPaths = mergedProposals.map((proposal) => proposal.path);
 
+      if (
+        reviewerModel === null &&
+        mergedProposals.some((proposal) =>
+          documentHasObservations(proposal.document),
+        )
+      ) {
+        taskPlans.push({
+          task,
+          proposalPaths,
+          paths: [],
+          skippedPaths: proposalPaths.map((path) => ({
+            path,
+            reason: 'independent-review-required',
+          })),
+          selection: 'empty',
+          mergeError: null,
+        });
+        continue;
+      }
+
       if (task.unresolvedReasons.length > 0) {
         taskPlans.push({
           task,
@@ -981,9 +1069,18 @@ async function executeApply(
           continue;
         }
         const today = readDatasetFingerprint(config.datasetPath, proposal.path);
-        const document = canonicalizeSetArrays(
-          canonicalizeObservationIds(proposal.document),
-        );
+        const document =
+          reviewerModel === null
+            ? canonicalizeSetArrays(
+                canonicalizeObservationIds(proposal.document),
+              )
+            : addAcceptedDecisions(
+                canonicalizeSetArrays(
+                  canonicalizeObservationIds(proposal.document),
+                ),
+                reviewerModel,
+                new Date(deps.nowMs()).toISOString(),
+              );
         const canonical = canonicalJson(document);
         const nextSha256 = sha256Hex(canonical);
         const nextBytes = Buffer.byteLength(canonical, 'utf8');

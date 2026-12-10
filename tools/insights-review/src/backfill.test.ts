@@ -244,6 +244,7 @@ function seedAccepted(
   storage: InsightsStorage,
   task: PlannedTask,
   output: WorkerOutput,
+  options: { review?: boolean } = {},
 ): void {
   const claimable: PlannedTask = { ...task, unresolvedReasons: [] };
   storage.upsertTask(claimable, 'pending');
@@ -265,6 +266,16 @@ function seedAccepted(
     model: null,
     nowMs: FIXED_NOW,
   });
+  if (options.review !== false) {
+    storage.recordReview({
+      taskKey: claimable.taskKey.key,
+      attemptId: lease.attemptId,
+      decision: 'accept',
+      reviewerModel: 'test-reviewer',
+      reasons: ['seeded independent review'],
+      nowMs: FIXED_NOW,
+    });
+  }
   storage.setTaskState(
     claimable.taskKey.key,
     'completed-accepted',
@@ -1331,6 +1342,41 @@ describe('backfill apply', () => {
     expect(existsSync(join(config.datasetPath, path))).toBe(false);
   });
 
+  test('refuses observations without an independent review', async () => {
+    const root = tempRoot();
+    const config = configFor(root);
+    const task = taskFixture('com.alpha', 'baseline', 'a');
+    const path = observationsPath('com.alpha', task.identity.version);
+    config.apply.allowedPaths = [path];
+    mkdirSync(config.datasetPath, { recursive: true });
+    const storage = storageFor(config);
+    seedAccepted(
+      storage,
+      task,
+      outputWith([
+        {
+          documentKind: 'observations',
+          document: observationDocument([{ id: 'obs-com-alpha-1.0.0-001' }]),
+        },
+      ]),
+      { review: false },
+    );
+    storage.close();
+
+    const result = await runBackfill(root, ['--mode', 'apply'], { config });
+    expect(result.code).toBe(3);
+    const document = parseEnvelope(result.out).result as BackfillApplyDocument;
+    expect(document.apps[0]!.documents).toBe(0);
+    expect(document.apps[0]!.result.applied).toEqual([]);
+    expect(document.apps[0]!.skipped).toContainEqual(
+      expect.objectContaining({
+        path,
+        reason: 'independent-review-required',
+      }),
+    );
+    expect(existsSync(join(config.datasetPath, path))).toBe(false);
+  });
+
   test('real apply writes canonical files and preserves base fingerprints', async () => {
     const root = tempRoot();
     const config = configFor(root);
@@ -1352,8 +1398,10 @@ describe('backfill apply', () => {
     const firstDocument = parseEnvelope(first.out)
       .result as BackfillApplyDocument;
     expect(firstDocument.apps[0]!.result.applied).toEqual([path]);
-    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
-      canonicalJson(normalizedObservationDocument(proposal)),
+    const written = readWithoutDecisions(join(config.datasetPath, path));
+    expect(written.decisions ?? []).toHaveLength(0);
+    expect(canonicalJson(written.value)).toBe(
+      canonicalJson(withoutDecisions(normalizedObservationDocument(proposal))),
     );
 
     const second = await runBackfill(root, ['--mode', 'apply'], { config });
@@ -1539,6 +1587,25 @@ describe('backfill apply', () => {
     return canonicalizeObservationIds(canonicalizeSetArrays(value));
   }
 
+  function withoutDecisions(value: unknown): unknown {
+    const copy = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+    delete copy.decisions;
+    return copy;
+  }
+
+  function readWithoutDecisions(path: string): {
+    value: Record<string, unknown>;
+    decisions: unknown;
+  } {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    const decisions = parsed.decisions;
+    delete parsed.decisions;
+    return { value: parsed, decisions };
+  }
+
   test('merges same-path observation proposals into one document', async () => {
     const root = tempRoot();
     const config = configFor(root);
@@ -1571,10 +1638,14 @@ describe('backfill apply', () => {
     expect(document.error).toBeNull();
     expect(document.apps[0]!.documents).toBe(1);
     expect(document.apps[0]!.result.applied).toEqual([path]);
-    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
+    const written = readWithoutDecisions(join(config.datasetPath, path));
+    expect(written.decisions).toHaveLength(2);
+    expect(canonicalJson(written.value)).toBe(
       canonicalJson(
-        normalizedObservationDocument(
-          observationDocument([firstObservation, secondObservation]),
+        withoutDecisions(
+          normalizedObservationDocument(
+            observationDocument([firstObservation, secondObservation]),
+          ),
         ),
       ),
     );
@@ -1673,8 +1744,10 @@ describe('backfill apply', () => {
     const document = parseEnvelope(result.out).result as BackfillApplyDocument;
     expect(document.error).toBeNull();
     expect(document.apps[0]!.result.applied).toEqual([path]);
-    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
-      canonicalJson(normalizedObservationDocument(proposal)),
+    const written = readWithoutDecisions(join(config.datasetPath, path));
+    expect(written.decisions).toHaveLength(1);
+    expect(canonicalJson(written.value)).toBe(
+      canonicalJson(withoutDecisions(normalizedObservationDocument(proposal))),
     );
   });
 
@@ -1849,8 +1922,10 @@ describe('backfill apply', () => {
 
     const result = await runBackfill(root, ['--mode', 'apply'], { config });
     expect(result.code).toBe(0);
-    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
-      canonicalJson(normalizedObservationDocument(proposal)),
+    const written = readWithoutDecisions(join(config.datasetPath, path));
+    expect(written.decisions).toHaveLength(1);
+    expect(canonicalJson(written.value)).toBe(
+      canonicalJson(withoutDecisions(normalizedObservationDocument(proposal))),
     );
   });
 
@@ -1962,8 +2037,10 @@ describe('backfill apply', () => {
         { id: 'obs-com-alpha-1.0.0-001', evidence: [] },
       ]),
     );
-    expect(readFileSync(join(config.datasetPath, path), 'utf8')).toBe(
-      canonicalJson(expected),
+    const writtenFile = readWithoutDecisions(join(config.datasetPath, path));
+    expect(writtenFile.decisions).toHaveLength(2);
+    expect(canonicalJson(writtenFile.value)).toBe(
+      canonicalJson(withoutDecisions(expected)),
     );
     const written = JSON.parse(
       readFileSync(join(config.datasetPath, path), 'utf8'),
