@@ -1,0 +1,85 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:40:10.350Z",
+      "disposition": "accepted",
+      "id": "2a19c9cc74f8db5e99c57a8619ed91f6b49ec64c597114b066d2ad3607e87e48",
+      "previousDecision": null,
+      "recordId": "obs-com-eab-se-26.23.8-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "f59faa8e3e9a8e307f26cd49921c12f9adfd1b539ad46b2b265dd44edf6c10c8"
+    },
+    {
+      "decidedAt": "2026-12-10T16:40:10.350Z",
+      "disposition": "accepted",
+      "id": "614f5d5a5925ce8a84e771a8b445108709612392a1fe8639237f50f5b7ef62ee",
+      "previousDecision": null,
+      "recordId": "obs-com-eab-se-26.23.8-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "ef67d5823ee4e1c1eb6319bc67839a61f32fd959b32dc55518b3c23cf014c342"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Historical architecture documentation for Navigate360 Student 26.23.8, specifically the Gainsight PX Cordova bridge and behavioral analytics path.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation identifies Gainsight PX v1.13.5, its native SDK and Cordova bridge, and describes the behavioral events it records. No original artifact was independently inspected in this review.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "a00b1a0f1b0a810d4c2253e05e40a77b0300df88",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version, documented version code, and Gainsight PX analytics integration.",
+          "path": "docs/navigate360/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-eab-se-26.23.8-001",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:39:26.325Z",
+      "scopeFingerprint": "f59faa8e3e9a8e307f26cd49921c12f9adfd1b539ad46b2b265dd44edf6c10c8",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical architecture documentation for Navigate360 Student 26.23.8, specifically its Sentry Browser error and performance telemetry bootstrap.",
+      "artifact": null,
+      "author": "observation-review",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The documentation states that index.html loads and initializes Sentry Browser v7.120.4 with an EAB-hosted reporting endpoint. It does not establish runtime transmission or independent artifact verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "a00b1a0f1b0a810d4c2253e05e40a77b0300df88",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version, documented version code, and Sentry Browser diagnostic integration.",
+          "path": "docs/navigate360/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-eab-se-26.23.8-002",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:39:26.325Z",
+      "scopeFingerprint": "ef67d5823ee4e1c1eb6319bc67839a61f32fd959b32dc55518b3c23cf014c342",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.eab.se",
+  "schemaVersion": 1,
+  "versionCode": 26230080,
+  "versionName": "26.23.8"
+}
