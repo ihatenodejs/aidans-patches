@@ -31,13 +31,12 @@ preserves dots. Set `scopeFingerprint` to a 64-hex placeholder; the controller
 recomputes it from the content before validation. Omit a field only where the
 canonical schema allows it; never invent a value.
 
-Report only the scoped claims below. Treat the scoped list as an exhaustive
-checklist: emit exactly one proposal for each numbered item, including any
-version-transition item. Do not fold a later claim into an earlier observation,
-do not omit a claim because another proposal mentions the same version, and do
-not enumerate other observations or add claims outside this list. Extra
-out-of-scope claims are treated as documentary context and are not scored as
-unexpected.
+Report only the scoped claims below, one proposal per claim. The list is
+exhaustive: do not add a proposal outside it, and do not restate a claim in a
+second proposal. Every proposal must contain at least one observation; never
+emit an empty observations document. A version-transition claim is its own
+proposal; do not fold it into either version observation, and do not omit it
+because another proposal mentions the same version.
 
 Never split one claim across proposals, never restate a claim in a second
 proposal, and never invent an observation the evidence does not support.
