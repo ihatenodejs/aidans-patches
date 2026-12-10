@@ -709,6 +709,30 @@ export function createEvidenceTools(
   const entryById = new Map(
     packet.evidenceIndex.map((entry) => [entry.id, entry]),
   );
+  // Canonical policy sources are not task evidence, but the reviewer needs to
+  // read/search them to validate shape and recompute scopeFingerprint.
+  if (packet.policy !== undefined) {
+    const policy = packet.policy;
+    for (const key of [
+      'contractSchema',
+      'canonicalization',
+      'scopeFingerprint',
+      'canonicalJson',
+    ] as const) {
+      const snapshot = policy[key];
+      const id = `policy:${key}`;
+      contentById.set(id, snapshot.content);
+      entryById.set(id, {
+        id,
+        kind: 'docs-snapshot',
+        revision: null,
+        path: snapshot.path,
+        lineRange: null,
+        sha256: snapshot.sha256,
+        note: `canonical policy source (${key})`,
+      });
+    }
+  }
 
   const tools: Array<Record<string, unknown>> = [
     {
@@ -784,13 +808,13 @@ export function createEvidenceTools(
             : 8;
         const needle = query.toLowerCase();
         const matches: Array<Record<string, unknown>> = [];
-        for (const entry of packet.evidenceIndex) {
+        for (const [id, entry] of entryById) {
           if (matches.length >= limit) break;
-          const content = contentById.get(entry.id) ?? '';
+          const content = contentById.get(id) ?? '';
           const haystack = `${entry.path}\n${entry.note}\n${content}`;
           if (!haystack.toLowerCase().includes(needle)) continue;
           matches.push({
-            evidenceId: entry.id,
+            evidenceId: id,
             path: entry.path,
             revision: entry.revision,
             snippet: searchSnippet(haystack, needle),

@@ -82,7 +82,8 @@ export const CANONICAL_EVIDENCE_RULE =
   'original-artifact-digest {type:"original-artifact-digest", digest, retention, kind, asOf, note}; ' +
   'sanitized-report-digest {type:"sanitized-report-digest", digest, inputArtifactDigest, scope, retention, kind, asOf, note}. ' +
   'lines is required for git-blob and docs-path as {start, end} positive integers, or null when the whole file is cited. ' +
-  'kind is an evidenceKind value, asOf is YYYY-MM-DD, and note explains why the source supports the observation. Do not add fields the schema does not define.';
+  'kind is an evidenceKind value, asOf is YYYY-MM-DD, and note explains why the source supports the observation. Do not add fields the schema does not define. ' +
+  'For a historical-documented observation with no artifact evidence in the packet, artifact:null is canonical and original-artifact-digest is not required; do not block on its absence.';
 
 /**
  * Canonical schema constraints the model most often misses. Dots are
@@ -93,7 +94,7 @@ export const CANONICAL_DOCUMENT_CONSTRAINT_RULE =
   'The canonical contract schema insights/schema/contract.schema.json is authoritative for every proposed document, and the run validator enforces it in full; the rules below are the ones most often missed, not the complete set. ' +
   'confidenceRationale and analysisScope are canonical text fields: non-empty and at most 500 characters. ' +
   'Observation IDs must match the canonical sequence for the document package and version (obs-<packageSlug>-<versionSlug>-001). ' +
-  'scopeFingerprint is the canonical fingerprint of the observation content excluding scopeFingerprint, and decisions must be consistent with it. ' +
+  'scopeFingerprint is the canonical fingerprint of the observation content excluding scopeFingerprint, and decisions must be consistent with it. The controller recomputes scopeFingerprint from the canonical content after removing the field; emit a syntactically valid 64-hex placeholder when you cannot compute it. A placeholder is not a reason to omit a proposal, return an empty proposals array, or defer review. ' +
   'Do not add fields the canonical schema does not define. An output outside the schema is a schema-violation and is never applied.';
 
 const CANONICAL_DOCUMENT_FIELDS_RULE =

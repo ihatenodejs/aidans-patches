@@ -1008,6 +1008,54 @@ describe('controller: review routing', () => {
     }
   });
 
+  test('expired reviewer attempt defers cleanly instead of throwing a controller error', async () => {
+    const task = makeTask('com.example.app');
+    const risky = workerOutput({
+      uncertainty: { level: 'high', reasons: ['slow reviewer'] },
+    });
+    const storage = createStorage(':memory:');
+    const clock = new FakeClock();
+    const provider = new ScriptedProvider()
+      .enqueue(completedResult(JSON.stringify(risky)))
+      .enqueue(() => {
+        clock.advance(1_000);
+        storage.expireLeases(clock.nowMs());
+        return completedResult(
+          reviewDecision('defer', ['review exceeded the attempt lease']),
+          'reviewer',
+        );
+      });
+    try {
+      const { report } = await runHarness({
+        tasks: [task],
+        provider,
+        storage,
+        clock,
+        limits: { maxTasksPerRun: 1, wallTimeMsPerAttempt: 100 },
+      });
+      expect(report.failed).toBe(0);
+      expect(report.accepted).toBe(0);
+      expect(report.retried).toBe(1);
+      expect(storage.getTask(task.taskKey.key)?.state).toBe('pending');
+      expect(
+        report.events.some(
+          (event) =>
+            event.kind === 'provider-outage' &&
+            event.detail.includes('review-attempt-expired'),
+        ),
+      ).toBe(true);
+      expect(
+        report.events.some(
+          (event) =>
+            event.kind === 'task-failed' &&
+            event.detail.includes('controller-error'),
+        ),
+      ).toBe(false);
+    } finally {
+      storage.close();
+    }
+  });
+
   test('deterministic sampling sends a low-risk proposal to review at rate 1', async () => {
     const task = makeTask('com.example.app');
     const provider = new ScriptedProvider()

@@ -50,7 +50,7 @@ const observations = {
     },
   ],
 };
-const largeContent = 'x'.repeat(20_000);
+const largeContent = 'x'.repeat(40_000);
 const extraPaths = Array.from(
   { length: 15 },
   (_, index) => `src/extra-${index}.txt`,
@@ -61,7 +61,25 @@ mkdirSync(join(datasetPath, 'apps', 'com.example.app', '1.0.0'), {
   recursive: true,
 });
 mkdirSync(join(datasetPath, 'docs'), { recursive: true });
+mkdirSync(join(datasetPath, 'schema'), { recursive: true });
 mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
+mkdirSync(join(repositoryRoot, 'scripts', 'insights'), { recursive: true });
+writeFileSync(
+  join(datasetPath, 'schema', 'contract.schema.json'),
+  '{"$id":"test-contract"}\n',
+);
+writeFileSync(
+  join(datasetPath, 'schema', 'README.md'),
+  'Canonical serialization test policy.\n',
+);
+writeFileSync(
+  join(repositoryRoot, 'scripts', 'insights', 'fingerprints.ts'),
+  'export function observationFingerprint() { return "scopeFingerprint"; }\n',
+);
+writeFileSync(
+  join(repositoryRoot, 'scripts', 'insights', 'canonical.ts'),
+  'export function canonicalJson() { return ""; }\n',
+);
 writeFileSync(
   join(datasetPath, 'registry', 'providers.json'),
   JSON.stringify({
@@ -236,7 +254,7 @@ describe('buildEvidencePacket', () => {
       maxTotalBytes: 262_144,
       maxSnapshotsPerPacket: 12,
       maxDiffEntriesPerPacket: 40,
-      maxBytesPerSnapshot: 16_384,
+      maxBytesPerSnapshot: 32_768,
     });
     expect(packet.sourceSnapshots).toHaveLength(2);
     const source = packet.sourceSnapshots[0]!;
@@ -269,6 +287,16 @@ describe('buildEvidencePacket', () => {
     }
     expect(new Set(ids).size).toBe(ids.length);
     expect(packet.limitations).toEqual([]);
+    expect(packet.policy?.contractSchema.path).toBe(
+      'insights/schema/contract.schema.json',
+    );
+    expect(packet.policy?.scopeFingerprint.path).toBe(
+      'scripts/insights/fingerprints.ts',
+    );
+    expect(packet.policy?.scopeFingerprint.content).toContain(
+      'scopeFingerprint',
+    );
+    expect(packet.policy?.limitations).toEqual([]);
   });
 
   test('enforces the snapshot cap and reports omissions honestly', async () => {
@@ -292,7 +320,7 @@ describe('buildEvidencePacket', () => {
     const snapshot = packet.sourceSnapshots[0]!;
     expect(snapshot.truncated).toBe(true);
     expect(Buffer.byteLength(snapshot.content, 'utf8')).toBeLessThanOrEqual(
-      16_384,
+      32_768,
     );
     expect(
       packet.limitations.some((line) => /truncated ev-001/.test(line)),

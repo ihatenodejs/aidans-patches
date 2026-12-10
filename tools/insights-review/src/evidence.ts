@@ -12,7 +12,7 @@
 // the entry (`truncated`) and in `limitations`; nothing is silently dropped.
 
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readBlobAt } from './git';
@@ -21,6 +21,7 @@ import type {
   EvidenceIndexEntry,
   EvidencePacket,
   PlannedTask,
+  PolicySnapshot,
   ReviewConfig,
   SourceSnapshot,
   TaskInput,
@@ -34,7 +35,7 @@ const CAPS: PacketCaps = {
   maxTotalBytes: 262_144,
   maxSnapshotsPerPacket: 12,
   maxDiffEntriesPerPacket: 40,
-  maxBytesPerSnapshot: 16_384,
+  maxBytesPerSnapshot: 32_768,
 };
 
 /**
@@ -84,6 +85,84 @@ function resolveCaps(overrides: Partial<PacketCaps> | undefined): PacketCaps {
     );
   }
   return resolved;
+}
+
+const POLICY_FILES = [
+  {
+    key: 'contractSchema',
+    display: 'insights/schema/contract.schema.json',
+    root: 'dataset',
+    path: 'schema/contract.schema.json',
+  },
+  {
+    key: 'canonicalization',
+    display: 'insights/schema/README.md',
+    root: 'dataset',
+    path: 'schema/README.md',
+  },
+  {
+    key: 'scopeFingerprint',
+    display: 'scripts/insights/fingerprints.ts',
+    root: 'repository',
+    path: 'scripts/insights/fingerprints.ts',
+  },
+  {
+    key: 'canonicalJson',
+    display: 'scripts/insights/canonical.ts',
+    root: 'repository',
+    path: 'scripts/insights/canonical.ts',
+  },
+] as const;
+
+/**
+ * Reads the fixed canonical policy sources into the packet. They are not task
+ * evidence and never affect task identity, but a reviewer cannot validate a
+ * canonical document or recompute `scopeFingerprint` without them. Synthetic
+ * packet roots that do not contain the files simply omit the policy section.
+ */
+function readPolicySnapshots(
+  config: ReviewConfig,
+): EvidencePacket['policy'] | undefined {
+  const datasetRoot = resolve(config.datasetPath);
+  const repositoryRoot = resolve(dirname(datasetRoot));
+  const limitations: string[] = [];
+  const snapshots = {} as Record<
+    (typeof POLICY_FILES)[number]['key'],
+    PolicySnapshot
+  >;
+  let found = 0;
+  for (const file of POLICY_FILES) {
+    const absolute =
+      file.root === 'dataset'
+        ? resolve(datasetRoot, file.path)
+        : resolve(repositoryRoot, file.path);
+    if (!existsSync(absolute)) {
+      limitations.push(`policy: ${file.display} is unavailable`);
+      continue;
+    }
+    try {
+      const bytes = readFileSync(absolute);
+      const content = bytes.toString('utf8');
+      snapshots[file.key] = {
+        path: file.display,
+        sha256: sha256(bytes),
+        content,
+      };
+      found += 1;
+    } catch (error) {
+      limitations.push(
+        `policy: ${file.display} is unreadable (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  }
+  if (found === 0) return undefined;
+  return {
+    contractSchema: snapshots.contractSchema,
+    canonicalization: snapshots.canonicalization,
+    scopeFingerprint: snapshots.scopeFingerprint,
+    canonicalJson: snapshots.canonicalJson,
+    limitations,
+  };
 }
 
 /**
@@ -842,10 +921,14 @@ export async function buildEvidencePacket(
     selectedDiff.length = caps.maxDiffEntriesPerPacket;
   }
 
+  const policy = readPolicySnapshots(config);
+  if (policy !== undefined) limitations.push(...policy.limitations);
+
   return {
     packetId: `pkt-${task.taskKey.key.replace(/^tk-/, '')}`,
     taskKey: task.taskKey.key,
     createdAtIso: new Date().toISOString(),
+    ...(policy === undefined ? {} : { policy }),
     priorAccepted:
       priorDocuments.length > 0 ? { documents: priorDocuments } : null,
     selectedDiff,

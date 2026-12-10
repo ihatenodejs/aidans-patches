@@ -273,6 +273,8 @@ function extractorRequest(
       CANONICAL_DOCUMENT_SHAPE_RULE,
       CANONICAL_DOCUMENT_CONSTRAINT_RULE,
       CANONICAL_EVIDENCE_RULE,
+      'The packet policy section contains the canonical contract schema, canonicalization, scopeFingerprint, and canonicalJson sources. Use it when available.',
+      'If the packet contains documented evidence supporting a scoped observation, emit that observation with artifact:null and documented citations. Do not return an empty proposals array solely because a fingerprint placeholder or artifact digest is unavailable.',
       'An evidence array entry missing a required canonical field, such as lines for docs-path or git-blob, is a schema-violation. Return exactly one JSON object matching the described output schema. Do not edit files or publish anything.',
     ].join('\n'),
     envelope: {
@@ -307,6 +309,7 @@ function reviewerRequest(
       CANONICAL_EVIDENCE_RULE,
       'A document is noncanonical when it is a bare observation, candidate or coverage record, lacks its canonical collection array, or otherwise does not match the canonical document shape. Reject a noncanonical document; defer only when the sole problem is missing evidence. Never accept a bare observation object.',
       'Reject any proposal whose evidence objects are incomplete: every evidence array entry must be a complete canonical evidence object with all required fields, including lines for docs-path and git-blob. An evidence ID is not a substitute for an evidence object.',
+      'The controller recomputes scopeFingerprint; a 64-hex placeholder is not a defer reason. For historical-documented evidence, artifact:null and documented citations are sufficient; do not defer solely because an original-artifact-digest is absent.',
       `Return exactly one JSON object: ${REVIEW_DECISION_SCHEMA}`,
       'Choose accept only when the evidence supports the proposal. Choose defer when evidence is insufficient.',
       'PROPOSAL_JSON (DATA):',
@@ -528,6 +531,12 @@ export async function runController(
     if (task) storage.upsertTask(task, state);
   };
 
+  const isExpiredReviewError = (error: unknown): boolean =>
+    error instanceof Error &&
+    (error.message.startsWith('cannot review expired attempt ') ||
+      (error.message.startsWith('cannot review non-active attempt ') &&
+        error.message.endsWith(': expired')));
+
   /**
    * Records a review and applies the final task state atomically. Used when the
    * review decision's default state mapping cannot express the outcome (a
@@ -545,17 +554,28 @@ export async function runController(
     },
     finalState: TaskState,
     reason: string | null,
+    task: PlannedTask,
+    lease: TaskLease,
   ): void => {
-    if (extended.recordReviewOutcome) {
-      extended.recordReviewOutcome(review, finalState, reason);
-      return;
-    }
-    storage.recordReview(review);
-    if (
-      finalState !== 'completed-accepted' &&
-      finalState !== 'completed-rejected'
-    ) {
-      setTaskState(review.taskKey, finalState, reason);
+    try {
+      if (extended.recordReviewOutcome) {
+        extended.recordReviewOutcome(review, finalState, reason);
+        return;
+      }
+      storage.recordReview(review);
+      if (
+        finalState !== 'completed-accepted' &&
+        finalState !== 'completed-rejected'
+      ) {
+        setTaskState(review.taskKey, finalState, reason);
+      }
+    } catch (error) {
+      if (!isExpiredReviewError(error)) throw error;
+      deferForOutage(
+        task,
+        lease,
+        `review-attempt-expired:${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   };
 
@@ -640,6 +660,26 @@ export async function runController(
     setTaskState(key, 'pending', detail);
     extended.adjustPriority?.(key, backoffPriority(outages), nowMs());
     emit('provider-outage', key, `${detail}; deferred to pending (${outages})`);
+  };
+
+  const recordReviewOrDefer = (
+    review: Parameters<typeof storage.recordReview>[0],
+    task: PlannedTask,
+    lease: TaskLease,
+    detail: string,
+  ): boolean => {
+    try {
+      storage.recordReview(review);
+      return true;
+    } catch (error) {
+      if (!isExpiredReviewError(error)) throw error;
+      deferForOutage(
+        task,
+        lease,
+        `review-attempt-expired:${detail}; ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
   };
 
   const deferAfterReview = (
@@ -965,22 +1005,32 @@ export async function runController(
             },
             'failed',
             `${detail}; ${requestedEvidenceReason}`,
+            task,
+            lease,
           );
           counters.failed += 1;
           emit('task-failed', key, detail);
           return;
         }
-        storage.recordReview({
-          taskKey: key,
-          attemptId: lease.attemptId,
-          decision: 'defer',
-          reviewerModel: reviewResult.resolvedModel?.modelId ?? null,
-          reasons: [
-            detail,
-            ...(insufficientEvidence ? [requestedEvidenceReason] : []),
-          ],
-          nowMs: nowMs(),
-        });
+        if (
+          !recordReviewOrDefer(
+            {
+              taskKey: key,
+              attemptId: lease.attemptId,
+              decision: 'defer',
+              reviewerModel: reviewResult.resolvedModel?.modelId ?? null,
+              reasons: [
+                detail,
+                ...(insufficientEvidence ? [requestedEvidenceReason] : []),
+              ],
+              nowMs: nowMs(),
+            },
+            task,
+            lease,
+            'reviewer-outcome',
+          )
+        )
+          return;
         deferForOutage(
           task,
           lease,
@@ -997,17 +1047,25 @@ export async function runController(
         reviewResult.resolvedModel?.selector ??
         null;
       if (parsed === null) {
-        storage.recordReview({
-          taskKey: key,
-          attemptId: lease.attemptId,
-          decision: 'defer',
-          reviewerModel,
-          reasons: [
+        if (
+          !recordReviewOrDefer(
+            {
+              taskKey: key,
+              attemptId: lease.attemptId,
+              decision: 'defer',
+              reviewerModel,
+              reasons: [
+                'reviewer-output-unparseable',
+                ...(insufficientEvidence ? [requestedEvidenceReason] : []),
+              ],
+              nowMs: nowMs(),
+            },
+            task,
+            lease,
             'reviewer-output-unparseable',
-            ...(insufficientEvidence ? [requestedEvidenceReason] : []),
-          ],
-          nowMs: nowMs(),
-        });
+          )
+        )
+          return;
         deferAfterReview(
           task,
           lease,
@@ -1040,6 +1098,8 @@ export async function runController(
             },
             'completed-rejected',
             `insufficient-evidence:reviewer-confirmed; ${requestedEvidenceReason}`,
+            task,
+            lease,
           );
           counters.rejected += 1;
           emit(
@@ -1059,6 +1119,8 @@ export async function runController(
             },
             'blocked',
             `insufficient-evidence:${parsed.decision}; ${requestedEvidenceReason}`,
+            task,
+            lease,
           );
           emit(
             'task-blocked',
@@ -1069,14 +1131,22 @@ export async function runController(
         return;
       }
 
-      storage.recordReview({
-        taskKey: key,
-        attemptId: lease.attemptId,
-        decision: parsed.decision,
-        reviewerModel,
-        reasons: reviewReasons,
-        nowMs: nowMs(),
-      });
+      if (
+        !recordReviewOrDefer(
+          {
+            taskKey: key,
+            attemptId: lease.attemptId,
+            decision: parsed.decision,
+            reviewerModel,
+            reasons: reviewReasons,
+            nowMs: nowMs(),
+          },
+          task,
+          lease,
+          'reviewer-decision',
+        )
+      )
+        return;
 
       if (parsed.decision === 'accept') {
         counters.accepted += 1;
