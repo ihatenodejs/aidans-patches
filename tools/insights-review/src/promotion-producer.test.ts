@@ -242,10 +242,6 @@ function fakeOmpProvider(): ReviewProvider {
         evidenceIndex?: { id?: string }[];
       };
       const evidenceId = packet.evidenceIndex?.[0]?.id ?? 'ev-001';
-      const targetMatch = /for the frozen target \S+ (\S+)/.exec(
-        request.instructions,
-      );
-      const targetVersion = (targetMatch?.[1] ?? '1.0').replace(/\.$/, '');
       const packageMatch = /for the frozen target (\S+) /.exec(
         request.instructions,
       );

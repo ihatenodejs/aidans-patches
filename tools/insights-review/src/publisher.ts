@@ -268,12 +268,6 @@ function canonicalSequence(sequence: string): boolean {
  * document's package and version. Path-style dashes and dotted versions
  * collapse to the same value.
  */
-function idBaseShape(base: string): string {
-  return base
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
 
 /**
  * Rewrite every observation ID to the validator's canonical
@@ -310,7 +304,6 @@ export function canonicalizeObservationIds(value: unknown): unknown {
     if (match === null) {
       throw new Error(`observation ID has no numeric sequence: ${entry.id}`);
     }
-    const base = match[1]!;
     const sequence = match[2]!;
     if (!canonicalSequence(sequence)) {
       throw new Error(
