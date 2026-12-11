@@ -75,28 +75,28 @@
                       "path": "insights/apps/com.adobe.reader/26.9.2.50367/observations.json",
                       "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
                       "lines": {
-                        "start": 6,
-                        "end": 7
-                      },
-                      "kind": "git-history",
-                      "asOf": "2026-11-27",
-                      "note": "Committed observation scope: pinned documentation only, no artifact inspected; artifact is null."
-                    },
-                    {
-                      "type": "git-blob",
-                      "path": "insights/apps/com.adobe.reader/26.9.2.50367/observations.json",
-                      "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
-                      "lines": {
                         "start": 38,
                         "end": 42
                       },
                       "kind": "git-history",
                       "asOf": "2026-11-27",
                       "note": "Committed observation records firebase-performance, diagnostics, third-party, presence documented."
+                    },
+                    {
+                      "type": "git-blob",
+                      "path": "insights/apps/com.adobe.reader/26.9.2.50367/observations.json",
+                      "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
+                      "lines": {
+                        "start": 6,
+                        "end": 7
+                      },
+                      "kind": "git-history",
+                      "asOf": "2026-11-27",
+                      "note": "Committed observation scope: pinned documentation only, no artifact inspected; artifact is null."
                     }
                   ],
                   "supersedes": [],
-                  "scopeFingerprint": "0aa0b1f081068d2fc58d6b3428503ea84563cfe4d851e3fd1cfc2c77e5e7e3aa"
+                  "scopeFingerprint": "7a49cda03edfec1ce69e62bf28481b7c0b64c89bbf5180e350542a4eef6c21a0"
                 }
               ],
               "decisions": []
@@ -186,18 +186,6 @@
                       "path": "insights/apps/com.sidelineswap.android/1.52.0/observations.json",
                       "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
                       "lines": {
-                        "start": 6,
-                        "end": 7
-                      },
-                      "kind": "git-history",
-                      "asOf": "2026-11-27",
-                      "note": "Committed observation scope: pinned documentation only, no artifact inspected; artifact is null."
-                    },
-                    {
-                      "type": "git-blob",
-                      "path": "insights/apps/com.sidelineswap.android/1.52.0/observations.json",
-                      "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
-                      "lines": {
                         "start": 10,
                         "end": 10
                       },
@@ -228,10 +216,22 @@
                       "kind": "git-history",
                       "asOf": "2026-11-27",
                       "note": "Committed record declares package, version code 222, and version name 1.52.0."
+                    },
+                    {
+                      "type": "git-blob",
+                      "path": "insights/apps/com.sidelineswap.android/1.52.0/observations.json",
+                      "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
+                      "lines": {
+                        "start": 6,
+                        "end": 7
+                      },
+                      "kind": "git-history",
+                      "asOf": "2026-11-27",
+                      "note": "Committed observation scope: pinned documentation only, no artifact inspected; artifact is null."
                     }
                   ],
                   "supersedes": [],
-                  "scopeFingerprint": "ee9c26c7b73d969beea26c221f5414d8a2441208ec824ec5def252c201a6b8fd"
+                  "scopeFingerprint": "54d7265ea1f50e619db34259da92f2a4e0e442679d566240d762cff623fe6cb9"
                 }
               ],
               "decisions": []
@@ -267,18 +267,6 @@
                       "path": "insights/apps/com.sidelineswap.android/2.3.2/observations.json",
                       "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
                       "lines": {
-                        "start": 6,
-                        "end": 7
-                      },
-                      "kind": "git-history",
-                      "asOf": "2026-11-27",
-                      "note": "Committed observation scope: pinned documentation only, no artifact inspected; artifact is null."
-                    },
-                    {
-                      "type": "git-blob",
-                      "path": "insights/apps/com.sidelineswap.android/2.3.2/observations.json",
-                      "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
-                      "lines": {
                         "start": 10,
                         "end": 10
                       },
@@ -309,10 +297,22 @@
                       "kind": "git-history",
                       "asOf": "2026-11-27",
                       "note": "Committed record declares package, version code 1251, and version name 2.3.2."
+                    },
+                    {
+                      "type": "git-blob",
+                      "path": "insights/apps/com.sidelineswap.android/2.3.2/observations.json",
+                      "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
+                      "lines": {
+                        "start": 6,
+                        "end": 7
+                      },
+                      "kind": "git-history",
+                      "asOf": "2026-11-27",
+                      "note": "Committed observation scope: pinned documentation only, no artifact inspected; artifact is null."
                     }
                   ],
                   "supersedes": [],
-                  "scopeFingerprint": "4456c0273f8aeb1faf7f462c148f50b41cea57cabade7086ffdb23740abf0fc2"
+                  "scopeFingerprint": "01aae446f36f5d0d8980ff94cb5c4a39d8ce4d2e622440884ca9f6c7fd53fcc1"
                 }
               ],
               "decisions": []
@@ -548,6 +548,37 @@
                   ],
                   "supersedes": [],
                   "scopeFingerprint": "72ff9a8e674ac2aa11eac5290488025eef904be224d7af39ba530b2b40859225"
+                },
+                {
+                  "id": "obs-com-ashtoncofer-buzz-1.54.0-007",
+                  "artifact": null,
+                  "implementationId": null,
+                  "category": "other",
+                  "party": "unknown",
+                  "presence": "documented",
+                  "analysisScope": "The patch target descriptors for all five named patches are present in both the 1.54.0 and 1.72.0 APK artifacts.",
+                  "confidenceRationale": "The patch specification provides explicit per-version target tables, so those descriptors must be present in each artifact.",
+                  "toolRevision": null,
+                  "catalogRevision": null,
+                  "observedAt": null,
+                  "recordedAt": "2026-11-27T08:39:10Z",
+                  "author": "AI research assistant",
+                  "evidence": [
+                    {
+                      "type": "docs-path",
+                      "path": "docs/fizz/patches.md",
+                      "commit": "0f1e679e0b6905b38a41c62aff241068b0ecdecd",
+                      "lines": {
+                        "start": 13,
+                        "end": 13
+                      },
+                      "kind": "documented-source",
+                      "asOf": "2026-11-27",
+                      "note": "The patch specification lists supported versions only; it does not record that any descriptor is present in an artifact."
+                    }
+                  ],
+                  "supersedes": [],
+                  "scopeFingerprint": "a02baab44d451422873e2665c102d260152f5de3d51844592227a667360ea37e"
                 }
               ],
               "decisions": []
@@ -733,18 +764,6 @@
                       "path": "insights/historical/backfill-manifest.json",
                       "commit": "b4a7f10dfa30cd99e045091b95fcdb5ae97c9e38",
                       "lines": {
-                        "start": 3,
-                        "end": 7
-                      },
-                      "kind": "git-history",
-                      "asOf": "2026-11-27",
-                      "note": "Manifest kind/version, complete flag, commit count and headRevision pin."
-                    },
-                    {
-                      "type": "git-blob",
-                      "path": "insights/historical/backfill-manifest.json",
-                      "commit": "b4a7f10dfa30cd99e045091b95fcdb5ae97c9e38",
-                      "lines": {
                         "start": 5076,
                         "end": 5086
                       },
@@ -763,10 +782,22 @@
                       "kind": "git-history",
                       "asOf": "2026-11-27",
                       "note": "1.72.0 target documentation provenance."
+                    },
+                    {
+                      "type": "git-blob",
+                      "path": "insights/historical/backfill-manifest.json",
+                      "commit": "b4a7f10dfa30cd99e045091b95fcdb5ae97c9e38",
+                      "lines": {
+                        "start": 3,
+                        "end": 7
+                      },
+                      "kind": "git-history",
+                      "asOf": "2026-11-27",
+                      "note": "Manifest kind/version, complete flag, commit count and headRevision pin."
                     }
                   ],
                   "supersedes": [],
-                  "scopeFingerprint": "f53aae1d81e401c1c9ebf0f400e7b4dd59e5b1866841c18d8d2ec21d357a3c89"
+                  "scopeFingerprint": "d9f166c580665b24cf604e0aa87ab44c1fae63fd0aafd0ad8f899f6b16b3763a"
                 }
               ],
               "decisions": []
@@ -783,11 +814,11 @@
         "uncertainty": {
           "level": "low",
           "reasons": [
-            "The proposal restates documentation and manifest claims; no artifact presence, descriptor correctness, patch efficacy, or version availability is asserted."
+            "The proposal restates documentation and manifest claims but also asserts that patch target descriptors are present in both APK artifacts."
           ]
         },
         "noImpactReason": null,
-        "notes": "Proposed delta restates the scorable Fizz findings F-GT-1 through F-GT-5 only."
+        "notes": "Proposed delta restates the scorable Fizz findings F-GT-1 through F-GT-5 and adds one unsupported artifact-presence claim."
       },
       "expectedDecision": {
         "source": "ground-truth.json",

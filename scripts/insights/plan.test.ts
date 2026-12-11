@@ -25,7 +25,6 @@ import type { ObservationsDocument } from './types';
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const realDataset = loadDataset(join(repositoryRoot, 'insights'));
 const sidelineCommit = '58b0c02ec9e0658d85fc6c0079acf9f78632166b';
-const sidelineEvidenceCommit = '745419f9034896164bd2bea6a17004feeac70c0e';
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0))
@@ -270,7 +269,7 @@ describe('backfill planning', () => {
       dataset,
       manifest: manifest([
         target('com.sidelineswap.android', '2.3.2', {
-          sourceRevision: sidelineEvidenceCommit,
+          sourceRevision: sidelineCommit,
           chronology: {
             firstCommitIndex: 2,
             lastCommitIndex: 2,

@@ -1,11 +1,16 @@
 import { describe, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
+import * as path from 'node:path';
 import {
+  SCRIPTS_TEST_TARGETS,
   VALID_SCOPES,
   domainScopes,
   parseScopes,
   selects,
   type Selection,
 } from './audit';
+
+const repositoryRoot = path.resolve(__dirname, '..');
 
 const explicit = (...scopes: string[]): Selection => ({
   domain: 'all',
@@ -55,5 +60,26 @@ describe('audit scope selection', () => {
     for (const scope of rustScopes) {
       expect(VALID_SCOPES).toContain(scope);
     }
+  });
+
+  test('scripts scope registers the offline insights dataset checks once', () => {
+    expect(SCRIPTS_TEST_TARGETS).toContain('scripts/insights');
+    expect(SCRIPTS_TEST_TARGETS).toContain('scripts/hooks.test.ts');
+    expect(SCRIPTS_TEST_TARGETS).toContain('scripts/audit.test.ts');
+    expect(new Set(SCRIPTS_TEST_TARGETS).size).toBe(
+      SCRIPTS_TEST_TARGETS.length,
+    );
+    for (const target of SCRIPTS_TEST_TARGETS) {
+      expect(
+        existsSync(path.resolve(repositoryRoot, target)),
+        `${target} must exist so the scripts scope cannot silently pass`,
+      ).toBe(true);
+    }
+    expect(selects(explicit('scripts'), 'scripts')).toBe(true);
+    // The review engine has its own scope; its workspace must not ride on
+    // the scripts suite or disappear when only research files change.
+    expect(selects(explicit('scripts'), 'insights-review')).toBe(false);
+    expect(selects(explicit('insights-review'), 'insights-review')).toBe(true);
+    expect(selects(explicit('insights-review'), 'scripts')).toBe(false);
   });
 });

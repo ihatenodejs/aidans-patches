@@ -1,102 +1,79 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:40:10.350Z",
+      "disposition": "accepted",
+      "id": "2a19c9cc74f8db5e99c57a8619ed91f6b49ec64c597114b066d2ad3607e87e48",
+      "previousDecision": null,
+      "recordId": "obs-com-eab-se-26.23.8-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "f59faa8e3e9a8e307f26cd49921c12f9adfd1b539ad46b2b265dd44edf6c10c8"
+    },
+    {
+      "decidedAt": "2026-12-10T16:40:10.350Z",
+      "disposition": "accepted",
+      "id": "614f5d5a5925ce8a84e771a8b445108709612392a1fe8639237f50f5b7ef62ee",
+      "previousDecision": null,
+      "recordId": "obs-com-eab-se-26.23.8-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "ef67d5823ee4e1c1eb6319bc67839a61f32fd959b32dc55518b3c23cf014c342"
+    }
+  ],
   "documentType": "observations",
   "observations": [
     {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
+      "analysisScope": "Historical architecture documentation for Navigate360 Student 26.23.8, specifically the Gainsight PX Cordova bridge and behavioral analytics path.",
       "artifact": null,
-      "author": "AI research assistant",
+      "author": "observation-review",
       "catalogRevision": null,
       "category": "analytics",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
+      "confidenceRationale": "The documentation identifies Gainsight PX v1.13.5, its native SDK and Cordova bridge, and describes the behavioral events it records. No original artifact was independently inspected in this review.",
       "evidence": [
         {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
+          "asOf": "2026-12-10",
+          "commit": "a00b1a0f1b0a810d4c2253e05e40a77b0300df88",
           "kind": "documented-source",
-          "lines": {
-            "end": 10,
-            "start": 9
-          },
-          "note": "Documented package, version and analyzed version code.",
-          "path": "docs/navigate360/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 33,
-            "start": 33
-          },
-          "note": "Native Cordova Gainsight plugin.",
-          "path": "docs/navigate360/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 62,
-            "start": 59
-          },
-          "note": "Gainsight PX version, plugin and SDK classes.",
+          "lines": null,
+          "note": "Identifies the package, version, documented version code, and Gainsight PX analytics integration.",
           "path": "docs/navigate360/architecture.md",
           "type": "docs-path"
         }
       ],
       "id": "obs-com-eab-se-26.23.8-001",
-      "implementationId": "gainsight-px",
+      "implementationId": null,
       "observedAt": null,
       "party": "third-party",
       "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "8eb4d0284df938a1b53d33d9cfb6c48eb07266576ee783ea06d0ba97b5447905",
+      "recordedAt": "2026-12-10T16:39:26.325Z",
+      "scopeFingerprint": "f59faa8e3e9a8e307f26cd49921c12f9adfd1b539ad46b2b265dd44edf6c10c8",
       "supersedes": [],
       "toolRevision": null
     },
     {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
+      "analysisScope": "Historical architecture documentation for Navigate360 Student 26.23.8, specifically its Sentry Browser error and performance telemetry bootstrap.",
       "artifact": null,
-      "author": "AI research assistant",
+      "author": "observation-review",
       "catalogRevision": null,
       "category": "diagnostics",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
+      "confidenceRationale": "The documentation states that index.html loads and initializes Sentry Browser v7.120.4 with an EAB-hosted reporting endpoint. It does not establish runtime transmission or independent artifact verification.",
       "evidence": [
         {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
+          "asOf": "2026-12-10",
+          "commit": "a00b1a0f1b0a810d4c2253e05e40a77b0300df88",
           "kind": "documented-source",
-          "lines": {
-            "end": 10,
-            "start": 9
-          },
-          "note": "Documented package, version and analyzed version code.",
-          "path": "docs/navigate360/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 74,
-            "start": 71
-          },
-          "note": "Sentry Browser loaded and initialized in the embedded web bundle.",
+          "lines": null,
+          "note": "Identifies the package, version, documented version code, and Sentry Browser diagnostic integration.",
           "path": "docs/navigate360/architecture.md",
           "type": "docs-path"
         }
       ],
       "id": "obs-com-eab-se-26.23.8-002",
-      "implementationId": "sentry",
+      "implementationId": null,
       "observedAt": null,
       "party": "third-party",
       "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "06b5500ec59ff58022f7fc2506e924d192780d88196ea07233a771c9b821b5b9",
+      "recordedAt": "2026-12-10T16:39:26.325Z",
+      "scopeFingerprint": "ef67d5823ee4e1c1eb6319bc67839a61f32fd959b32dc55518b3c23cf014c342",
       "supersedes": [],
       "toolRevision": null
     }

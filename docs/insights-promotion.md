@@ -1,22 +1,21 @@
 # Insights promotion gate: implementation and configuration
 
-Status: **deployed and enforcing on `main`**.
-
-Branch synchronization: `dev` includes the live `main` head `ff73a41`. The synchronization is merge-only for the research tree; it does not authorize promotion or change the gate state. The repository
+Status: **observe-only deployment; not ready to enforce**. The repository
 contains report and GitHub App components, authenticated build artifact
 verification, and a single-instance webhook service with local report ingestion
 and periodic reconciliation. The service is deployed on `ovh` at
-`https://gate.patch.p0ntus.com`; the GitHub App webhook is active. The `main`
-ruleset requires the pinned `Insights Promotion Gate` check with strict
-up-to-date enforcement, and the verification ruleset requires
-`Test & Build Gate`. A maintainer-approved report and merge have completed.
+`https://gate.patch.p0ntus.com`; the GitHub App webhook is connected and a
+signed synthetic push was accepted. Report refresh/recovery and superseded-check
+reconciliation are now code-complete, but no protected producer template is
+configured on the deployed service, no current report exists, and no merge or
+approval has been performed. A research delta remains blocked with
+`RESEARCH_REQUIRED` until an attended/bounded producer run creates a report;
+a tooling-only no-impact candidate can refresh without provider work.
 
 Canonical policy is in [`../insights/AGENTS.md`](../insights/AGENTS.md) and
 [`../.github/AGENTS.md`](../.github/AGENTS.md); proposed repository protections
-are in [`insights-ci-governance.md`](insights-ci-governance.md). Plans 07
-(review-engine scheduler), 12 (CI and release integration) and 17 (review-engine
-deployment) define the intended behavior; they are operator planning notes, not
-a repository path.
+are in [`insights-ci-governance.md`](insights-ci-governance.md). Plans
+07, 12 and 17 define the intended behavior.
 
 ## Implemented modules
 
@@ -149,6 +148,26 @@ provider-level host test exercised the transition and pinned SDK, not the CLI
 or a least-privilege sudoers policy. Verify deployment policy separately.
 Live billing remains operator-verified.
 
+The operator also authorized `openai-codex/gpt-6.1-terra:medium` through the
+operator's ChatGPT OAuth login, in addition to the Vibe path. That path is
+attended-only and uses the same broker boundary with a fixed Codex policy:
+`POST https://chatgpt.com/backend-api/codex/responses`, no redirects, no
+worker-supplied URL or arbitrary headers, and only a bounded Responses body.
+Exactly one enabled `openai-codex` OAuth row is selected; its access token and
+account id stay in the broker process and are never written to the job,
+result, diagnostics or worker environment. The job model is built from an
+explicit worker-safe whitelist, so discovery-only fields such as
+`accountAccess` (keyed by ChatGPT account id) and `compat.extraBody` do not
+cross into the worker. The worker may send only `Authorization: Bearer N/A`,
+which the transport drops before the socket; the broker rejects any other
+authorization and injects the OAuth token itself. The broker also enforces the
+job's validated-request budget. The Codex model descriptor is resolved offline from the operator cache
+under the pinned `PI_AI_CODEX_CLIENT_VERSION` (`0.172.0`); a missing or
+mismatched row fails closed, and an expired token fails closed instead of
+silently refreshing and rotating the refresh token. WebSocket preference,
+remote compaction and `compat.extraBody` are removed by the broker model
+preparation. Production OMP execution remains blocked.
+
 The first authorized experiment is one attended review with no preset token
 limit. Record its usage and outcome before choosing settings for subsequent
 runs; do not run bulk reviews as the first experiment.
@@ -262,17 +281,8 @@ until the service is restarted with the updated protected configuration.
 The separate build authority uses a different Ed25519 key from every report
 signer. Configure `buildEnrollmentPath` as a protected JSON file containing
 only `{"publicKeyPem":"..."}` and `buildArtifactDirectory` as a protected
-absolute directory outside the checkout. The service requires packages for both
-the current candidate and exact current base revision.
-
-Private configuration and enrollment files live in a root-owned
-`/etc/insights-promotion` directory with group `insights-promotion` and mode
-`0750`; each private file is service-owned and mode `0600`. The loader accepts
-the root-owned immediate directory but rejects a root-owned private file, any
-group- or world-writable directory, and any private file readable by group or
-world.
-
-For each revision, the service reads exactly:
+directory outside the checkout. The service requires packages for both the
+current candidate and exact current base revision. For each revision, it reads:
 
 ```text
 <buildArtifactDirectory>/<revision-sha>/
@@ -283,21 +293,10 @@ For each revision, the service reads exactly:
   binding.json
 ```
 
-The build directory may be root-owned for the separate builder. Each
-`<revision-sha>` directory is `root:insights-promotion` mode `0750`; the five
-files are `root:insights-promotion` mode `0640`, single-link regular files, and
-never group- or world-writable or symlinks. `loadPromotionBuildPackage`
-enforces those path, ownership and byte-snapshot rules; it is the reusable
-loader for both this service and the separately provisioned producer. A
-same-UID builder may instead use service-owned `0700`/`0600` entries.
-
 The builder signs the exact target, candidate revision and output digests.
-`derivation.bundlePath` must name the compiled dataset `.mpp` (for example
-`patches-bundle.mpp`), not the `patches-bundle.json` release descriptor; the
-service configuration loader rejects any other suffix. Verification rejects
-missing or altered bytes and a reused signer key. The signature authenticates
-the builder's assertion; operators must establish the build environment and
-provenance separately.
+Verification rejects missing or altered bytes and a reused signer key. The
+signature authenticates the builder's assertion; operators must establish the
+build environment and provenance separately.
 
 The operator-only build producer accepts `"mode": "base"` in its protected
 config to attest already-built base outputs; its default mode is `"candidate"`.
@@ -370,18 +369,8 @@ forward requests to it:
 - The endpoint must not be publicly invokable by other parties and must not run
   inference or provider work. GitHub is the only intended source; keep the URL
   and secret in the deployment secret store.
-- The service binds only `127.0.0.1:<port>` (the example uses `8787`). If it is
-  containerized, use a private Docker bridge and expose the exact port only on
-  host `127.0.0.1` or inside the bridge; never as a `0.0.0.0` or public
-  listener.
-- `GET /healthz` is HTTP-process liveness only and returns
-  `{"status":"ok"}` while the local listener accepts requests. It does not
-  validate the gate, query GitHub, or prove that a report exists; a green
-  response is not gate health and must not be proxied publicly.
 
-The endpoint exists only as the observe-only deployment described in
-[`deploy-insights-promotion.md`](deploy-insights-promotion.md); no enforcement
-or provider execution is configured.
+No public endpoint or deployment is configured.
 
 ### Report validity window
 
@@ -389,10 +378,14 @@ Report expiry is explicit: the producer requires `createdAtIso` and
 `expiresAtIso` (ISO-8601 UTC), with expiry after creation and the current time
 inside the window. There is **no default TTL**. A stored report at or past
 `expiresAtMs` is treated as `invalid` with `REPORT_EXPIRED` and blocks the gate.
-The store API supports an optional approval `expiresAtMs`; `PromotionApp`
-records approvals with no expiry, so invalidation there comes from fingerprint,
-target, authorization or explicit revocation changes. Choose a report TTL long
-enough for review but short enough to bound stale evidence; a fresh report and
+An approval recorded by `PromotionApp` expires at the signed report's
+`expiresAtIso`, so it cannot outlive the report it authorizes; it is also
+invalidated by fingerprint, target, authorization or explicit revocation
+changes. An approval that exists but is expired, revoked or no longer bound to
+the candidate (including a failed carry-forward comparison) is reported as
+`APPROVAL_STALE`, with the specific codes retained in `reasons`; only a target
+with no approval at all reports `NO_APPROVAL`. Choose a report TTL long enough
+for review but short enough to bound stale evidence; a fresh report and
 carry-forward comparison are required after expiry.
 
 ## Gate behavior
@@ -462,24 +455,24 @@ result.
 
 ## Failure modes and recovery
 
-| Failure                                              | Result                                                                                                             | Recovery                                                                                                                    |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| Bad/missing webhook signature, delivery ID or repo   | `rejected`/`ignored`; no work, check or comment                                                                    | Correct the secret/endpoint configuration; redeliver from GitHub.                                                           |
-| Replayed delivery or retried workflow                | `duplicate`; recorded delivery is not reprocessed                                                                  | None needed. Do not delete delivery rows to force a rerun.                                                                  |
-| Five rapid pushes / newer head                       | Older pending detections marked superseded (`newer-detection`/`stale-head`)                                        | Let the newest detection complete; recovery will enqueue a missed current head.                                             |
-| Deleted, unknown or non-`dev` ref, unavailable refs  | Rejected (`untrusted-ref`, `deleted-ref`, `REFS_UNAVAILABLE`)                                                      | Restore branch/API access; do not trust payload SHAs.                                                                       |
-| Store lease held or expired                          | Gate `LEASE_UNAVAILABLE`/`STALE_LEASE`; no write claimed                                                           | Wait for lease expiry or restart the single holder; never release another holder's lease.                                   |
-| Missing current-state or prerequisite resolver       | `CURRENT_STATE_RESOLVER_MISSING`, `PREREQUISITES_RESOLVER_MISSING`/`UNAVAILABLE`                                   | Wire the trusted resolver; `promotion-inputs` supplies current-state derivation, but service/deployment wiring is not live. |
-| Missing/expired/invalid report                       | `REPORT_MISSING`, `REPORT_EXPIRED`, `REPORT_UNKNOWN`, or report status/reasons                                     | Produce and ingest a fresh signed report; re-approve if the fingerprint changed.                                            |
-| Non-production provider                              | `NON_PRODUCTION_REPORT`                                                                                            | Only after production authorization can a real-approval report be created; do not fake the provider.                        |
-| Approval from bot/non-maintainer or permission error | `APPROVER_NOT_HUMAN`, `APPROVER_NOT_MAINTAINER`, `PERMISSION_LOOKUP_FAILED`                                        | Use a human maintainer/admin; retry when the permission API is available.                                                   |
-| Approval comment edited/deleted or author changed    | Live revalidation returns `APPROVAL_COMMENT_*` and the gate fails                                                  | Re-issue the exact command as the recorded approver; do not edit an existing approval comment.                              |
-| Relevant input or target binding changed             | Prior approval invalidated; new fingerprint required                                                               | Produce a fresh report and approve the new report/fingerprint.                                                              |
-| Unrelated `dev`/`main` revision moved                | Fresh report/check bound to exact candidate/base; approval carries forward only on an exact fingerprint comparison | No new command if comparison matches; otherwise re-approve.                                                                 |
-| Signer lost/compromised                              | Verification fails after the key is revoked                                                                        | Revoke the signer/digest, enroll a new public key and reissue the report.                                                   |
-| GitHub rate limit or transport failure               | Typed `github_rate_limit`/`github_transport`; reconciliation cannot establish a fresh result                       | Restore access and reconcile; an earlier published success may remain until updated, so do not rely on this gate yet.       |
-| Two open dashboards or duplicate bot comments        | Configuration error; no ambiguous update                                                                           | Close/merge all but the canonical PR and delete duplicate bot comments, then reconcile.                                     |
-| Publication serialization unresolved                 | Gate cannot claim serialized publication                                                                           | Supply a real deployment-enforced single-writer boundary; an in-process mutex is insufficient.                              |
+| Failure                                              | Result                                                                                                             | Recovery                                                                                                                                          |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bad/missing webhook signature, delivery ID or repo   | `rejected`/`ignored`; no work, check or comment                                                                    | Correct the secret/endpoint configuration; redeliver from GitHub.                                                                                 |
+| Replayed delivery or retried workflow                | `duplicate`; recorded delivery is not reprocessed                                                                  | None needed. Do not delete delivery rows to force a rerun.                                                                                        |
+| Five rapid pushes / newer head                       | Older pending detections marked superseded (`newer-detection`/`stale-head`)                                        | Let the newest detection complete; recovery will enqueue a missed current head.                                                                   |
+| Deleted, unknown or non-`dev` ref, unavailable refs  | Rejected (`untrusted-ref`, `deleted-ref`, `REFS_UNAVAILABLE`)                                                      | Restore branch/API access; do not trust payload SHAs.                                                                                             |
+| Store lease held or expired                          | Gate `LEASE_UNAVAILABLE`/`STALE_LEASE`; no write claimed                                                           | Wait for lease expiry or restart the single holder; never release another holder's lease.                                                         |
+| Missing current-state or prerequisite resolver       | `CURRENT_STATE_RESOLVER_MISSING`, `PREREQUISITES_RESOLVER_MISSING`/`UNAVAILABLE`                                   | Wire the trusted resolver; `promotion-inputs` supplies current-state derivation, but service/deployment wiring is not live.                       |
+| Missing/expired/invalid report                       | `REPORT_MISSING`, `REPORT_EXPIRED`, `REPORT_UNKNOWN`, or report status/reasons                                     | Produce and ingest a fresh signed report; re-approve if the fingerprint changed.                                                                  |
+| Non-production provider                              | `NON_PRODUCTION_REPORT`                                                                                            | Only after production authorization can a real-approval report be created; do not fake the provider.                                              |
+| Approval from bot/non-maintainer or permission error | `APPROVER_NOT_HUMAN`, `APPROVER_NOT_MAINTAINER`, `PERMISSION_LOOKUP_FAILED`                                        | Use a human maintainer/admin; retry when the permission API is available.                                                                         |
+| Approval comment edited/deleted or author changed    | Live revalidation returns `APPROVAL_COMMENT_*` and the gate fails                                                  | Re-issue the exact command as the recorded approver; do not edit an existing approval comment.                                                    |
+| Relevant input or target binding changed             | Prior approval invalidated; new fingerprint required                                                               | Produce a fresh report and approve the new report/fingerprint.                                                                                    |
+| Unrelated `dev`/`main` revision moved                | Fresh report/check bound to exact candidate/base; approval carries forward only on an exact fingerprint comparison | No new command if comparison matches; otherwise re-approve.                                                                                       |
+| Signer lost/compromised                              | Verification fails after the key is revoked                                                                        | Revoke the signer/digest, enroll a new public key and reissue the report.                                                                         |
+| GitHub rate limit or transport failure               | Typed `github_rate_limit`/`github_transport`; reconciliation cannot establish a fresh result                       | Restore access and reconcile. A superseded App-owned success is neutralized on the next successful reconcile when the current candidate is ahead. |
+| Two open dashboards or duplicate bot comments        | Configuration error; no ambiguous update                                                                           | Close/merge all but the canonical PR and delete duplicate bot comments, then reconcile.                                                           |
+| Publication serialization unresolved                 | Gate cannot claim serialized publication                                                                           | Supply a real deployment-enforced single-writer boundary; an in-process mutex is insufficient.                                                    |
 
 The durable ledger is append-only for reports, approvals, revocations and
 carry-forward comparisons. Failures are superseded by new records, never edited
@@ -492,17 +485,22 @@ protected-branch write.
 Do not enable this gate or make its check required yet. Independent review
 identified these additional implementation blockers:
 
-- **Report ingestion:** a separate-user Linux fixture exercised the real socket
-  and CLI with a stubbed app, but a signed, durable producer-to-service run
-  across separate identities has not been verified.
+- **Report ingestion:** refresh now calls the unmodified producer and ingests
+  produced exact-pair envelopes; the service `recover` command and hourly tick
+  are wired. A signed, durable producer-to-service run across separate
+  identities and the protected producer template/output directory still needs
+  operator provisioning and verification.
 - **Build and validator provenance:** the service verifies signed actual `.mpp`,
   metadata and target-binding bytes against an enrolled builder. A signature
   proves the builder's assertion, not that the build was isolated. Source
   selectors can omit dependencies, and complete validator identity is not yet
   established.
-- **Check and recovery correctness:** the service revalidates periodically, but
-  a GitHub outage can prevent it from replacing an earlier success. A
-  single-writer local lock does not coordinate different hosts or databases.
+- **Check and recovery correctness:** the service now refreshes exact-pair
+  reports through a protected producer template, runs `recover` hourly, and
+  neutralizes an older App-owned success only when the current candidate is
+  ahead. A GitHub outage can still delay replacement, and a single-writer local
+  lock does not coordinate different hosts or databases. The deployed service
+  needs the template/output/key-custody configuration and a restart to load it.
 - **Provider provenance:** production-provider identity is an adapter assertion,
   not independently verified evidence that the provider ran. The actual OMP
   adapter, authorized Vibe Code configuration, sandbox and benchmark must be
@@ -514,9 +512,8 @@ identified these additional implementation blockers:
   controlled-test paths are exercisable, and those reports are not approvable.
 - **Service execution:** an observe-only systemd service is running on `ovh`
   behind the existing reverse proxy at `https://gate.patch.p0ntus.com`. The
-  local `/healthz` liveness endpoint returns `ok` when the HTTP process accepts
-  requests; it is not gate health. A signed synthetic push was accepted and
-  reconciled to `REPORT_MISSING`. No report exists and the service is not
+  public health endpoint returns `ok`, and a signed synthetic push was accepted
+  and reconciled to `REPORT_MISSING`. No report exists and the service is not
   enforcing. Publication remains serialized only in-process and requires a
   deployment-enforced single instance with overlap drain.
 - **Live workflow:** the GitHub App webhook is connected, but no production

@@ -176,7 +176,12 @@ function workerOutputObject(requiredIds: string[]) {
         documentKind: 'observations',
         document: {
           documentType: 'observations',
-          observations: [{ id: 'obs-baseline-fixture' }],
+          schemaVersion: 1,
+          packageName: 'com.example.benchmark',
+          versionName: '1.0.0',
+          versionCode: null,
+          observations: [],
+          decisions: [],
         },
         evidenceIds: [...requiredIds],
       },

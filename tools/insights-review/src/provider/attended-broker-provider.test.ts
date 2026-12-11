@@ -23,6 +23,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import type {
   EvidencePacket,
   ProviderJobRequest,
@@ -36,7 +37,9 @@ import {
 import type { AuthStorage } from '@oh-my-pi/pi-coding-agent/session/auth-storage';
 import {
   createAttendedBrokerProvider,
+  resolveCachedCodexModel,
   resolveCachedMistralModel,
+  selectAttendedCodexCredential,
   selectAttendedMistralCredential,
   type AttendedBrokerProviderDeps,
 } from './attended-broker-provider';
@@ -371,6 +374,89 @@ describe('attended broker provider', () => {
     expect(closed).toBe(true);
   });
 
+  test('Linux Codex handoff receives a no-secret job and fixed client version', async () => {
+    const credentialState = { closed: 0 };
+    const captured: LinuxHandoffOptions[] = [];
+    let group: number | undefined;
+    const provider = await createAttendedBrokerProvider(
+      config({
+        roles: {
+          extractor: { selector: 'openai-codex/gpt-6.1-terra:medium' },
+          analyst: { selector: 'openai-codex/gpt-6.1-terra:medium' },
+          reviewer: { selector: 'openai-codex/gpt-6.1-terra:medium' },
+        },
+      }),
+      AUTHORIZATION,
+      {
+        brokerParentDirectory: root,
+        resolveModel: () => codexDescriptor() as never,
+        resolveCredential: () => ({
+          accessToken: 'synthetic-codex-access',
+          accountId: 'synthetic-account',
+          close() {
+            credentialState.closed += 1;
+          },
+        }),
+        startBroker: async (options) => {
+          group = options.workerGroup?.gid;
+          return {
+            socketPath: '/synthetic/codex.sock',
+            async close() {},
+          };
+        },
+        linuxHandoff: {
+          sudoPath: '/trusted/sudo',
+          runtimePath: '/trusted/bun',
+          handoffEntryPath: '/trusted/handoff.ts',
+          guardPath: '/trusted/guard',
+          codeRoot: '/trusted/code',
+          workerEntryPath: '/trusted/code/entry.ts',
+          workerUid: 1201,
+          workerGid: 1301,
+        },
+        runLinuxHandoff: async (options) => {
+          captured.push(options);
+          expect(credentialState.closed).toBe(1);
+          return {
+            termination: {
+              code: 0,
+              signal: null,
+              stdout: '',
+              stderr: '',
+              timedOut: false,
+              cancelled: false,
+              error: null,
+            },
+            result: {
+              status: 'completed',
+              terminal: true,
+              rawOutput: JSON.stringify(output),
+              usage: { requests: 1 },
+            },
+          };
+        },
+      },
+    );
+    const result = await provider.run(request());
+    await provider.dispose();
+    expect(group).toBe(1301);
+    const job = captured[0]!.job;
+    expect(job.attended).toBe(true);
+    expect(job.codexClientVersion).toBe('0.172.0');
+    expect(job.model.provider).toBe('openai-codex');
+    expect(job.model.api).toBe('openai-codex-responses');
+    expect(JSON.stringify(job)).not.toContain('synthetic-codex-access');
+    expect(JSON.stringify(job)).not.toContain('synthetic-account');
+    expect(JSON.stringify(job)).not.toContain(CODEX_ACCOUNT_ID);
+    expect(JSON.stringify(job)).not.toContain('accountAccess');
+    expect(JSON.stringify(job)).not.toContain('extraBody');
+    expect(JSON.stringify(job)).not.toContain(NESTED_EXTRA_BODY_SENTINEL);
+    expect(JSON.stringify(job)).not.toContain('chatgpt.com');
+    expect(JSON.stringify(job)).not.toContain('baseUrl');
+    expect(JSON.stringify(job)).not.toContain('headers');
+    expect(result.status).toBe('completed');
+  });
+
   test('Linux deadline aborts the handoff and closes its broker', async () => {
     let aborted = false;
     let closed = false;
@@ -611,6 +697,169 @@ describe('attended broker provider', () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  test('runs one attended Codex job through the broker without worker credentials', async () => {
+    const upstreamRequests: UpstreamRequest[] = [];
+    const upstreamFetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<
+        string,
+        unknown
+      >;
+      const headers: Record<string, string> = {};
+      new Headers(init?.headers).forEach((value, name) => {
+        headers[name] = value;
+      });
+      upstreamRequests.push({ url, headers, body });
+      const toolTurn = upstreamRequests.length === 1;
+      const event = (type: string, payload: unknown) =>
+        `event: ${type}\ndata: ${JSON.stringify({ type, ...(payload as Record<string, unknown>) })}\n\n`;
+      const usage = { input_tokens: 7, output_tokens: 2, total_tokens: 9 };
+      const events = toolTurn
+        ? [
+            event('response.created', {
+              response: { id: 'resp_1', status: 'in_progress' },
+            }),
+            event('response.output_item.added', {
+              output_index: 0,
+              item: {
+                id: 'fc_1',
+                type: 'function_call',
+                call_id: 'call_1',
+                name: 'submit_findings',
+                arguments: '',
+              },
+            }),
+            event('response.function_call_arguments.delta', {
+              item_id: 'fc_1',
+              output_index: 0,
+              delta: JSON.stringify({ output }),
+            }),
+            event('response.function_call_arguments.done', {
+              item_id: 'fc_1',
+              output_index: 0,
+              arguments: JSON.stringify({ output }),
+            }),
+            event('response.output_item.done', {
+              output_index: 0,
+              item: {
+                id: 'fc_1',
+                type: 'function_call',
+                call_id: 'call_1',
+                name: 'submit_findings',
+                arguments: JSON.stringify({ output }),
+              },
+            }),
+            event('response.completed', {
+              response: { id: 'resp_1', status: 'completed', usage },
+            }),
+          ]
+        : [
+            event('response.created', {
+              response: { id: 'resp_2', status: 'in_progress' },
+            }),
+            event('response.output_item.added', {
+              output_index: 0,
+              item: {
+                id: 'item_2',
+                type: 'message',
+                role: 'assistant',
+                content: [],
+              },
+            }),
+            event('response.output_text.delta', {
+              item_id: 'item_2',
+              output_index: 0,
+              content_index: 0,
+              delta: 'done',
+            }),
+            event('response.output_item.done', {
+              output_index: 0,
+              item: {
+                id: 'item_2',
+                type: 'message',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: 'done' }],
+              },
+            }),
+            event('response.completed', {
+              response: { id: 'resp_2', status: 'completed', usage },
+            }),
+          ];
+      return new Response(events.join(''), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }) as typeof globalThis.fetch;
+    const credentialState = { closed: 0 };
+    const captures: {
+      job?: string;
+      result?: string;
+      credentialClosedAtRun?: number;
+    } = {};
+    const provider = await createAttendedBrokerProvider(
+      config({
+        roles: {
+          extractor: { selector: 'openai-codex/gpt-6.1-terra:medium' },
+          analyst: { selector: 'openai-codex/gpt-6.1-terra:medium' },
+          reviewer: { selector: 'openai-codex/gpt-6.1-terra:medium' },
+        },
+      }),
+      AUTHORIZATION,
+      {
+        upstreamFetch,
+        resolveModel: () => codexDescriptor() as never,
+        resolveCredential: () => ({
+          accessToken: 'synthetic-codex-access',
+          accountId: 'synthetic-account',
+          close() {
+            credentialState.closed += 1;
+          },
+        }),
+        probeSandbox: restrictedProbe([]),
+        runSandboxedWorker: entryRunner([], captures, credentialState),
+      },
+    );
+    const result = await provider.run(request());
+    await provider.dispose();
+    expect(result.status).toBe('completed');
+    expect(JSON.parse(result.rawOutput!)).toEqual(output);
+    expect(result.resolvedModel?.modelId).toBe('openai-codex/gpt-6.1-terra');
+    expect(result.usage.completeness).toBe('complete');
+    expect(upstreamRequests.length).toBeGreaterThanOrEqual(2);
+    const first = upstreamRequests[0]!;
+    expect(first.url).toBe('https://chatgpt.com/backend-api/codex/responses');
+    expect(first.headers['authorization']).toBe(
+      'Bearer synthetic-codex-access',
+    );
+    expect(first.headers['chatgpt-account-id']).toBe('synthetic-account');
+    expect(first.headers['originator']).toBe('omp');
+    expect(first.headers['version']).toBe('0.172.0');
+    expect(first.headers['user-agent']).toBe('omp/19.2.1');
+    expect(first.headers['x-codex-routing-hint']).toBe('model=gpt-6.1-terra');
+    expect(first.body['model']).toBe('gpt-6.1-terra');
+    expect(first.body['stream']).toBe(true);
+    expect(first.body['max_output_tokens']).toBeUndefined();
+    expect(captures.credentialClosedAtRun).toBe(1);
+    expect(captures.job).not.toContain('synthetic-codex-access');
+    expect(captures.job).not.toContain('synthetic-account');
+    expect(captures.job).not.toContain(CODEX_ACCOUNT_ID);
+    expect(captures.job).not.toContain('accountAccess');
+    expect(captures.job).not.toContain('extraBody');
+    expect(captures.job).not.toContain(NESTED_EXTRA_BODY_SENTINEL);
+    expect(captures.job).not.toContain('chatgpt.com');
+    expect(captures.job).not.toContain('authorization');
+    expect(captures.job).toContain('"codexClientVersion":"0.172.0"');
+    expect(captures.result).not.toContain('synthetic-codex-access');
   });
 
   test('a failed sandbox probe refuses before any worker or upstream call', async () => {
@@ -888,5 +1137,242 @@ describe('selectAttendedMistralCredential', () => {
       },
     } as unknown as AuthStorage;
     expect(() => selectAttendedMistralCredential(storage)).toThrow('found 2');
+  });
+});
+
+const CODEX_ACCOUNT_ID = '00000000-0000-0000-0000-000000000000';
+const NESTED_EXTRA_BODY_SENTINEL = 'nested-extra-body-sentinel';
+
+function codexDescriptor(): Record<string, unknown> {
+  const base = getBundledModel('openai', 'gpt-6.1-terra');
+  if (base === undefined) throw new Error('bundled GPT-6.1 Terra is missing');
+  return {
+    ...base,
+    provider: 'openai-codex',
+    api: 'openai-codex-responses',
+    baseUrl: 'https://chatgpt.com/backend-api',
+    preferWebsockets: true,
+    accountAccess: { [CODEX_ACCOUNT_ID]: {} },
+    compat: {
+      ...base.compat,
+      extraBody: { max_tokens: 1, messages: [] },
+      whenThinking: {
+        ...base.compat,
+        extraBody: { max_tokens: 1, sentinel: NESTED_EXTRA_BODY_SENTINEL },
+      },
+    },
+  };
+}
+
+function codexStorage(
+  rows: unknown[],
+  resolution?: unknown,
+): { storage: AuthStorage; accesses: number[] } {
+  const accesses: number[] = [];
+  const storage = {
+    credentials: { list: () => rows },
+    oauth: {
+      accessById: async (_provider: string, id: number) => {
+        accesses.push(id);
+        return resolution;
+      },
+    },
+  } as unknown as AuthStorage;
+  return { storage, accesses };
+}
+
+function codexRow(
+  id: number,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    provider: 'openai-codex',
+    credential: {
+      type: 'oauth',
+      access: 'synthetic-access',
+      refresh: 'synthetic-refresh',
+      expires: Date.now() + 60 * 60 * 1000,
+    },
+    disabledCause: null,
+    ...overrides,
+  };
+}
+
+describe('selectAttendedCodexCredential', () => {
+  test('selects exactly one enabled OAuth row without refresh', async () => {
+    const { storage, accesses } = codexStorage([codexRow(7)], {
+      ok: true,
+      accessToken: 'synthetic-access-token',
+      accountId: 'synthetic-account',
+    });
+    await expect(selectAttendedCodexCredential(storage)).resolves.toEqual({
+      accessToken: 'synthetic-access-token',
+      accountId: 'synthetic-account',
+      credentialId: 7,
+    });
+    expect(accesses).toEqual([7]);
+  });
+
+  test('refuses zero, multiple, disabled, api-key and expired rows before access', async () => {
+    const cases: Array<{ rows: unknown[]; message: RegExp }> = [
+      { rows: [], message: /found 0/ },
+      { rows: [codexRow(1), codexRow(2)], message: /found 2/ },
+      {
+        rows: [codexRow(1, { disabledCause: 'revoked' })],
+        message: /found 0/,
+      },
+      {
+        rows: [
+          codexRow(1, {
+            credential: {
+              type: 'api_key',
+              key: 'synthetic',
+              source: 'login',
+            },
+          }),
+        ],
+        message: /found 0/,
+      },
+      {
+        rows: [
+          codexRow(1, {
+            credential: {
+              type: 'oauth',
+              access: 'synthetic',
+              refresh: 'synthetic',
+              expires: Date.now() + 1_000,
+            },
+          }),
+        ],
+        message: /expired or expiring/,
+      },
+    ];
+    for (const item of cases) {
+      const { storage, accesses } = codexStorage(item.rows);
+      await expect(selectAttendedCodexCredential(storage)).rejects.toThrow(
+        item.message,
+      );
+      expect(accesses).toEqual([]);
+    }
+  });
+
+  test('refuses failed access and a missing account id without leaking the token', async () => {
+    const failed = codexStorage([codexRow(1)], {
+      ok: false,
+      error: 'synthetic failure',
+    });
+    await expect(selectAttendedCodexCredential(failed.storage)).rejects.toThrow(
+      /access is unavailable/,
+    );
+
+    const noAccount = codexStorage([codexRow(1)], {
+      ok: true,
+      accessToken: 'header.payload.signature',
+    });
+    await expect(
+      selectAttendedCodexCredential(noAccount.storage),
+    ).rejects.toThrow(/account id is unavailable/);
+    await expect(
+      selectAttendedCodexCredential(noAccount.storage),
+    ).rejects.not.toThrow(/header\.payload\.signature/);
+  });
+});
+
+describe('offline Codex model cache resolution', () => {
+  test('resolves the pinned descriptor from a cache-only row', async () => {
+    const agentDir = mkdtempSync(join(root, 'codex-agent-'));
+    const cacheDbPath = join(agentDir, 'models.db');
+    writeModelCache(
+      'openai-codex:0.172.0',
+      Date.now(),
+      [codexDescriptor() as never],
+      true,
+      'synthetic-codex-test',
+      cacheDbPath,
+    );
+    const originalFetch = globalThis.fetch;
+    let outside = 0;
+    globalThis.fetch = Object.assign(
+      (() => {
+        outside += 1;
+        throw new Error('offline model resolution must not fetch');
+      }) as unknown as typeof fetch,
+      { preconnect: originalFetch.preconnect },
+    );
+    try {
+      const cache = new Database(cacheDbPath, { readonly: true });
+      try {
+        const row = cache
+          .query<{ provider_id: string; materialization_policy: string }, []>(
+            "SELECT provider_id, materialization_policy FROM model_cache WHERE provider_id = 'openai-codex:0.172.0'",
+          )
+          .get();
+        expect(row?.provider_id).toBe('openai-codex:0.172.0');
+        expect(row?.materialization_policy).toMatch(
+          /^app-19\.2\.1:builder-2:rules-1-/,
+        );
+      } finally {
+        cache.close();
+      }
+      const resolved = await resolveCachedCodexModel(
+        'openai-codex/gpt-6.1-terra:medium',
+        { agentDir, cacheDbPath },
+      );
+      expect(resolved?.provider).toBe('openai-codex');
+      expect(resolved?.api).toBe('openai-codex-responses');
+      expect(resolved?.baseUrl).toBe('https://chatgpt.com/backend-api');
+      expect(outside).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      closeModelCache();
+    }
+  });
+
+  test('fails closed on cache miss, wrong identity and a conflicting pin', async () => {
+    const agentDir = mkdtempSync(join(root, 'codex-missing-'));
+    await expect(
+      resolveCachedCodexModel('openai-codex/gpt-6.1-terra:medium', {
+        agentDir,
+      }),
+    ).resolves.toBeUndefined();
+
+    const cacheDbPath = join(agentDir, 'models.db');
+    writeModelCache(
+      'openai-codex:0.172.0',
+      Date.now(),
+      [
+        {
+          ...codexDescriptor(),
+          api: 'openai-completions',
+        } as never,
+      ],
+      true,
+      'synthetic-codex-mismatch',
+      cacheDbPath,
+    );
+    try {
+      await expect(
+        resolveCachedCodexModel('openai-codex/gpt-6.1-terra:medium', {
+          agentDir,
+          cacheDbPath,
+        }),
+      ).resolves.toBeUndefined();
+    } finally {
+      closeModelCache();
+    }
+
+    const prior = process.env.PI_AI_CODEX_CLIENT_VERSION;
+    process.env.PI_AI_CODEX_CLIENT_VERSION = '0.168.0';
+    try {
+      await expect(
+        resolveCachedCodexModel('openai-codex/gpt-6.1-terra:medium', {
+          agentDir,
+        }),
+      ).rejects.toThrow(/pinned version/);
+    } finally {
+      if (prior === undefined) delete process.env.PI_AI_CODEX_CLIENT_VERSION;
+      else process.env.PI_AI_CODEX_CLIENT_VERSION = prior;
+    }
   });
 });

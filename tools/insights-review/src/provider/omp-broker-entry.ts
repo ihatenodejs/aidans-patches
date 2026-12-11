@@ -27,7 +27,16 @@ import type {
   ProviderJobResult,
   UsageRecord,
 } from '../types';
-import { runBrokerWorkerJob } from './omp-broker-worker';
+import {
+  hasNestedExtraBody,
+  isBrokerIdentity,
+  isCodexModelId,
+} from './broker-provider-policy';
+import {
+  CODEX_CLIENT_VERSION_PIN,
+  applyCodexClientVersionPin,
+  isCodexClientVersion,
+} from './codex-client-version';
 
 /** Fixed file names: the cwd is the job directory, not a caller argument. */
 export const BROKER_ENTRY_JOB_FILE = 'job.json';
@@ -49,6 +58,8 @@ export interface BrokerEntryJobFile {
   /** Trusted parent designation; a forged file still has no credential. */
   readonly attended: true;
   readonly settlementTimeoutMs?: number;
+  /** Fixed Codex client version; present only for `openai-codex` jobs. */
+  readonly codexClientVersion?: string;
 }
 
 /** Outcome of reading and running one entry job. */
@@ -69,6 +80,12 @@ export async function runBrokerEntry(
   try {
     const job = readEntryJob(jobDir);
     const model = resolveEntryModel(job);
+    if (job.model.provider === 'openai-codex') {
+      applyCodexClientVersionPin(job.codexClientVersion);
+    }
+    // Import the SDK-bearing worker only after the version pin is applied, so
+    // no Codex version read can race ahead of the fixed value.
+    const { runBrokerWorkerJob } = await import('./omp-broker-worker');
     const agentDir = join(jobDir, 'agent');
     mkdirSync(agentDir, { recursive: true, mode: 0o700 });
     result = await runBrokerWorkerJob({
@@ -82,6 +99,9 @@ export async function runBrokerEntry(
       ...(job.settlementTimeoutMs === undefined
         ? {}
         : { settlementTimeoutMs: job.settlementTimeoutMs }),
+      ...(job.codexClientVersion === undefined
+        ? {}
+        : { codexClientVersion: job.codexClientVersion }),
     });
   } catch {
     result = failedEntryResult();
@@ -112,11 +132,31 @@ function readEntryJob(jobDir: string): BrokerEntryJobFile {
   const model = parsed.model;
   if (
     !isPlainRecord(model) ||
-    model.provider !== 'mistral' ||
+    typeof model.provider !== 'string' ||
+    typeof model.api !== 'string' ||
+    !isBrokerIdentity(model.provider, model.api) ||
     typeof model.id !== 'string' ||
     model.id.length === 0 ||
-    model.api !== 'openai-completions'
+    (model.provider === 'openai-codex' && !isCodexModelId(model.id))
   ) {
+    throw new Error('invalid broker model identity');
+  }
+  for (const forged of [
+    'headers',
+    'apiKey',
+    'authHeader',
+    'baseUrl',
+    'transport',
+    'remoteCompaction',
+    'accountAccess',
+    'compatConfig',
+    'requestMetadata',
+  ]) {
+    if (Object.hasOwn(model, forged)) {
+      throw new Error('invalid broker model identity');
+    }
+  }
+  if (hasNestedExtraBody(model.compat)) {
     throw new Error('invalid broker model identity');
   }
   if (
@@ -124,6 +164,22 @@ function readEntryJob(jobDir: string): BrokerEntryJobFile {
     parsed.selector.trim().length === 0
   ) {
     throw new Error('invalid broker selector');
+  }
+  const identity = `${model.provider}/${model.id}`;
+  if (parsed.selector.slice(0, identity.length + 1) !== `${identity}:`) {
+    throw new Error('invalid broker selector');
+  }
+  let codexClientVersion: string | undefined;
+  if (model.provider === 'openai-codex') {
+    if (
+      !isCodexClientVersion(parsed.codexClientVersion) ||
+      parsed.codexClientVersion !== CODEX_CLIENT_VERSION_PIN
+    ) {
+      throw new Error('invalid Codex client version');
+    }
+    codexClientVersion = parsed.codexClientVersion;
+  } else if (parsed.codexClientVersion !== undefined) {
+    throw new Error('invalid Codex client version');
   }
   if (!isPlainRecord(parsed.request)) {
     throw new Error('invalid broker request');
@@ -144,16 +200,13 @@ function readEntryJob(jobDir: string): BrokerEntryJobFile {
     ...(parsed.settlementTimeoutMs === undefined
       ? {}
       : { settlementTimeoutMs: parsed.settlementTimeoutMs as number }),
+    ...(codexClientVersion === undefined ? {} : { codexClientVersion }),
   };
 }
 
 function resolveEntryModel(job: BrokerEntryJobFile): Model {
   const model = job.model;
-  if (
-    model.provider !== 'mistral' ||
-    model.id.length === 0 ||
-    model.api !== 'openai-completions'
-  ) {
+  if (model.id.length === 0 || !isBrokerIdentity(model.provider, model.api)) {
     throw new Error('configured broker model is invalid');
   }
   return model;

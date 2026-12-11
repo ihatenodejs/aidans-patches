@@ -34,6 +34,7 @@ async function withBroker(
   bodyTimeoutMs?: number,
   upstreamIdleTimeoutMs: number | null = null,
   signal?: AbortSignal,
+  maxRequests?: number,
 ): Promise<void> {
   const parentDirectory = await mkdtemp(join(await realpath(tmpdir()), 'mb-'));
   try {
@@ -45,6 +46,7 @@ async function withBroker(
       bodyTimeoutMs,
       upstreamIdleTimeoutMs,
       signal,
+      maxRequests,
     });
     try {
       await run(broker);
@@ -214,6 +216,37 @@ describe('Mistral broker', () => {
       expect(JSON.stringify(result)).not.toContain(key);
       expect(result.body).not.toContain('provider error');
     });
+  });
+
+  test('enforces the broker request budget and refuses output caps', async () => {
+    let calls = 0;
+    const fake: Fetch = async () => {
+      calls++;
+      return new Response('ok');
+    };
+    await withBroker(
+      fake,
+      async ({ socketPath }) => {
+        const capped = await send(socketPath, {
+          body: JSON.stringify({ model, messages: [], max_tokens: 1 }),
+        });
+        expect(capped.status).toBe(400);
+        expect(calls).toBe(0);
+
+        const first = await send(socketPath);
+        expect(first.status).toBe(200);
+        expect(calls).toBe(1);
+
+        const second = await send(socketPath);
+        expect(second.status).toBe(429);
+        expect(second.body).not.toContain(key);
+        expect(calls).toBe(1);
+      },
+      undefined,
+      null,
+      undefined,
+      1,
+    );
   });
 
   test('rejects a slow request body without contacting upstream', async () => {

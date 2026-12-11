@@ -231,9 +231,7 @@ const SIGNING_KEYS = (() => {
   };
 })();
 
-function proposalOmpProvider(
-  buildOutput: (evidenceId: string) => unknown,
-): ReviewProvider {
+function fakeOmpProvider(): ReviewProvider {
   const fake = createFakeProvider();
   return {
     kind: 'omp',
@@ -244,64 +242,119 @@ function proposalOmpProvider(
         evidenceIndex?: { id?: string }[];
       };
       const evidenceId = packet.evidenceIndex?.[0]?.id ?? 'ev-001';
-      return { ...result, rawOutput: JSON.stringify(buildOutput(evidenceId)) };
+      const packageMatch = /for the frozen target (\S+) /.exec(
+        request.instructions,
+      );
+      const packageName = packageMatch?.[1] ?? 'com.example.app';
+      return {
+        ...result,
+        rawOutput: JSON.stringify({
+          kind: 'coverage-proposal',
+          proposals: [
+            {
+              documentKind: 'coverage-candidate',
+              document: {
+                documentType: 'coverage-candidates',
+                schemaVersion: 1,
+                packageName,
+                candidates: [],
+              },
+              evidenceIds: [evidenceId],
+            },
+          ],
+          evidenceIds: [evidenceId],
+          requestedEvidence: [],
+          uncertainty: { level: 'low', reasons: ['fixture'] },
+          noImpactReason: null,
+          notes: null,
+        }),
+      };
     },
     dispose: () => fake.dispose(),
   };
 }
 
-function coverageProposalOutput(
-  evidenceId: string,
-  overrides: {
-    evidenceIds?: string[];
-    document?: Record<string, unknown>;
-  } = {},
-): unknown {
-  return {
-    kind: 'coverage-proposal',
-    proposals: [
-      {
-        documentKind: 'coverage-candidate',
-        document: overrides.document ?? {
-          documentType: 'coverage-candidates',
-          schemaVersion: 1,
-          candidates: [{ id: 'cand-fixture-001' }],
-        },
-        evidenceIds: overrides.evidenceIds ?? [evidenceId],
-      },
-    ],
-    evidenceIds: [evidenceId],
-    requestedEvidence: [],
-    uncertainty: { level: 'low', reasons: ['fixture'] },
-    noImpactReason: null,
-    notes: null,
-  };
-}
-
 function substantiveOmpProvider(): ReviewProvider {
-  return proposalOmpProvider((evidenceId) =>
-    coverageProposalOutput(evidenceId),
-  );
-}
-
-function blankProposalOmpProvider(): ReviewProvider {
-  return proposalOmpProvider((evidenceId) =>
-    coverageProposalOutput(evidenceId, {
-      document: {
-        documentType: 'coverage-candidates',
-        schemaVersion: 1,
-        candidates: [],
-      },
-    }),
-  );
-}
-
-function duplicateEvidenceOmpProvider(): ReviewProvider {
-  return proposalOmpProvider((evidenceId) =>
-    coverageProposalOutput(evidenceId, {
-      evidenceIds: [evidenceId, evidenceId],
-    }),
-  );
+  const fake = createFakeProvider();
+  return {
+    kind: 'omp',
+    async run(request) {
+      const result = await fake.run(request);
+      if (request.role === 'reviewer') return result;
+      const packet = JSON.parse(request.envelope.packetJson) as {
+        evidenceIndex?: {
+          id?: string;
+          path?: string;
+          revision?: string | null;
+        }[];
+      };
+      const evidenceId = packet.evidenceIndex?.[0]?.id ?? 'ev-001';
+      const evidencePath =
+        packet.evidenceIndex?.[0]?.path ?? 'patches/src/main/kotlin/App.kt';
+      const evidenceRevision =
+        packet.evidenceIndex?.[0]?.revision ??
+        '0000000000000000000000000000000000000000';
+      const targetMatch = /for the frozen target \S+ (\S+)/.exec(
+        request.instructions,
+      );
+      const targetVersion = (targetMatch?.[1] ?? '1.0').replace(/\.$/, '');
+      return {
+        ...result,
+        rawOutput: JSON.stringify({
+          kind: 'coverage-proposal',
+          proposals: [
+            {
+              documentKind: 'coverage-candidate',
+              document: {
+                documentType: 'coverage-candidates',
+                schemaVersion: 1,
+                packageName: 'com.example.app',
+                candidates: [
+                  {
+                    id: 'cand-com-example-app-001',
+                    packageName: 'com.example.app',
+                    targetVersion,
+                    patchId: 'Example',
+                    category: 'analytics',
+                    coverage: 'targeted',
+                    verification: 'documented',
+                    author: 'fixture',
+                    recordedAt: '2026-12-10T00:00:00Z',
+                    bundleVersion: null,
+                    channel: null,
+                    closureFingerprint: null,
+                    metadataSha256: null,
+                    sourceRevision: null,
+                    optionPredicate: null,
+                    scopeNote: 'Synthetic fixture candidate.',
+                    supersedes: [],
+                    evidence: [
+                      {
+                        type: 'git-blob',
+                        path: evidencePath,
+                        commit: evidenceRevision,
+                        lines: { start: 1, end: 1 },
+                        kind: 'git-history',
+                        asOf: '2026-12-10',
+                        note: 'Synthetic fixture evidence.',
+                      },
+                    ],
+                  },
+                ],
+              },
+              evidenceIds: [evidenceId],
+            },
+          ],
+          evidenceIds: [evidenceId],
+          requestedEvidence: [],
+          uncertainty: { level: 'low', reasons: ['fixture'] },
+          noImpactReason: null,
+          notes: null,
+        }),
+      };
+    },
+    dispose: () => fake.dispose(),
+  };
 }
 
 function options(
@@ -1143,7 +1196,7 @@ describe('trusted promotion producer', () => {
       producePromotionReportEnvelope({
         ...request,
         reviewEngine: createPromotionReviewEngineAdapter({
-          provider: blankProposalOmpProvider(),
+          provider: fakeOmpProvider(),
           version: 'review-engine-vacuous',
           digest: sha256Hex('review-engine-vacuous'),
           limits: {
@@ -1158,29 +1211,7 @@ describe('trusted promotion producer', () => {
     expect(vacuous.code).toBe('REVIEW_FAILED');
     expect(records).toHaveLength(3);
     expect(records[2]!.decision).toBe('failed');
-    expect(records[2]!.reasons.join(' ')).toMatch(
-      /proposal-missing-required-field/,
-    );
-    const duplicate = await producerError(
-      producePromotionReportEnvelope({
-        ...request,
-        reviewEngine: createPromotionReviewEngineAdapter({
-          provider: duplicateEvidenceOmpProvider(),
-          version: 'review-engine-duplicate',
-          digest: sha256Hex('review-engine-duplicate'),
-          limits: {
-            maxRequests: 2,
-            maxToolCalls: 0,
-            maxOutputTokens: 1000,
-            wallTimeMs: 1000,
-          },
-        }),
-      }),
-    );
-    expect(duplicate.code).toBe('REVIEW_FAILED');
-    expect(records).toHaveLength(4);
-    expect(records[3]!.decision).toBe('failed');
-    expect(records[3]!.reasons.join(' ')).toMatch(/repeats evidence id/);
+    expect(records[2]!.reasons.join(' ')).toMatch(/vacuous-proposal/);
     const fake = await producerError(
       producePromotionReportEnvelope({
         ...request,

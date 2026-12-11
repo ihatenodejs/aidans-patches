@@ -753,6 +753,71 @@ describe('staged snapshot isolation', () => {
     expect(git(repository, ['ls-files', '-s'])).toBe(indexBefore);
   });
 
+  test('does not let an unstaged research edit satisfy the audit gate', async () => {
+    const repository = initRepository();
+    const relative = 'insights/apps/com.example/1.0.0/observations.json';
+    stageFile(repository, relative, '{"record":"missing-research"}\n');
+    const committed = commitAll(repository, 'research baseline');
+
+    // The working tree claims the research is complete; the index and commit
+    // still say otherwise, so a gate that inspects only the snapshot must fail.
+    fs.writeFileSync(
+      path.join(repository, relative),
+      '{"record":"staged-research"}\n',
+    );
+    fs.writeFileSync(
+      path.join(repository, 'insights/apps/com.example/1.0.0/untracked.json'),
+      '{"record":"staged-research"}\n',
+    );
+    const indexBefore = git(repository, ['ls-files', '-s']);
+
+    const researchGate: AuditInvoker = async (_phase, context) => {
+      const snapshot = fs.readFileSync(
+        path.join(context.snapshotDir, relative),
+        'utf8',
+      );
+      const untracked = fs.existsSync(
+        path.join(
+          context.snapshotDir,
+          'insights/apps/com.example/1.0.0/untracked.json',
+        ),
+      );
+      const passed =
+        snapshot === '{"record":"staged-research"}\n' && !untracked;
+      return {
+        code: passed ? 0 : 1,
+        stdout: Buffer.from(snapshot),
+        stderr: passed
+          ? Buffer.alloc(0)
+          : Buffer.from('unstaged research must not satisfy the gate'),
+      };
+    };
+
+    const blocked = await run(repository, 'pre-commit', {
+      audit: researchGate,
+    });
+    expect(blocked.code).not.toBe(0);
+    expect(git(repository, ['ls-files', '-s'])).toBe(indexBefore);
+    expect(git(repository, ['rev-parse', 'HEAD']).trim()).toBe(committed);
+    expect(fs.readFileSync(path.join(repository, relative), 'utf8')).toBe(
+      '{"record":"staged-research"}\n',
+    );
+
+    // Staging the same edit makes it visible to the gate; the untracked file
+    // is still not part of the index and must stay out of the snapshot.
+    git(repository, ['add', '--', relative]);
+    const accepted = await run(repository, 'pre-commit', {
+      audit: researchGate,
+    });
+    expect(accepted.code).toBe(0);
+    expect(
+      fs.readFileSync(
+        path.join(repository, 'insights/apps/com.example/1.0.0/untracked.json'),
+        'utf8',
+      ),
+    ).toBe('{"record":"staged-research"}\n');
+  });
+
   test('gives the snapshot a local Git identity without the user index', async () => {
     const repository = initRepository();
     stageFile(repository, 'staged.txt', 'staged\n');
@@ -905,6 +970,54 @@ describe('pre-push range and hygiene routing', () => {
     // not reported and the index is left untouched.
     expect(messages(result, 'trailing-whitespace')).toEqual([]);
     expect(git(repository, ['ls-files', '-s'])).toBe(indexBefore);
+  });
+
+  test('ignores unstaged research edits when checking a pushed range', async () => {
+    const repository = initRepository();
+    stageFile(repository, 'base.txt', 'base\n');
+    const first = commitAll(repository, 'base');
+    const relative = 'insights/reports/example.md';
+    stageFile(repository, relative, 'committed clean\n');
+    const second = commitAll(repository, 'research clean');
+
+    fs.writeFileSync(path.join(repository, relative), 'worktree dirty  \n');
+    const indexBefore = git(repository, ['ls-files', '-s']);
+    const result = await run(repository, 'pre-push', {
+      stdin: pushLine(second, first),
+    });
+
+    expect(result.code).toBe(0);
+    expect(messages(result, 'trailing-whitespace')).toEqual([]);
+    expect(git(repository, ['ls-files', '-s'])).toBe(indexBefore);
+    expect(fs.readFileSync(path.join(repository, relative), 'utf8')).toBe(
+      'worktree dirty  \n',
+    );
+  });
+
+  test('reports committed research whitespace even when the worktree is clean', async () => {
+    const repository = initRepository();
+    stageFile(repository, 'base.txt', 'base\n');
+    const first = commitAll(repository, 'base');
+    const relative = 'insights/reports/example.md';
+    stageFile(repository, relative, 'committed dirty  \n');
+    const second = commitAll(repository, 'research dirty');
+
+    fs.writeFileSync(path.join(repository, relative), 'worktree clean\n');
+    const indexBefore = git(repository, ['ls-files', '-s']);
+    const result = await run(repository, 'pre-push', {
+      stdin: pushLine(second, first),
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(
+      messages(result, 'trailing-whitespace').some((message) =>
+        message.includes(relative),
+      ),
+    ).toBe(true);
+    expect(git(repository, ['ls-files', '-s'])).toBe(indexBefore);
+    expect(fs.readFileSync(path.join(repository, relative), 'utf8')).toBe(
+      'worktree clean\n',
+    );
   });
 
   test('runs no audits on a pushed range', async () => {

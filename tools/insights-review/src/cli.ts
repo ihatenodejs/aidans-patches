@@ -77,7 +77,12 @@ const COMMANDS: Record<string, CommandEntry> = {
     handler: backfillCommand,
     help: commandHelp(
       'backfill',
-      '--mode plan|report|run|apply [--app <package>]... [--max-tasks <n>] [--out <dir>] [--json <path>] [--dry-run]',
+      '--mode plan|report|run|apply [--app <package>]... [--max-tasks <n>] [--out <dir>] [--json <path>] [--dry-run]\n' +
+        '              [--attended-broker]\n\n' +
+        '`run` dry-runs the deterministic fake provider. `--attended-broker` is valid only\n' +
+        "with `--mode run` and a provider.kind of 'omp': it still requires the approved\n" +
+        'benchmark gate, then dispatches through the explicitly attended, broker-sandboxed\n' +
+        'adapter. Without the flag the production OMP path stays fail-closed.',
     ),
   },
   diff: {
@@ -109,6 +114,7 @@ const COMMANDS: Record<string, CommandEntry> = {
       'benchmark',
       '--config <path> --mode collect|smoke|attended-smoke|finalize --out <dir> [--authorize-real-execution]\n' +
         '              [--collection <dir>] [--adjudications <file>]\n' +
+        '              [--reviewer-attestation <file> --reviewer-public-key <file>]\n' +
         '              [--case <id> --role <role> --selector <selector>]\n' +
         '              [--linux-handoff-config <protected-absolute-file>]\n\n' +
         'Runs the plan-08 benchmark collection. --mode collect executes the full configured\n' +
@@ -119,6 +125,9 @@ const COMMANDS: Record<string, CommandEntry> = {
         'pass, and config.benchmarkGate. Attended-smoke requires --authorize-real-execution\n' +
         'but is explicitly non-gateable and may run with benchmarkGate: null. Budget stops at\n' +
         'the $30 approved ceiling (BENCHMARK_BUDGET_STOP).\n' +
+        'Finalize replays private v2 artifacts offline, writes benchmark-review.json, and\n' +
+        'verifies an offline reviewer attestation against --reviewer-public-key; gateEligible\n' +
+        'becomes true only for an exact attestation and all-passing members.\n' +
         'Linux attended smoke accepts a broker-owned 0600 JSON file with exactly these keys:\n' +
         'sudoPath, runtimePath, handoffEntryPath, guardPath, codeRoot, workerEntryPath,\n' +
         'brokerParentDirectory, workerUid and workerGid. Paths must be canonical and absolute;\n' +
@@ -217,6 +226,16 @@ async function resolveDeps(
       createAttendedBrokerProvider(config, auth, linux);
     base.runWorkerProfileProbe = (profile, paths, probeOptions) =>
       probeWorkerProfile(profile, paths, probeOptions);
+  }
+  if (command === 'backfill') {
+    // `backfill --mode run --attended-broker` is the only backfill provider
+    // path. Import the adapter only when that explicit pilot constructs it, so
+    // plan/report/apply and ordinary dry runs never load the OMP broker.
+    base.createAttendedBrokerProvider = async (config, auth, linux) => {
+      const { createAttendedBrokerProvider } =
+        await import('./provider/attended-broker-provider');
+      return createAttendedBrokerProvider(config, auth, linux);
+    };
   }
   return { ...base, ...overrides, io };
 }

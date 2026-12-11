@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -37,6 +38,10 @@ import type { CommandDeps } from './commands/shared';
 import { sha256Hex } from './paths';
 import { createFakeProvider } from './provider/fake';
 import { canonicalJson } from './publisher';
+import {
+  completeReviewerAttestationManifest,
+  signReviewerAttestation,
+} from './reviewer-attestation';
 import type { SandboxProbeReport } from './sandbox-probe';
 import type {
   DiscoveryRequest,
@@ -1617,7 +1622,11 @@ function workerOutputObject(requiredIds: string[], rawMarker: string | null) {
         document: {
           documentType: 'observations',
           schemaVersion: 1,
-          observations: [{ id: 'obs-synthetic-benchmark-001' }],
+          packageName: 'com.example.benchmark',
+          versionName: '1.0.0',
+          versionCode: null,
+          observations: [],
+          decisions: [],
         },
         evidenceIds: [...requiredIds],
       },
@@ -1864,6 +1873,7 @@ async function runBenchmarkCommand(
 interface FinalizeSummary {
   mode: string;
   gateEligible: boolean;
+  gateReasons: string[];
   limitations: string[];
   members: Array<{
     index: number;
@@ -1876,12 +1886,20 @@ interface FinalizeSummary {
     comparisons: Array<{ caseId: string }>;
     totals: { accuracy: number | null; tokens: number; failures: number };
   }>;
+  reviewManifest: { path: string; sha256: string };
   attestationBundle: {
     path: string;
     sha256: string;
     bytes: number;
     memberCount: number;
   };
+  reviewerAttestation: {
+    reviewerId: string;
+    publicKeySha256: string;
+    attestationSha256: string;
+    decision: 'accept';
+    signedAtIso: string;
+  } | null;
 }
 
 function writeFinalizeAdjudications(
@@ -2951,6 +2969,125 @@ describe('benchmark command', () => {
     expect(stdout).toContain('self-reported');
     expect(summary.limitations.join(' ')).toContain(
       'REPORT_REVIEWER_ATTESTATION_UNSUPPORTED',
+    );
+  });
+
+  test('finalize verifies an exact reviewer attestation and unlocks the gate', async () => {
+    const fixture = benchmarkFixture();
+    const collectSpy = benchmarkProviderSpy(
+      'fake',
+      null,
+      null,
+      configuredSelectors(fixture),
+    );
+    const collected = await runBenchmarkCommand(
+      fixture,
+      ['--mode', 'collect', '--authorize-real-execution'],
+      collectSpy.deps,
+    );
+    expect(collected.code).toBe(0);
+    const collectedSummary = parseSingleJson(collected.out)
+      .result as unknown as BenchmarkSummary;
+    const adjudicationsPath = writeFinalizeAdjudications(
+      join(fixture.root, 'adjudications.json'),
+      collectedSummary,
+    );
+    const finalizeOut = join(fixture.root, 'finalized-attested');
+    const baseArgs = [
+      'benchmark',
+      '--config',
+      'unused.json',
+      '--mode',
+      'finalize',
+      '--out',
+      finalizeOut,
+      '--collection',
+      fixture.outDir,
+      '--adjudications',
+      adjudicationsPath,
+    ];
+    const first = await run(fixture.root, baseArgs, {
+      config: fixture.config,
+    });
+    expect(first.code).toBe(0);
+    const reviewPath = join(finalizeOut, 'benchmark-review.json');
+    expect(statSync(reviewPath).mode & 0o777).toBe(0o600);
+    const review = JSON.parse(readFileSync(reviewPath, 'utf8'));
+
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const privatePem = privateKey
+      .export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+    const publicPem = publicKey
+      .export({ type: 'spki', format: 'pem' })
+      .toString();
+    const publicPath = join(fixture.root, 'reviewer-public.pem');
+    const attestationPath = join(fixture.root, 'reviewer-attestation.json');
+    writeFileSync(publicPath, publicPem);
+    const manifest = completeReviewerAttestationManifest(review, {
+      reviewerId: 'ihatenodejs',
+      reviewerPublicKeySha256: sha256Hex(publicPem),
+      signedAtIso: '2026-12-09T12:34:56.000Z',
+    });
+    writeFileSync(
+      attestationPath,
+      canonicalJson(signReviewerAttestation(manifest, privatePem)),
+    );
+
+    const verified = await run(
+      fixture.root,
+      [
+        ...baseArgs,
+        '--reviewer-attestation',
+        attestationPath,
+        '--reviewer-public-key',
+        publicPath,
+      ],
+      { config: fixture.config },
+    );
+    expect(verified.code).toBe(0);
+    const verifiedSummary = parseSingleJson(verified.out)
+      .result as unknown as FinalizeSummary;
+    expect(verifiedSummary.gateEligible).toBe(true);
+    expect(verifiedSummary.gateReasons).toEqual([]);
+    expect(verifiedSummary.reviewerAttestation).toEqual({
+      reviewerId: 'ihatenodejs',
+      publicKeySha256: sha256Hex(publicPem),
+      attestationSha256: sha256Hex(readFileSync(attestationPath, 'utf8')),
+      decision: 'accept',
+      signedAtIso: '2026-12-09T12:34:56.000Z',
+    });
+    expect(verifiedSummary.limitations.join(' ')).toContain('verified offline');
+    expect(verifiedSummary.reviewManifest.path).toBe(reviewPath);
+    expect(verifiedSummary.reviewManifest.sha256).toBe(
+      sha256Hex(readFileSync(reviewPath, 'utf8')),
+    );
+
+    const tampered = JSON.parse(readFileSync(attestationPath, 'utf8'));
+    tampered.reports[0].sha256 = 'f'.repeat(64);
+    const tamperedPath = join(
+      fixture.root,
+      'reviewer-attestation-tampered.json',
+    );
+    writeFileSync(tamperedPath, JSON.stringify(tampered));
+    const rejected = await run(
+      fixture.root,
+      [
+        ...baseArgs,
+        '--reviewer-attestation',
+        tamperedPath,
+        '--reviewer-public-key',
+        publicPath,
+      ],
+      { config: fixture.config },
+    );
+    expect(rejected.code).toBe(0);
+    const rejectedSummary = parseSingleJson(rejected.out)
+      .result as unknown as FinalizeSummary;
+    expect(rejectedSummary.gateEligible).toBe(false);
+    expect(rejectedSummary.reviewerAttestation).toBeNull();
+    expect(rejectedSummary.gateReasons).toContain(
+      'REVIEWER_ATTESTATION_SIGNATURE_INVALID',
     );
   });
 

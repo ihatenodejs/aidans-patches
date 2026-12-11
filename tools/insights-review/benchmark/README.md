@@ -46,12 +46,16 @@ evidence ID for that revision in the case catalogue plus verified bytes.
 
 ### Reviewer decision candidates
 
-Each case carries a candidate `reviewerDecision` (`accept`), a
+Each case carries a candidate `reviewerDecision` (`accept` for Adobe Reader and
+SidelineSwap, `defer` for Fizz), a
 `reviewerDecisionStatus: "PENDING-HUMAN-CONFIRMATION"`, and a rationale. The
-candidate assumes a reviewer fixture that is a fully supported documentary delta
-citing exactly the case's required evidence IDs; the rationale records when a
-correct reviewer should reject instead. These are candidates, not attested human
-verdicts, and reviewer-decision attestation remains unimplemented in the gate.
+accept candidates assume a reviewer fixture that is a fully supported
+documentary delta citing exactly the case's required evidence IDs; the Fizz
+fixture additionally asserts positive artifact descriptor presence, but the
+packet provides no artifact evidence source to confirm or refute it, so its
+candidate defers for the missing artifact evidence rather than rejecting a
+contradiction. These are candidates, not attested human verdicts, and
+reviewer-decision attestation remains unimplemented in the gate.
 
 ### Runner projection
 
@@ -79,6 +83,13 @@ Accuracy is `supported / (findings + unexpected)`; the adjudication rules are in
 the workspace `README.md`. No accuracy, token, wall-time, failure, or attempt
 value belongs in this directory.
 
+Each `BENCHMARK_CASES` entry now publishes the closed `focus` list rendered into
+the worker prompt. A proposal outside that list is documentary context, not an
+error: the adjudicator records its index in `ignoredProposalIndices`, never in
+`unexpectedProposalIndices`. A proposal inside the focus list that asserts no
+finding is unexpected and lowers accuracy. This keeps extra true observations
+from being penalized while still measuring false or unsupported scoped claims.
+
 ## Manual baseline
 
 A manual baseline is authored and measured separately from provider output and
@@ -86,4 +97,7 @@ is not stored here. For a non-model manual baseline, `totalTokens` and `timeMs`
 may be `null`; do not invent a provider token count or wall time. Numeric
 provider baselines remain supported. v2 collections carry their baseline in the
 digest-bound collection input, so `benchmark finalize --baseline` is validated
-but the stored baseline is authoritative.
+but the stored baseline is authoritative. Finalize also writes the unsigned
+`benchmark-review.json` reviewer manifest; `--reviewer-attestation` plus
+`--reviewer-public-key` verify an offline Ed25519 signature over that exact
+manifest before the run can report `gateEligible: true`.

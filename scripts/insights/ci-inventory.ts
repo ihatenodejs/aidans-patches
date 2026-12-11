@@ -74,13 +74,6 @@ interface EnforcementReport {
   }>;
   blocking: number;
   ok: boolean;
-  /** Set when enforcement cannot classify changes because the dataset is new. */
-  skipped: 'pre-baseline-introduction' | null;
-  warnings: Array<{
-    code: string;
-    message: string;
-    remediation: string;
-  }>;
   diagnostics: EnforcementDiagnostic[];
 }
 
@@ -130,62 +123,7 @@ function canonicalPath(path: string): string {
   }
 }
 
-type BaseManifestRead =
-  | { kind: 'manifest'; bytes: Uint8Array }
-  | { kind: 'pre-baseline'; datasetPath: string };
-
-/**
- * Repository-relative dataset directory when the manifest uses the canonical
- * `<dataset>/historical/backfill-manifest.json` layout; null otherwise.
- */
-function baseDatasetPath(manifestPath: string): string | null {
-  const segments = manifestPath.split(sep);
-  if (
-    segments.length < 3 ||
-    segments[segments.length - 1] !== 'backfill-manifest.json' ||
-    segments[segments.length - 2] !== 'historical'
-  )
-    return null;
-  return segments.slice(0, -2).join(sep);
-}
-
-function gitCommitExists(root: string, revision: string): boolean {
-  try {
-    execFileSync('git', ['cat-file', '-e', `${revision}^{commit}`], {
-      cwd: root,
-      stdio: ['ignore', 'ignore', 'ignore'],
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** True when `path` exists in the base tree; throws when Git cannot tell. */
-function basePathExists(root: string, revision: string, path: string): boolean {
-  try {
-    const output = execFileSync(
-      'git',
-      ['ls-tree', '-z', '--full-tree', revision, '--', path],
-      {
-        cwd: root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
-    return output.length > 0;
-  } catch (error) {
-    throw new EnforcementFailure(
-      'INS_ENFORCE_BASE_MISSING',
-      `Cannot inspect ${path} at ${revision}: ${error instanceof Error ? error.message : String(error)}; enforcement fails closed.`,
-      'Fetch the full base history (fetch-depth: 0) and rerun against the exact event base.',
-    );
-  }
-}
-
-function readBaseManifest(
-  base: string,
-  manifestPath: string,
-): BaseManifestRead {
+function readBaseManifest(base: string, manifestPath: string): Uint8Array {
   let root: string;
   try {
     root = canonicalPath(
@@ -213,27 +151,11 @@ function readBaseManifest(
       'Pass the repository-relative insights/historical/backfill-manifest.json.',
     );
   try {
-    return {
-      kind: 'manifest',
-      bytes: execFileSync('git', ['show', `${base}:${path}`], {
-        cwd: root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }),
-    };
+    return execFileSync('git', ['show', `${base}:${path}`], {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
   } catch {
-    // A base that predates the dataset entirely has no manifest to compare
-    // against. Only that exact shape is a pre-baseline introduction: an
-    // existing dataset without a manifest, or an unavailable base commit,
-    // still fails closed.
-    const datasetPath = baseDatasetPath(path);
-    if (!gitCommitExists(root, base))
-      throw new EnforcementFailure(
-        'INS_ENFORCE_BASE_MISSING',
-        `Base commit ${base} is unavailable; enforcement cannot read or rule out the base manifest and fails closed.`,
-        'Fetch the full base history (fetch-depth: 0) and rerun against the exact event base.',
-      );
-    if (datasetPath && !basePathExists(root, base, datasetPath))
-      return { kind: 'pre-baseline', datasetPath };
     throw new EnforcementFailure(
       'INS_ENFORCE_BASE_MISSING',
       `Base manifest ${path} does not exist at ${base}; enforcement cannot classify changed targets and fails closed.`,
@@ -305,8 +227,6 @@ function enforceChangedTargets(options: {
     changedTargets: [],
     blocking: 0,
     ok: false,
-    skipped: null,
-    warnings: [],
     diagnostics: [],
   };
   let currentManifest: BackfillManifest;
@@ -324,20 +244,8 @@ function enforceChangedTargets(options: {
       readFileSync(options.manifestPath),
       options.manifestPath,
     );
-    const baseRead = readBaseManifest(options.base, options.manifestPath);
-    if (baseRead.kind === 'pre-baseline') {
-      report.skipped = 'pre-baseline-introduction';
-      report.warnings.push({
-        code: 'INS_ENFORCE_PRE_BASELINE',
-        message: `Base ${options.base} predates the insights dataset at ${baseRead.datasetPath}; this change introduces the dataset, so changed-target enforcement is skipped.`,
-        remediation:
-          'No action: changed-target enforcement applies once the dataset and its manifest exist at the base revision.',
-      });
-      report.ok = true;
-      return report;
-    }
     baseManifest = parseManifest(
-      baseRead.bytes,
+      readBaseManifest(options.base, options.manifestPath),
       `${options.base}:${options.manifestPath}`,
     );
   } catch (error) {

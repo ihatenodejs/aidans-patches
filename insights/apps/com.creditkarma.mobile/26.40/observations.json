@@ -1,0 +1,464 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "06021add1d9ac5c31f3d69b0721fcd6132c80662e9c8abf586c64754f17800d3",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "a483822c53075edf810f67e3c5e2199c13a37105cbc294a9bad15664dff5f42e"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "151eaee27212a8ebd80c18266895bb98e4943e589b4818a5f26bc1eb36402903",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-011",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "b49b2917a6a63cf84c6e0b684f51e0760567de7650c5d7717ef0fc5732cb3795"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "2e00af61754455b5470eb4c48c974eff92b78c10e3afbdb7dce87bdf52cc6730",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "89d4562639704fd437c7cb0f4877d3f80996a1bd409a2a462f13f3082b652aa9"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "4b1e5f8f0d396d4733fe503705669d0f9135e39fc91c1d14b1c71876635482f7",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "91ad722eabe604419eaa98ce29292aa8a3beee306d99c66e51c4e9ab25788340"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "5e7b696fe448f59e58f03f0dade62fd4d1b5c5c43abfbd63d753b184aae31405",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-009",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "b38533ea8690c9676b631a3879c1c4a2d73c919002984c969a2617e10bcc885b"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "736d90bbf220a88db618e799909bc81fed61c1b1e626a1391acab93b9feefad4",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "b255f184afaa333a8098e627fae57cfd2fad876a3f629f3be1b73a4356f306e5"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "9c7e99f9bbd93fbcc797740e67dbc2d967c7eef989ad91cd0bae93602817ea3a",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-010",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "560b61f85808decfd68ac297b3122dc0386d2e4843be799150b3e5b19504bd1e"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "a388f131dd71865f32ce2f446db90edd3e919d0dbcfe05020c347107adc92e03",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-012",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "9d3d6885264b512a0b3459e9bbe820cfd5c8bbf8d404e08db1c788d9de59a7a4"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "b47a6c805bf5f79fc8d307cbc1e39a015e61dd14ae2572420064f4c629a20163",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "d7cb1c539f7425dc25cb35630701a8cd93478ef653bb3209c4a1b6a6c0f8a286"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "b72b05ec8082f210ca8e79671f015903c03936e7469b199febc42c0ed4dfa340",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-008",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "fa9d933cf90e8aac5b2a72f1dff22ac8065e57c7aec574dcefeda3376209416c"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "d229262146f6da41c8294f8ef3a3853ab6b2a19b38fd257dbff2cd9067b997f1",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "04bfc8edbe5cffc8cc4c6434fe447348e49638d1631975ba48a67b71347e885f"
+    },
+    {
+      "decidedAt": "2026-12-10T16:32:10.568Z",
+      "disposition": "accepted",
+      "id": "e0e2ee8fee77acc28791538a92d3a9b9710580d5760d96b0f5d2895a71d85083",
+      "previousDecision": null,
+      "recordId": "obs-com-creditkarma-mobile-26.40-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "be111ffe72f61044f2155cc76d21b502b4215f4468c7e9281d6e7ae739fbae6f"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing Datadog RUM, logging and upload workers.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The version-specific architecture identifies Datadog RUM and logging components. No original artifact or runtime evidence was supplied.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the version, documented version code and Datadog telemetry components.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-001",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "b255f184afaa333a8098e627fae57cfd2fad876a3f629f3be1b73a4356f306e5",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing Firebase Analytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The architecture identifies Firebase Analytics in the version-specific technology stack; this is documentation, not an independent artifact inspection.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies Firebase Analytics and the documented app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-002",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "d7cb1c539f7425dc25cb35630701a8cd93478ef653bb3209c4a1b6a6c0f8a286",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing Firebase Crashlytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The architecture identifies Firebase Crashlytics as a crash-reporting component; artifact identity and runtime behavior were not independently verified.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies Firebase Crashlytics and the documented app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-003",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "a483822c53075edf810f67e3c5e2199c13a37105cbc294a9bad15664dff5f42e",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing the Kochava attribution tracker.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The architecture names the Kochava tracker and its attribution role. The packet does not include an original app artifact for independent verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the Kochava tracker and the documented app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "04bfc8edbe5cffc8cc4c6434fe447348e49638d1631975ba48a67b71347e885f",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing Google Play Advertising ID access.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The architecture names AdvertisingIdClient and describes advertising ID collection; no runtime collection was independently observed.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents AdvertisingIdClient and the app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "91ad722eabe604419eaa98ce29292aa8a3beee306d99c66e51c4e9ab25788340",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing Intuit Scribe and ScribeUp logging repositories.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The architecture describes Scribe telemetry and logging repositories; the exact app-specific party relationship is not independently established.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Scribe logging and the app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "unknown",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "be111ffe72f61044f2155cc76d21b502b4215f4468c7e9281d6e7ae739fbae6f",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing its New Relic event queue and worker.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The architecture describes a first-party event dispatcher and worker using New Relic services; it does not independently establish runtime uploads.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Describes the app's New Relic event dispatcher and worker and records the version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "89d4562639704fd437c7cb0f4877d3f80996a1bd409a2a462f13f3082b652aa9",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing Luciq APM and bug reporting.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The architecture names Luciq APM and bug reporting components, including session and diagnostic capture; runtime behavior was not verified.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies Luciq diagnostic components and the documented app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-008",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "fa9d933cf90e8aac5b2a72f1dff22ac8065e57c7aec574dcefeda3376209416c",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing MiSnap IAD document capture integrity checks.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "integrity",
+      "confidenceRationale": "The architecture describes MiSnap IAD device compromise and emulator checks during document capture. No artifact was independently inspected.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents MiSnap IAD checks and the app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-009",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "b38533ea8690c9676b631a3879c1c4a2d73c919002984c969a2617e10bcc885b",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing ThreatMetrix fraud profiling and integrity assessment.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "integrity",
+      "confidenceRationale": "The architecture names ThreatMetrix profiling and describes device and tamper assessment. Its actual operation was not independently verified.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents ThreatMetrix profiling and the app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-010",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "560b61f85808decfd68ac297b3122dc0386d2e4843be799150b3e5b19504bd1e",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 architecture documentation describing NokNok FIDO Play Integrity attestation.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "integrity",
+      "confidenceRationale": "The architecture identifies the NokNok Play Integrity extension and device compromise signal. No runtime attestation was independently observed.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents NokNok FIDO integrity components and the app version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-011",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "b49b2917a6a63cf84c6e0b684f51e0760567de7650c5d7717ef0fc5732cb3795",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Credit Karma 26.40 patch specification describing the Firebase App Check Play Integrity provider.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "integrity",
+      "confidenceRationale": "The patch specification identifies the Firebase App Check Play Integrity registrar as a target. This documents the claimed integration, not verified operation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents the package, version and version code.",
+          "path": "docs/credit-karma/architecture.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-10",
+          "commit": "9279182eea34a25e9fb35f173cd7812ba946c687",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Names the Firebase App Check Play Integrity provider in the 26.40 patch specification.",
+          "path": "docs/credit-karma/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-creditkarma-mobile-26.40-012",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:30:52Z",
+      "scopeFingerprint": "9d3d6885264b512a0b3459e9bbe820cfd5c8bbf8d404e08db1c788d9de59a7a4",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.creditkarma.mobile",
+  "schemaVersion": 1,
+  "versionCode": 17902817,
+  "versionName": "26.40"
+}

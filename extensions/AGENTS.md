@@ -39,6 +39,15 @@ Use neighboring bridges as patterns: `sezzle/ConsentGate.java` for a small guard
 - A bridge method must not be added without its Kotlin patch caller, and a caller must not reference a bridge without `extendWith(...)`.
 - Document runtime/network assumptions in the matching `docs/<app>/patches.md`.
 
+## Research Obligations
+
+An extension change inherits the patch research obligations in `../patches/AGENTS.md`. When a bridge changes what the app collects, blocks, redirects, or reports to the user, update the affected version-specific observations and coverage under `../insights/` in the same change.
+
+- Do not reuse an earlier artifact or record as evidence for a new version; collect and verify exact evidence with `apk-lab insights evidence` / `apk-lab insights verify`.
+- Run `bun run insights:check` and report unresolved identities instead of asserting behavior.
+- A passing patch or bridge test does not prove runtime privacy behavior; static or synthetic verification is not a device observation.
+- The review engine proposes changes only; publication requires explicit operator action.
+
 ## Commands & Verification
 
 ```bash

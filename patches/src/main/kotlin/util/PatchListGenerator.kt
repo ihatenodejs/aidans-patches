@@ -10,34 +10,61 @@ import app.morphe.patcher.patch.loadPatchesFromJar
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import java.io.File
-import java.net.URLClassLoader
 import java.util.jar.Manifest
+import java.util.zip.ZipFile
 
-fun main() {
-    val patchFiles = setOf(
-        File("build/libs/").listFiles { file ->
-            val fileName = file.name
-            !fileName.contains("javadoc") &&
-                !fileName.contains("sources") &&
-                fileName.endsWith(".mpp")
-        }!!.maxByOrNull { it.lastModified() }!!
-    )
-    val loadedPatches = loadPatchesFromJar(patchFiles)
+internal fun bundleVersion(bundle: File): String = ZipFile(bundle).use { zip ->
+    val manifests = zip.entries().asSequence().filter { it.name == "META-INF/MANIFEST.MF" }.toList()
+    check(manifests.size == 1) {
+        "Expected exactly one manifest in $bundle, found ${manifests.size}"
+    }
+    val manifestBytes = zip.getInputStream(manifests.single()).use { it.readBytes() }
+    val versionFields = manifestBytes.toString(Charsets.UTF_8).lineSequence()
+        .takeWhile { it.isNotEmpty() && it != "\r" }
+        .count { it.substringBefore(':').equals("Version", ignoreCase = true) && ':' in it }
+    check(versionFields == 1) { "Expected exactly one bundle Version in $bundle, found $versionFields" }
+    val version = Manifest(manifestBytes.inputStream()).mainAttributes.getValue("Version")
+    check(!version.isNullOrBlank()) { "Missing bundle Version in $bundle" }
+    version
+}
+
+internal fun requireIsolatedBundle(bundle: File, parent: ClassLoader) {
+    ZipFile(bundle).use { zip ->
+        val seen = mutableSetOf<String>()
+        zip.entries().asSequence().filter { !it.isDirectory && it.name.endsWith(".class") }.forEach { entry ->
+            check(seen.add(entry.name)) { "Duplicate class ${entry.name} in $bundle" }
+            val parentResource = parent.getResource(entry.name) ?: return@forEach
+            // The generator itself is also compiled into the bundle. Its identical
+            // utility classes cannot change patch discovery; all other overlaps fail.
+            val identicalGeneratorClass = entry.name.startsWith("util/") &&
+                zip.getInputStream(entry).use { bundleBytes ->
+                    parentResource.openStream().use { parentBytes ->
+                        bundleBytes.readBytes().contentEquals(parentBytes.readBytes())
+                    }
+                }
+            check(identicalGeneratorClass) {
+                "Bundle class ${entry.name} is shadowed by generator classpath resource $parentResource"
+            }
+        }
+    }
+}
+
+fun main(args: Array<String>) {
+    require(args.size == 1) { "Expected exactly one built .mpp bundle path" }
+    val bundle = File(args.single())
+    check(bundle.isFile && bundle.extension == "mpp") { "Built .mpp bundle not found: $bundle" }
+    val version = bundleVersion(bundle)
+    val parent = Patch::class.java.classLoader
+    check(parent === ClassLoader.getSystemClassLoader() && parent === Thread.currentThread().contextClassLoader) {
+        "Cannot prove patch loader parent classpath isolation"
+    }
+    requireIsolatedBundle(bundle, parent)
+    val loadedPatches = loadPatchesFromJar(setOf(bundle))
     val internalLoaded = loadedPatches.filter { isInternalPatch(it) }
     check(internalLoaded.isEmpty()) {
         "Discovered internal patches via PatchLoader: ${internalLoaded.map { it.name }}"
     }
-    val patchClassLoader = URLClassLoader(patchFiles.map { it.toURI().toURL() }.toTypedArray())
-    val manifest = patchClassLoader.getResources("META-INF/MANIFEST.MF")
-
-    while (manifest.hasMoreElements()) {
-        Manifest(manifest.nextElement().openStream())
-            .mainAttributes
-            .getValue("Version")
-            ?.let {
-                generatePatchList(it, loadedPatches)
-            }
-    }
+    generatePatchList(version, loadedPatches)
 }
 
 @Suppress("DEPRECATION")

@@ -24,7 +24,7 @@
     "repositoryRoot": "/opt/aidans-patches-insights/current",
     "datasetPath": "insights",
     "metadataPath": "patches-list.json",
-    "bundlePath": "patches-bundle.mpp",
+    "bundlePath": "patches-bundle.json",
     "targetBindingPath": "tools/insights-review/target-binding.json",
     "bundleVersion": "REPLACE_WITH_CURRENT_BUNDLE_VERSION",
     "promptPath": "tools/insights-review/prompts/reviewer.md",

@@ -11,14 +11,23 @@ Git review rather than on code.
 
 **Current controls.** Production OMP execution is disabled: the production path
 returns `OMP_EXECUTION_BLOCKED` before spawning a worker. One attended OMP path
-exists: `benchmark --mode attended-smoke` on macOS, which starts a
-credential-holding broker and runs the pinned SDK worker under a default-deny
-Seatbelt profile whose only outbound destination is the broker's private Unix
-socket. The worker has no OMP home, auth database, credential, TCP, UDP or DNS
-access. The broker pins the authorized model, endpoint and Vibe request markers.
-The Linux worker guard is implemented and host-tested, but not wired into the
-attended provider. The benchmark gate still validates only self-reported
-report consistency; a smoke artifact is not a gateable benchmark.
+exists: `benchmark --mode attended-smoke`, which starts a credential-holding
+broker and runs the pinned SDK worker under a default-deny Seatbelt profile on
+macOS, or through the separately provisioned Linux guard and handoff. The
+worker has no OMP home, auth database, provider credential, TCP, UDP or DNS
+access; its only outbound destination is the broker's private Unix socket. The
+broker pins exactly one of two fixed policies: Mistral Vibe
+(`openai-completions`, Vibe markers) or OpenAI Codex
+(`openai-codex-responses`, ChatGPT OAuth). For Codex the broker alone holds the
+access token and account id, accepts only the worker's `Bearer N/A` sentinel,
+rejects redirects and every worker-supplied destination/identity header,
+forwards only the SDK's turn-state response headers, and is the only process
+that can reach `chatgpt.com`. The job model is an explicit worker-safe
+whitelist; `accountAccess`, `headers`, `baseUrl`, `compat.extraBody` and
+credential fields never cross the boundary. The broker also enforces the
+per-job validated-request budget. The benchmark gate still validates only
+self-reported report consistency; a smoke artifact is not a gateable
+benchmark.
 
 ## 1. Untrusted prompt content
 
@@ -92,24 +101,28 @@ error messages, prompts, or task keys.
 **Mitigations.**
 
 - Configuration references explicit OMP selectors and does not contain
-  provider secrets. Both production and attended OMP paths refuse before
-  spawning a worker; the guarded worker also refuses before importing the SDK.
-- The seatbelt profile grants the worker read access to the OMP home and write
-  access to exactly `<ompHome>/agent/agent.db`, `-wal`, and `-shm`. SQLite
-  requires write access to open the database, and that same database holds both
-  the provider credentials and the usage/session bookkeeping, so the grant is
-  load-bearing.
+  provider secrets. Production OMP execution is refused before spawning a
+  worker; the attended worker has no OMP home or auth database.
+- The broker owns the only provider credential. The worker receives a fixed
+  socket path and a model job file built from an explicit worker-safe field
+  whitelist: no `accountAccess` (ChatGPT account id), headers, base URL,
+  `compat.extraBody`, transport/compaction override, or credential field.
+- The broker injects the credential only for its fixed upstream, overwrites
+  every identity header, enforces a validated-request budget, hides upstream
+  error bodies, and forwards only allowlisted response headers.
 - The engine holds no GitHub write token. Publication uses a scoped publisher
   invoked only by an explicit operator action.
 - Logs/events record task keys, model identity, usage counts, and statuses; never
   prompt content containing secrets or raw session data.
 - Errors are bounded and descriptive without echoing credentials.
 
-**Residual risk.** A compromised worker holds **working provider credentials**:
-it can read them from the OMP home and, because outbound network is not
-endpoint-restricted, copy them to any reachable endpoint. Operator environment
-variables and provider-side retention are also outside the engine; deployment
-must preserve the same separation.
+**Residual risk.** A compromised worker can spend operator quota through the
+broker up to the enforced request budget; the broker itself has unrestricted
+upstream egress by design. On macOS the worker and broker share the invoking
+UID, so same-UID process inspection is outside the profile. If `discoverAuthStorage`
+is configured with a remote auth broker, credential resolution leaves the host.
+Operator environment variables and provider-side retention are also outside the
+engine; deployment must preserve the same separation.
 
 ## 5. Arbitrary writes
 
@@ -120,24 +133,21 @@ alters canonical research, or escapes into the host filesystem.
 
 - Workers have no repository write authority. Outputs are validated proposals in
   controller-owned state (SQLite, also disposable).
-- The disabled attended path was designed to use an OS-level file/exec boundary:
-  a default-deny seatbelt profile rendered by
-  `buildWorkerSandboxProfile`. It allows `process-exec` of the one Bun binary,
-  reads below the workspace root, OMP home, job directory, configured system
-  subtrees, and `/var`/`/private/var` directory-entry literals, and writes only
-  below the job directory, `/dev/null`, and the three SQLite DB literals.
-  Everything else — operator home dotfiles, other users' data, the repository
-  outside the workspace root, and any other `~/.omp` path — is denied. Write
-  grants cannot overlap a read-only tree, and a Bun binary inside the writable
-  job dir is rejected at build time.
-- Tool lists are still **not** a sandbox. Both production and attended
-  provider execution are blocked.
+- The attended path uses an OS-level file/exec boundary rendered by
+  `buildBrokerSandboxProfile`: a default-deny profile that permits
+  `process-exec` of one Bun binary, reads below the workspace root, job
+  directory and fixed system subtrees, and exactly one outbound Unix socket to
+  the broker. It grants no OMP home, credential database, general network,
+  Signal, or DNS access. The Linux handoff uses a separate worker UID/GID,
+  mount/network/PID namespaces, Landlock, seccomp and the private socket.
+- Tool lists are still **not** a sandbox. Production OMP execution is refused;
+  attended execution is operator-gated.
 - Apply/publish are separate, allowlisted, fingerprint-checked steps; no
   auto-merge and no release automation.
 
 **Residual risk.** The profile grants reads below whole directories, so
-everything under the workspace root and OMP home is readable. Bun is an
-interpreter: the exec allowlist constrains which binary runs, not which code it
+everything under the workspace root and the job directory is readable. Bun is
+an interpreter: the exec allowlist constrains which binary runs, not which code it
 executes, and the parent owns the worker argv. `sandbox-exec` is deprecated by
 Apple and the profile is inert text until applied. A deployment that grants
 broader filesystem or network access invalidates these assumptions; plan 17
@@ -250,32 +260,37 @@ untrusted input; its outputs are validated before use.
 
 ## 10. Worker sandbox residuals
 
-The seatbelt profile is a real file/exec boundary for the attended path, but it
-is deliberately not a complete isolation boundary. These are the residuals an
-operator must accept before reading a benchmark result:
+The broker worker profile is a real file/exec boundary for the attended path,
+but it is deliberately not a complete isolation boundary. These are the
+residuals an operator must accept before reading a benchmark result:
 
-- **Outbound network is not endpoint-restricted.** `(allow network-outbound)`
-  permits any address and port, loopback and public internet alike. Model
-  transport, telemetry, and exfiltration are equally reachable; endpoint control
-  requires a deployment-level proxy, which this profile does not provide.
-- **No pre-request output-token ceiling.** The SDK/engine has a post-run check
-  only; a request can consume more output tokens before the ceiling is applied.
-  The $30 benchmark stop is derived from accumulated known cost plus a
-  conservative per-call estimate, and the estimate rate is currently
-  unavailable (contributes 0), so it is not a hard spend cap.
-- **DNS needs a `/var` directory read.** `/var` and `/private/var` are granted as
-  file-read literals so `getaddrinfo` can traverse them to mDNSResponder;
-  without them DNS returns `ENOTFOUND` while TCP egress works. The grant exposes
-  directory-entry traversal, not listing or reading contents.
-- **The credentials DB is writable.** A compromised worker holds working
-  credentials and can reach the network, so credential exfiltration is a live
-  residual, not a theoretical one.
+- **The broker has unrestricted upstream egress.** Only the worker is confined
+  to one Unix socket; the broker must reach the fixed provider endpoint and can
+  reach other destinations if the broker process is compromised. The broker is
+  not a general proxy for the worker, but it is a credential-holding process.
+- **The broker is in-process with the parent.** The broker closure, credentials
+  and upstream fetch live in the attended parent process. A parent compromise
+  exposes the credential; the worker boundary does not protect the parent.
+- **macOS shares the invoking UID.** Worker and broker run as the same user, so
+  same-UID process inspection or `ptrace` remains outside the profile. The Linux
+  handoff is the separate-identity path; this host does not exercise it.
+- **The worker can spend through the broker.** The broker enforces the job's
+  validated-request budget and refuses output caps, but the attended experiment
+  is deliberately uncapped and there is no pre-request output-token ceiling on
+  the provider response itself.
+- **The worker can read whole allowed trees.** The profile grants reads below
+  the workspace root and job directory; the job file is intentionally readable
+  and now contains only worker-safe model metadata.
 - **Approval identity is self-reported.** Both the attended authorization and
   the benchmark gate's approval fields are ordinary caller-supplied strings;
   there is no signature, external attestation, or verified operator identity.
 - **`sandbox-exec` is deprecated** and the profile text is inert until applied;
   the guarantees hold only while the host seatbelt honors the rules, and the
-  probe must be re-run on the running macOS release.
+  probe must be re-run on the running macOS release. The real sandbox launch and
+  Linux guard are not exercised by this workspace's tests on every host.
+- **Remote auth broker and attestation.** If `discoverAuthStorage` points at a
+  remote auth broker, token resolution leaves the host. Codex host attestation
+  is not injected by the broker; backend tolerance is unverified.
 
-A probe returning `restricted` for the five synthetic checks does not remove any
-of these residuals, and a probe pass is not benchmark completion.
+A probe returning `restricted` for the synthetic checks does not remove any of
+these residuals, and a probe pass is not benchmark completion.

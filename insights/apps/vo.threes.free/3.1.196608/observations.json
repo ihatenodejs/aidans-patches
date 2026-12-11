@@ -1,176 +1,79 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:53:25.526Z",
+      "disposition": "accepted",
+      "id": "a14a5742935365759ff382ca4da222cc3ba95ea439ea4fb84d7d3e3c3ecfb660",
+      "previousDecision": null,
+      "recordId": "obs-vo-threes-free-3.1.196608-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "1002b18def6026cd948844d555433c87e06051ea561c3acaf606aad4072f0d49"
+    },
+    {
+      "decidedAt": "2026-12-10T16:53:25.526Z",
+      "disposition": "accepted",
+      "id": "c1c785a3f560ea83fe862f2e2676a9cd505c3ec95a843404784d89339570f077",
+      "previousDecision": null,
+      "recordId": "obs-vo-threes-free-3.1.196608-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "0b8f7bc450cd56cd5e1d8f7f45861d7d70df8bc29bae54c82b9184ff23b7cf59"
+    }
+  ],
   "documentType": "observations",
   "observations": [
     {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
+      "analysisScope": "Architecture documentation for version 3.1.196608: LevelPlay mediation, Unity Ads and IronSource adapters, and the AdMan advertising bridge.",
       "artifact": null,
-      "author": "AI research assistant",
+      "author": "research-worker",
       "catalogRevision": null,
       "category": "advertising",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
+      "confidenceRationale": "The architecture document identifies the LevelPlay assembly and Android advertising SDK namespaces and describes their initialization and rewarded-ad flow. This is a documentation-based claim, not independent artifact or runtime verification.",
       "evidence": [
         {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
+          "asOf": "2026-12-10",
+          "commit": "ac9cae88d25afab65d73a264d798788d53e66bdf",
           "kind": "documented-source",
-          "lines": {
-            "end": 51,
-            "start": 48
-          },
-          "note": "Unity LevelPlay mediation and SDK packages.",
-          "path": "docs/threes-freeplay/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 9,
-            "start": 9
-          },
-          "note": "Documented package, version and version code.",
+          "lines": null,
+          "note": "Documents the package, version code, LevelPlay mediation and Unity Ads and IronSource advertising SDKs.",
           "path": "docs/threes-freeplay/architecture.md",
           "type": "docs-path"
         }
       ],
       "id": "obs-vo-threes-free-3.1.196608-001",
-      "implementationId": "unity-levelplay",
+      "implementationId": null,
       "observedAt": null,
       "party": "third-party",
       "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "a3c7671ccf1799b73e4a97012eeaae0f16caba7cc68bb88e6361d39207d66381",
+      "recordedAt": "2026-12-10T16:52:38Z",
+      "scopeFingerprint": "1002b18def6026cd948844d555433c87e06051ea561c3acaf606aad4072f0d49",
       "supersedes": [],
       "toolRevision": null
     },
     {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
+      "analysisScope": "Architecture documentation for version 3.1.196608: Google Analytics wrapper and Android tracker bridge.",
       "artifact": null,
-      "author": "AI research assistant",
+      "author": "research-worker",
       "catalogRevision": null,
-      "category": "advertising",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
+      "category": "analytics",
+      "confidenceRationale": "The architecture document identifies GoogleAnalyticsHelper and the Google Analytics Tracker and EventBuilder APIs used by the Android bridge. This documents the integration but does not independently verify an artifact or runtime traffic.",
       "evidence": [
         {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
+          "asOf": "2026-12-10",
+          "commit": "ac9cae88d25afab65d73a264d798788d53e66bdf",
           "kind": "documented-source",
-          "lines": {
-            "end": 51,
-            "start": 48
-          },
-          "note": "Unity Ads SDK and LevelPlay adapter.",
-          "path": "docs/threes-freeplay/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 9,
-            "start": 9
-          },
-          "note": "Documented package, version and version code.",
+          "lines": null,
+          "note": "Documents the package and version and identifies Google Analytics tracker creation and event logging.",
           "path": "docs/threes-freeplay/architecture.md",
           "type": "docs-path"
         }
       ],
       "id": "obs-vo-threes-free-3.1.196608-002",
-      "implementationId": "unity-ads",
+      "implementationId": null,
       "observedAt": null,
       "party": "third-party",
       "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "cb6d15b5652a5c0dc15c118b839fd88477ca69420726db09a771d6bf1d4309aa",
-      "supersedes": [],
-      "toolRevision": null
-    },
-    {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
-      "artifact": null,
-      "author": "AI research assistant",
-      "catalogRevision": null,
-      "category": "advertising",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
-      "evidence": [
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 51,
-            "start": 51
-          },
-          "note": "IronSource SDK packages in DEX.",
-          "path": "docs/threes-freeplay/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 9,
-            "start": 9
-          },
-          "note": "Documented package, version and version code.",
-          "path": "docs/threes-freeplay/architecture.md",
-          "type": "docs-path"
-        }
-      ],
-      "id": "obs-vo-threes-free-3.1.196608-003",
-      "implementationId": "ironsource",
-      "observedAt": null,
-      "party": "third-party",
-      "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "c98414080405165a58aceaf167cc99d84520df32555cbc7d52b07836de30d06f",
-      "supersedes": [],
-      "toolRevision": null
-    },
-    {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
-      "artifact": null,
-      "author": "AI research assistant",
-      "catalogRevision": null,
-      "category": "analytics",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
-      "evidence": [
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 63,
-            "start": 60
-          },
-          "note": "Google Analytics wrapper and Google Play services Tracker.",
-          "path": "docs/threes-freeplay/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 9,
-            "start": 9
-          },
-          "note": "Documented package, version and version code.",
-          "path": "docs/threes-freeplay/architecture.md",
-          "type": "docs-path"
-        }
-      ],
-      "id": "obs-vo-threes-free-3.1.196608-004",
-      "implementationId": "google-analytics",
-      "observedAt": null,
-      "party": "third-party",
-      "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "9dfd478eb3f2a94a3c4db3105ffd2a081b6926eb904c6572b5bd3f7c24eab0a4",
+      "recordedAt": "2026-12-10T16:52:38Z",
+      "scopeFingerprint": "0b8f7bc450cd56cd5e1d8f7f45861d7d70df8bc29bae54c82b9184ff23b7cf59",
       "supersedes": [],
       "toolRevision": null
     }

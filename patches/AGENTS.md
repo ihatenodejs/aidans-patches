@@ -84,10 +84,24 @@ inspect → targeted analyze → fail-fast implementation → build .mpp → che
 App update:
 
 ```text
-compare → check --all --force failing baseline → targeted analyze/remap → build → check --all → device smoke → compatibility/docs
+discover/plan → compare → check --all --force failing baseline → targeted analyze/remap → research update → build → check --all → device smoke → compatibility/docs
 ```
 
 Use only managed APK Lab commands described in `../tools/apk-lab/AGENTS.md`. Do not unzip/decompile into arbitrary repository directories, and never delete `.apk-lab` workspaces manually.
+
+## Research Obligations for Patch and App Changes
+
+A successful `check --all` proves patch-time compatibility, not research. Git-tracked research under `../insights/` records what the app does and what the patch claims; update it in the same change when a supported target, version, variant, or user-visible behavior changes. Read `../insights/AGENTS.md` and the applicable skill before starting.
+
+1. **Discover stale work before editing.** Run `bun run insights:discover --write` to regenerate the deterministic historical manifest, then `bun run insights:plan` to find missing or stale reviewed targets.
+2. **Collect exact pinned evidence.** Capture the artifact SHA-256, package, version name/code, variant or split identity, signer where relevant, and catalog identity with `apk-lab insights evidence`. Verify the document and artifact with `apk-lab insights verify`. A `scan` finding alone stays a candidate.
+3. **Update version-specific observations and coverage.** Add the new version's observation and coverage records; do not edit accepted historical records. Unresolved identity stays unresolved rather than guessed.
+4. **Run the actual checks.** `bun run insights:check` plus the patch checks below. Report failing diagnostics and uncertainty; do not suppress or narrow a check to pass.
+5. **Retain historical records.** A new version supplements its predecessor. Never copy a prior record, reuse an older artifact as evidence for a new version, or delete history.
+
+**No-impact review is not a bypass.** An unrelated source change may retain its existing research binding only when its evidence and defined source closure are unchanged. A change to a target, version, variant, coverage claim, or collection behavior always requires new evidence and independent review. The review engine (`../tools/insights-review/AGENTS.md`) may propose changes; only explicit operator action applies or publishes them.
+
+When a patch or app update changes what data is collected or blocked, also update `../docs/<app>/patches.md` and the affected observations/coverage; patch success alone is not privacy evidence.
 
 ## Commands & Verification
 

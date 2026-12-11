@@ -1,0 +1,279 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T15:59:04.893Z",
+      "disposition": "accepted",
+      "id": "06d8d2a8e0a5344982377396938f29bec0e825f18908273cee84d2c6e256647a",
+      "previousDecision": null,
+      "recordId": "obs-com-avinside-10.2605.0-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "f12b6468fc0329380454e2c9b15f43feaacbbd2fa091bb758c621428a127294e"
+    },
+    {
+      "decidedAt": "2026-12-10T15:59:04.893Z",
+      "disposition": "accepted",
+      "id": "12e14aec9557ef28d4d4979bacab4cd3701b1f9d3e6b19c7674fbb5756f4b6b3",
+      "previousDecision": null,
+      "recordId": "obs-com-avinside-10.2605.0-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "ea65002ab495ee530ba06e6d2232a52fbed6b11a06835f309dfc9329768a8495"
+    },
+    {
+      "decidedAt": "2026-12-10T15:59:04.893Z",
+      "disposition": "accepted",
+      "id": "3eedfd2ce0f4f0cc23d8d58e33be20e29b9b798aa3f7fefd77ccb7e3a2728701",
+      "previousDecision": null,
+      "recordId": "obs-com-avinside-10.2605.0-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "cddf97d60bef7c083ca0997fd235ff9d7b5fc0277a6b8e9d6bd3253d60b9ab7a"
+    },
+    {
+      "decidedAt": "2026-12-10T15:59:04.893Z",
+      "disposition": "accepted",
+      "id": "854e1120e59f619039f34f89ae461529904ba2a3a1d9fdef2602d370c5954fce",
+      "previousDecision": null,
+      "recordId": "obs-com-avinside-10.2605.0-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "a8a3ff7b28c545d002be5f97ae15413fba26bdb5549cb8719d47a597fea77eaa"
+    },
+    {
+      "decidedAt": "2026-12-10T15:59:04.893Z",
+      "disposition": "accepted",
+      "id": "d702bcbb9c7600a770baa0d2954c52edfa45b8606267182cc6d25eb67c7f76e8",
+      "previousDecision": null,
+      "recordId": "obs-com-avinside-10.2605.0-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "337d7ae430a6e80bd2e0787d40610cbc9bdb952c4028b6494ce7c5be88f007a9"
+    },
+    {
+      "decidedAt": "2026-12-10T15:59:04.893Z",
+      "disposition": "accepted",
+      "id": "eabd2e3a45ed7adc216eb397afa35a1d3ed51310113472e4aae685a6bc9d2d8c",
+      "previousDecision": null,
+      "recordId": "obs-com-avinside-10.2605.0-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "e49ea724048ec77915fb059cac535489c7535de2d9d80219d3469000364fa346"
+    },
+    {
+      "decidedAt": "2026-12-10T15:59:04.893Z",
+      "disposition": "accepted",
+      "id": "ef48746844ec33e9794471c33505fffee3df34faec81dd5514428da69fc3bb5f",
+      "previousDecision": null,
+      "recordId": "obs-com-avinside-10.2605.0-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "5645e3100241c0a5e9394759039250bf6d5727e29358dc75d6c4d3c79a9f0f48"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "365 Pay architecture documentation for version 10.2605.0, including the documented version code and analytics components.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The architecture names Firebase Analytics and its React Native and Google measurement namespaces. This is documentation, not independent artifact or runtime verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "fc7d1c51297414c1bb836863cb43a65ecd3537f0",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version, version code and Firebase Analytics components.",
+          "path": "docs/365-pay/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-avinside-10.2605.0-001",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:58:00Z",
+      "scopeFingerprint": "cddf97d60bef7c083ca0997fd235ff9d7b5fc0277a6b8e9d6bd3253d60b9ab7a",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "365 Pay architecture documentation for version 10.2605.0 and its documented crash-reporting components.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The architecture identifies Firebase Crashlytics and its React Native and Firebase namespaces. It does not independently establish runtime reporting.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "fc7d1c51297414c1bb836863cb43a65ecd3537f0",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Firebase Crashlytics in the specified application version.",
+          "path": "docs/365-pay/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-avinside-10.2605.0-002",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:58:00Z",
+      "scopeFingerprint": "337d7ae430a6e80bd2e0787d40610cbc9bdb952c4028b6494ce7c5be88f007a9",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "365 Pay architecture documentation for version 10.2605.0, specifically Instana APM and end-user monitoring.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The architecture names Instana APM and its React Native and Android components. No matching implementation is present in the supplied registry; runtime operation is not established.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "fc7d1c51297414c1bb836863cb43a65ecd3537f0",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Lists Instana APM and end-user monitoring components for this version.",
+          "path": "docs/365-pay/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-avinside-10.2605.0-003",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:58:00Z",
+      "scopeFingerprint": "5645e3100241c0a5e9394759039250bf6d5727e29358dc75d6c4d3c79a9f0f48",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "365 Pay architecture documentation for version 10.2605.0, specifically Branch Metrics attribution.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The architecture names Branch Metrics and its React Native module and labels its role attribution. The supplied registry has no matching implementation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "fc7d1c51297414c1bb836863cb43a65ecd3537f0",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the Branch Metrics module and describes Branch attribution.",
+          "path": "docs/365-pay/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-avinside-10.2605.0-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:58:00Z",
+      "scopeFingerprint": "e49ea724048ec77915fb059cac535489c7535de2d9d80219d3469000364fa346",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "365 Pay version 10.2605.0 architecture and patch specifications concerning OneSignal in-app messaging.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "marketing",
+      "confidenceRationale": "The architecture lists OneSignal in-app messages; the patch specification describes promotional campaigns and message displays. The supplied registry has no matching implementation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "fc7d1c51297414c1bb836863cb43a65ecd3537f0",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Describes OneSignal promotional campaigns and in-app message displays.",
+          "path": "docs/365-pay/patches.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-10",
+          "commit": "fc7d1c51297414c1bb836863cb43a65ecd3537f0",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Lists OneSignal SDK and in-app message components.",
+          "path": "docs/365-pay/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-avinside-10.2605.0-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:58:00Z",
+      "scopeFingerprint": "f12b6468fc0329380454e2c9b15f43feaacbbd2fa091bb758c621428a127294e",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "365 Pay version 10.2605.0 patch documentation concerning OneSignal event and session telemetry interfaces.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The patch specification identifies OneSignal custom event, outcome and session methods as targets. It documents interfaces rather than actual event transmission; no registry match is supplied.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "fc7d1c51297414c1bb836863cb43a65ecd3537f0",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Describes OneSignal custom events, session outcomes and related target methods.",
+          "path": "docs/365-pay/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-avinside-10.2605.0-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:58:00Z",
+      "scopeFingerprint": "ea65002ab495ee530ba06e6d2232a52fbed6b11a06835f309dfc9329768a8495",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "365 Pay architecture documentation for version 10.2605.0, specifically Google Play and Huawei advertising identifier clients.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The architecture lists Google Play and Huawei advertising ID clients. The supplied registry has no matching identifier implementation; actual identifier access is not established.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "fc7d1c51297414c1bb836863cb43a65ecd3537f0",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Lists Google Play and Huawei advertising identifier clients for the documented version.",
+          "path": "docs/365-pay/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-avinside-10.2605.0-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:58:00Z",
+      "scopeFingerprint": "a8a3ff7b28c545d002be5f97ae15413fba26bdb5549cb8719d47a597fea77eaa",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.avinside",
+  "schemaVersion": 1,
+  "versionCode": 2026519590,
+  "versionName": "10.2605.0"
+}

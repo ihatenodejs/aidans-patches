@@ -47,11 +47,26 @@ Cross-layer rule: DEX, XML, and raw assets use different Morphe contexts. A feat
 | `site/`             | Astro site and data-layer tests                         | `site/AGENTS.md`                                          |
 | `docs/`             | APK Lab reference and per-app reverse-engineering specs | `docs/AGENTS.md`                                          |
 | `scripts/`          | Bun audit orchestrator                                  | `scripts/AGENTS.md`                                       |
+| `insights/`         | Git-tracked research dataset, schema, and ADRs          | `insights/AGENTS.md`                                      |
 | `.github/`          | CI, release, deploy, and generator automation           | `.github/AGENTS.md`                                       |
 | `.apk-lab/`         | Managed generated workspaces; never hand-clean          | Use `apk-lab clean`.                                      |
 | `apk/`, `analysis/` | Local artifacts and exploratory output                  | Not production source; avoid adding dependencies on them. |
 
 Per-app docs live at `docs/<app>/architecture.md` and `docs/<app>/patches.md`. Inspect the matching `shared/Constants.kt` and generated `patches-list.json` for current package and target compatibility.
+
+## Research and Artifact Evidence
+
+Patch and target changes carry a research obligation separate from compilation or patch compatibility. Canonical research is Git under `insights/`; compiled Kotlin declarations remain the authority for supported targets, names, and options. The research review engine in `tools/insights-review/` produces proposals only — publication requires explicit operator action, never an automatic commit or merge.
+
+The owning rules live in `patches/AGENTS.md` (patch and app updates), `insights/AGENTS.md` (dataset, schema, and history), `tools/apk-lab/AGENTS.md` (artifact inspection and evidence), and `tools/insights-review/AGENTS.md` (review engine boundaries). Start from:
+
+```bash
+bun run insights:discover --write   # regenerate the deterministic historical manifest
+bun run insights:plan               # compare reviewed targets with the accepted ledger
+bun run insights:check              # offline dataset validation; report every failure
+```
+
+Do not copy prior evidence, delete or rewrite history, or weaken a check to make a change pass.
 
 ## Development Commands
 
@@ -216,18 +231,19 @@ All patch definitions and Java extension changes must use the canonical app scop
 
 Repository tooling, infrastructure, and shared modules must use only these fixed canonical scopes (no subdirectories or path prefixes):
 
-| Scope           | Allowed boundary                                                    | Forbidden variants                    |
-| --------------- | ------------------------------------------------------------------- | ------------------------------------- |
-| `apk-lab`       | APK Lab Rust CLI, toolchain, analysis, deployment, decompilation    | `tools/apk-lab`, `skills/apk-lab`     |
-| `site`          | Astro static website, UI components, site data loaders, site tests  | `web`, `frontend`                     |
-| `worker`        | Cloudflare Worker control plane, scraping, KV compatibility state   | `cf`, `backend`                       |
-| `audit`         | Unified audit orchestrator (`scripts/audit.ts`), lint/format setups | `scripts`                             |
-| `ci`            | GitHub Actions workflows, matrix checks, compatibility pipelines    | `workflows`, `ci/workflows`, `deploy` |
-| `release`       | Semantic release configuration, packaging plugins, release scripts  | `build(release)`                      |
-| `docs`          | General repository documentation, root README, architecture specs   | `docs(docs)`, `specs`                 |
-| `icons`         | Application icon synchronization pipeline and icons data            | `chore(app-icons)`                    |
-| `deps`          | Dependency upgrades across Bun, Gradle, or Rust                     | `dependencies`                        |
-| `play-metadata` | Google Play metadata resolution CLI and gpapi client                | `tools/play-metadata`                 |
+| Scope           | Allowed boundary                                                       | Forbidden variants                    |
+| --------------- | ---------------------------------------------------------------------- | ------------------------------------- |
+| `apk-lab`       | APK Lab Rust CLI, toolchain, analysis, deployment, decompilation       | `tools/apk-lab`, `skills/apk-lab`     |
+| `site`          | Astro static website, UI components, site data loaders, site tests     | `web`, `frontend`                     |
+| `worker`        | Cloudflare Worker control plane, scraping, KV compatibility state      | `cf`, `backend`                       |
+| `audit`         | Unified audit orchestrator (`scripts/audit.ts`), lint/format setups    | `scripts`                             |
+| `ci`            | GitHub Actions workflows, matrix checks, compatibility pipelines       | `workflows`, `ci/workflows`, `deploy` |
+| `release`       | Semantic release configuration, packaging plugins, release scripts     | `build(release)`                      |
+| `docs`          | General repository documentation, root README, architecture specs      | `docs(docs)`, `specs`                 |
+| `icons`         | Application icon synchronization pipeline and icons data               | `chore(app-icons)`                    |
+| `deps`          | Dependency upgrades across Bun, Gradle, or Rust                        | `dependencies`                        |
+| `play-metadata` | Google Play metadata resolution CLI and gpapi client                   | `tools/play-metadata`                 |
+| `insights`      | Insights research dataset, schema, discovery/planning scripts, reports | `research`, `backfill`                |
 
 #### Summary Description Rules
 

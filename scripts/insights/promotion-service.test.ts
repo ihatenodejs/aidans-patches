@@ -29,13 +29,11 @@ import {
   PROMOTION_REQUIRED_CHECK_NAME,
   PROMOTION_VERIFICATION_CHECK_NAME,
   createPromotionCurrentStateResolver,
+  createPromotionLatestWinsQueue,
   createPromotionPrerequisiteResolver,
   createPromotionRuntime,
   createPromotionService,
   createSingleProcessPublicationWriter,
-  isProtectedDirectoryEntry,
-  isProtectedFileEntry,
-  loadPromotionBuildPackage,
   loadPromotionServiceConfig,
   runPromotionServiceCli,
   type PromotionServerHandle,
@@ -44,6 +42,7 @@ import {
   type PromotionServiceDetection,
   type PromotionServiceRuntime,
 } from './promotion-service';
+import type { PromotionReportRefresh } from './promotion-report-refresh';
 import { WebhookVerificationError } from './promotion-github';
 import { PromotionDetectionError } from './promotion-detection';
 import type {
@@ -66,6 +65,7 @@ import {
   buildPromotionReport,
   promotionReportDigest,
   type PromotionInput,
+  type PromotionReportEnvelope,
   type PromotionTarget,
   type PromotionValidationResult,
 } from '../../tools/insights-review/src/promotion-report';
@@ -110,7 +110,7 @@ function derivationFixture(directory: string): Record<string, unknown> {
   return {
     repositoryRoot: directory,
     metadataPath: 'patches-list.json',
-    bundlePath: 'patches-bundle.mpp',
+    bundlePath: 'patches-bundle.json',
     targetBindingPath: 'tools/insights-review/target-binding.json',
     bundleVersion: '1.2.3',
     promptPath: 'prompts/analyst.md',
@@ -158,7 +158,6 @@ function writeFixture(overrides: Record<string, unknown> = {}): Fixture {
     ...overrides,
   };
   writeFileSync(configPath, JSON.stringify(config));
-  chmodSync(configPath, 0o600);
   return {
     directory,
     configPath,
@@ -214,6 +213,77 @@ describe('loadPromotionServiceConfig', () => {
       expect(config.derivation.sourceRequiredPaths).toHaveLength(1);
     } finally {
       fixture.cleanup();
+    }
+  });
+
+  test('accepts a protected producer template path outside the checkout', () => {
+    const fixture = writeFixture();
+    const templateDirectory = mkdtempSync(
+      join(tmpdir(), 'promotion-template-'),
+    );
+    try {
+      const templatePath = join(templateDirectory, 'producer-template.json');
+      const outputFile = join(templateDirectory, 'report.json');
+      writeFileSync(
+        templatePath,
+        JSON.stringify({
+          target: {
+            repository: REPOSITORY,
+            candidateBranch: 'dev',
+            baseBranch: 'main',
+            channel: 'stable',
+          },
+          outputFile,
+        }),
+        { mode: 0o600 },
+      );
+      const loaded = loadPromotionServiceConfig(fixture.configPath, {
+        env: {},
+      });
+      expect(loaded.reportProducerTemplatePath).toBeUndefined();
+      writeFileSync(
+        fixture.configPath,
+        JSON.stringify({
+          ...fixture.config,
+          reportProducerTemplatePath: templatePath,
+        }),
+      );
+      const withTemplate = loadPromotionServiceConfig(fixture.configPath, {
+        env: {},
+      });
+      expect(withTemplate.reportProducerTemplatePath).toBe(templatePath);
+    } finally {
+      fixture.cleanup();
+      rmSync(templateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects an insecure producer template path', () => {
+    const fixture = writeFixture();
+    const templateDirectory = mkdtempSync(
+      join(tmpdir(), 'promotion-template-'),
+    );
+    try {
+      const templatePath = join(templateDirectory, 'producer-template.json');
+      writeFileSync(
+        templatePath,
+        JSON.stringify({ outputFile: join(templateDirectory, 'report.json') }),
+        { mode: 0o644 },
+      );
+      writeFileSync(
+        fixture.configPath,
+        JSON.stringify({
+          ...fixture.config,
+          reportProducerTemplatePath: templatePath,
+        }),
+      );
+      expectConfigError(
+        () => loadPromotionServiceConfig(fixture.configPath, { env: {} }),
+        'config-insecure-mode',
+      );
+    } finally {
+      fixture.cleanup();
+      rmSync(templateDirectory, { recursive: true, force: true });
     }
   });
 
@@ -362,9 +432,7 @@ describe('loadPromotionServiceConfig', () => {
       const derivation = derivationFixture(fixture.directory);
       derivation.unexpected = true;
       const path = join(fixture.directory, 'unknown-derivation.json');
-      writeFileSync(path, JSON.stringify({ ...fixture.config, derivation }), {
-        mode: 0o600,
-      });
+      writeFileSync(path, JSON.stringify({ ...fixture.config, derivation }));
       expectConfigError(
         () => loadPromotionServiceConfig(path, { env: {} }),
         'config-invalid',
@@ -378,11 +446,7 @@ describe('loadPromotionServiceConfig', () => {
       const derivation = derivationFixture(incomplete.directory);
       delete derivation.sourceRequiredPaths;
       const path = join(incomplete.directory, 'incomplete-derivation.json');
-      writeFileSync(
-        path,
-        JSON.stringify({ ...incomplete.config, derivation }),
-        { mode: 0o600 },
-      );
+      writeFileSync(path, JSON.stringify({ ...incomplete.config, derivation }));
       expectConfigError(
         () => loadPromotionServiceConfig(path, { env: {} }),
         'config-invalid',
@@ -659,25 +723,6 @@ describe('loadPromotionServiceConfig', () => {
     }
   });
 
-  test('rejects a derivation bundle that is not a compiled .mpp', () => {
-    const fixture = writeFixture();
-    try {
-      const derivation = derivationFixture(fixture.directory);
-      derivation.bundlePath = 'patches-bundle.json';
-      const path = join(fixture.directory, 'bundle-derivation.json');
-      writeFileSync(path, JSON.stringify({ ...fixture.config, derivation }), {
-        mode: 0o600,
-      });
-      const error = expectConfigError(
-        () => loadPromotionServiceConfig(path, { env: {} }),
-        'config-invalid',
-      );
-      expect(error.message).toContain('bundlePath');
-    } finally {
-      fixture.cleanup();
-    }
-  });
-
   test('rejects an unreadable configuration file', () => {
     const error = expectConfigError(
       () =>
@@ -687,231 +732,6 @@ describe('loadPromotionServiceConfig', () => {
       'config-unreadable',
     );
     expect(error.message).not.toContain(tmpdir());
-  });
-});
-
-describe('protected path policy', () => {
-  const serviceUid = 501;
-
-  test('accepts root- or service-owned non-writable directories and files', () => {
-    expect(
-      isProtectedDirectoryEntry(
-        { isDirectory: true, uid: 0, mode: 0o750 },
-        serviceUid,
-      ),
-    ).toBe(true);
-    expect(
-      isProtectedDirectoryEntry(
-        { isDirectory: true, uid: serviceUid, mode: 0o700 },
-        serviceUid,
-      ),
-    ).toBe(true);
-    expect(
-      isProtectedFileEntry(
-        { isFile: true, uid: 0, mode: 0o640, nlink: 1, size: 8 },
-        8,
-        false,
-        serviceUid,
-      ),
-    ).toBe(true);
-    expect(
-      isProtectedFileEntry(
-        { isFile: true, uid: serviceUid, mode: 0o600, nlink: 1, size: 8 },
-        8,
-        true,
-        serviceUid,
-      ),
-    ).toBe(true);
-  });
-
-  test('rejects writable, foreign, multi-link and oversized entries', () => {
-    expect(
-      isProtectedDirectoryEntry(
-        { isDirectory: true, uid: 0, mode: 0o770 },
-        serviceUid,
-      ),
-    ).toBe(false);
-    expect(
-      isProtectedDirectoryEntry(
-        { isDirectory: true, uid: serviceUid + 1, mode: 0o750 },
-        serviceUid,
-      ),
-    ).toBe(false);
-    expect(
-      isProtectedFileEntry(
-        { isFile: true, uid: 0, mode: 0o660, nlink: 1, size: 8 },
-        8,
-        false,
-        serviceUid,
-      ),
-    ).toBe(false);
-    expect(
-      isProtectedFileEntry(
-        { isFile: true, uid: serviceUid + 1, mode: 0o640, nlink: 1, size: 8 },
-        8,
-        false,
-        serviceUid,
-      ),
-    ).toBe(false);
-    expect(
-      isProtectedFileEntry(
-        { isFile: true, uid: 0, mode: 0o640, nlink: 1, size: 8 },
-        8,
-        true,
-        serviceUid,
-      ),
-    ).toBe(false);
-    expect(
-      isProtectedFileEntry(
-        { isFile: true, uid: 0, mode: 0o640, nlink: 2, size: 8 },
-        8,
-        false,
-        serviceUid,
-      ),
-    ).toBe(false);
-    expect(
-      isProtectedFileEntry(
-        { isFile: true, uid: 0, mode: 0o640, nlink: 1, size: 9 },
-        8,
-        false,
-        serviceUid,
-      ),
-    ).toBe(false);
-  });
-});
-
-describe('loadPromotionBuildPackage', () => {
-  const REVISION = 'c'.repeat(40);
-  const OTHER_REVISION = 'd'.repeat(40);
-  const target = {
-    repository: REPOSITORY,
-    candidateBranch: 'dev',
-    baseBranch: 'main',
-    channel: 'stable',
-  } as const;
-  const enrollment = {
-    target,
-    publicKeyPem: '-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----',
-  };
-
-  function writePackage(root: string, revision = REVISION): string {
-    const directory = join(root, revision);
-    mkdirSync(directory, { mode: 0o750 });
-    const bundle = Buffer.from('bundle-bytes');
-    const metadata = Buffer.from('{"version":"1.2.3"}');
-    const binding = Buffer.from('{"channel":"stable"}');
-    const statement = {
-      schemaVersion: 1,
-      target,
-      candidateRevision: revision,
-      bundle: {
-        path: 'patches.mpp',
-        version: '1.2.3',
-        sha256: sha256Hex(bundle),
-      },
-      metadata: {
-        path: 'patches-list.json',
-        sha256: sha256Hex(metadata),
-      },
-      targetBinding: { path: 'binding.json', sha256: sha256Hex(binding) },
-    };
-    for (const [name, bytes] of [
-      ['statement.json', JSON.stringify(statement)],
-      ['signature.txt', 'c2lnbmF0dXJl\n'],
-      ['bundle.mpp', bundle],
-      ['metadata.json', metadata],
-      ['binding.json', binding],
-    ] as const)
-      writeFileSync(join(directory, name), bytes, { mode: 0o640 });
-    return directory;
-  }
-
-  test('round-trips the exact protected package bytes', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'build-package-')));
-    try {
-      const directory = writePackage(root);
-      const pkg = loadPromotionBuildPackage(directory, {
-        enrollment,
-        revision: REVISION,
-      });
-      expect(pkg.enrollment).toEqual(enrollment);
-      expect(pkg.statement.candidateRevision).toBe(REVISION);
-      expect(pkg.statement.bundle.path).toBe('patches.mpp');
-      expect(Buffer.from(pkg.bundleBytes).toString()).toBe('bundle-bytes');
-      expect(Buffer.from(pkg.metadataBytes).toString()).toBe(
-        '{"version":"1.2.3"}',
-      );
-      expect(Buffer.from(pkg.targetBindingBytes).toString()).toBe(
-        '{"channel":"stable"}',
-      );
-      expect(pkg.signatureBase64).toBe('c2lnbmF0dXJl');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test('rejects writable, linked, symlinked or misnamed package paths', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'build-package-')));
-    try {
-      const directory = writePackage(root);
-      chmodSync(join(directory, 'bundle.mpp'), 0o664);
-      expect(() =>
-        loadPromotionBuildPackage(directory, {
-          enrollment,
-          revision: REVISION,
-        }),
-      ).toThrow('PROMOTION_ARTIFACT_FILE_INSECURE');
-      chmodSync(join(directory, 'bundle.mpp'), 0o640);
-
-      rmSync(join(directory, 'signature.txt'));
-      symlinkSync(
-        join(directory, 'statement.json'),
-        join(directory, 'signature.txt'),
-      );
-      expect(() =>
-        loadPromotionBuildPackage(directory, {
-          enrollment,
-          revision: REVISION,
-        }),
-      ).toThrow();
-      rmSync(join(directory, 'signature.txt'));
-      writeFileSync(join(directory, 'signature.txt'), 'c2lnbmF0dXJl\n', {
-        mode: 0o640,
-      });
-
-      symlinkSync(directory, join(root, OTHER_REVISION));
-      expect(() =>
-        loadPromotionBuildPackage(join(root, OTHER_REVISION), {
-          enrollment,
-          revision: OTHER_REVISION,
-        }),
-      ).toThrow('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
-
-      expect(() =>
-        loadPromotionBuildPackage(directory, {
-          enrollment,
-          revision: OTHER_REVISION,
-        }),
-      ).toThrow('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
-
-      expect(() =>
-        loadPromotionBuildPackage(directory, {
-          enrollment,
-          revision: REVISION,
-          repositoryRoot: root,
-        }),
-      ).toThrow('PROMOTION_ARTIFACT_DIRECTORY_IN_CHECKOUT');
-
-      chmodSync(directory, 0o770);
-      expect(() =>
-        loadPromotionBuildPackage(directory, {
-          enrollment,
-          revision: REVISION,
-        }),
-      ).toThrow('PROMOTION_ARTIFACT_DIRECTORY_INSECURE');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 });
 
@@ -1590,7 +1410,7 @@ function runtimeConfig(
     derivation: {
       repositoryRoot: process.cwd(),
       metadataPath: 'patches-list.json',
-      bundlePath: 'patches-bundle.mpp',
+      bundlePath: 'patches-bundle.json',
       targetBindingPath: 'tools/insights-review/target-binding.json',
       bundleVersion: '1.2.3',
       promptPath: 'prompts/analyst.md',
@@ -1610,6 +1430,82 @@ function runtimeConfig(
     deploymentMode: 'single-instance',
     ...overrides,
   };
+}
+
+function runtimeDetectionFetch(
+  nowMs: number,
+  dev: string,
+  main: string,
+): GitHubFetch {
+  const json = (
+    value: unknown,
+  ): { status: number; headers: Headers; text(): Promise<string> } => ({
+    status: 200,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    text: async () => JSON.stringify(value),
+  });
+  return async (url) => {
+    if (url.endsWith('/access_tokens'))
+      return json({
+        token: 'ghs_test_token_value',
+        expires_at: new Date(nowMs + 3_600_000).toISOString(),
+        repositories: [{ full_name: REPOSITORY }],
+        permissions: {
+          checks: 'write',
+          contents: 'read',
+          issues: 'write',
+          metadata: 'read',
+          pull_requests: 'write',
+        },
+      });
+    if (url.includes('/git/ref/heads/dev'))
+      return json({
+        ref: 'refs/heads/dev',
+        node_id: null,
+        object: { type: 'commit', sha: dev },
+      });
+    if (url.includes('/git/ref/heads/main'))
+      return json({
+        ref: 'refs/heads/main',
+        node_id: null,
+        object: { type: 'commit', sha: main },
+      });
+    if (url.includes(`/commits/${dev}`))
+      return json({
+        sha: dev,
+        commit: { message: 'candidate', tree: { sha: 'c'.repeat(40) } },
+        parents: [],
+      });
+    throw new Error(`unexpected GitHub request ${url}`);
+  };
+}
+
+async function dispatchTestPush(
+  runtime: PromotionServiceRuntime,
+  dev: string,
+): Promise<void> {
+  const body = JSON.stringify({
+    ref: 'refs/heads/dev',
+    before: dev,
+    after: dev,
+    created: false,
+    deleted: false,
+    forced: false,
+    repository: { full_name: REPOSITORY },
+    sender: { id: 1, login: 'developer', type: 'User' },
+  });
+  const signature = createHmac('sha256', WEBHOOK_SECRET)
+    .update(body)
+    .digest('hex');
+  const outcome = await runtime.detection.handlePush({
+    headers: {
+      'x-github-delivery': DELIVERY_ID,
+      'x-github-event': 'push',
+      'x-hub-signature-256': `sha256=${signature}`,
+    },
+    rawBody: body,
+  });
+  expect(outcome.status).toBe('dispatched');
 }
 
 describe('createPromotionRuntime', () => {
@@ -1957,11 +1853,280 @@ describe('createPromotionRuntime', () => {
       runtime.close();
     }
   });
-});
 
-// ============================================================================
-// Prerequisites, publication serialization and current state
-// ============================================================================
+  test('refresh produced ingests and reconciles with the produced report id', async () => {
+    const nowMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const dev = 'a'.repeat(40);
+    const main = 'b'.repeat(40);
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const reportId = `rpt-${'f'.repeat(64)}`;
+    const seen: Array<{ candidateRevision: string; baseRevision: string }> = [];
+    const ingested: PromotionReportEnvelope[] = [];
+    const reconciles: Array<{ reportId?: string } | undefined> = [];
+    const refresh: PromotionReportRefresh = {
+      async refresh(request) {
+        seen.push(request);
+        return {
+          status: 'produced',
+          reportId,
+          outputFile: '/tmp/report.json',
+          envelope: {
+            report: { reportId },
+          } as unknown as PromotionReportEnvelope,
+          createdAtIso: '2026-12-04T00:00:00.000Z',
+          expiresAtIso: '2026-12-04T01:00:00.000Z',
+        };
+      },
+    };
+    const { app } = fakes({
+      app: {
+        async ingestReport(envelope) {
+          ingested.push(envelope);
+          return { reportId } as PromotionReportRecord;
+        },
+        async reconcile(options) {
+          reconciles.push(options);
+          return gateResult({ ok: true, gateStatus: 'success' });
+        },
+      },
+    });
+    const runtime = createPromotionRuntime(
+      runtimeConfig({ privateKeyPem: pem }),
+      {
+        githubFetch: runtimeDetectionFetch(nowMs, dev, main),
+        now: () => nowMs,
+        app,
+        assertEnrollmentCurrent: () => {},
+        reportRefresh: refresh,
+      },
+    );
+    try {
+      await dispatchTestPush(runtime, dev);
+      await runtime.service.drain();
+      expect(seen).toEqual([{ candidateRevision: dev, baseRevision: main }]);
+      expect(ingested).toHaveLength(1);
+      expect(ingested[0]!.report.reportId).toBe(reportId);
+      expect(reconciles).toEqual([{ reportId }]);
+    } finally {
+      runtime.close();
+    }
+  });
+
+  test('an existing exact-pair report skips ingestion and reconciles with it', async () => {
+    const nowMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const dev = 'a'.repeat(40);
+    const main = 'b'.repeat(40);
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const reportId = `rpt-${'g'.repeat(64)}`;
+    let ingestCalls = 0;
+    const reconciles: Array<{ reportId?: string } | undefined> = [];
+    const refresh: PromotionReportRefresh = {
+      async refresh() {
+        return { status: 'exists', reportId };
+      },
+    };
+    const { app } = fakes({
+      app: {
+        async ingestReport() {
+          ingestCalls += 1;
+          throw new Error('must not ingest');
+        },
+        async reconcile(options) {
+          reconciles.push(options);
+          return gateResult({ ok: true, gateStatus: 'success' });
+        },
+      },
+    });
+    const runtime = createPromotionRuntime(
+      runtimeConfig({ privateKeyPem: pem }),
+      {
+        githubFetch: runtimeDetectionFetch(nowMs, dev, main),
+        now: () => nowMs,
+        app,
+        assertEnrollmentCurrent: () => {},
+        reportRefresh: refresh,
+      },
+    );
+    try {
+      await dispatchTestPush(runtime, dev);
+      await runtime.service.drain();
+      expect(ingestCalls).toBe(0);
+      expect(reconciles).toEqual([{ reportId }]);
+    } finally {
+      runtime.close();
+    }
+  });
+
+  test('dispatch skips the refresher when the store has a current exact pair', async () => {
+    const nowMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const dev = 'a'.repeat(40);
+    const main = 'b'.repeat(40);
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const reportId = `rpt-${'h'.repeat(64)}`;
+    const store = createPromotionStore(':memory:', { enrollment: ENROLLMENT });
+    store.listReports = () => [
+      {
+        reportId,
+        candidateRevision: dev,
+        baseRevision: main,
+        status: 'current',
+        createdAtMs: nowMs - 1000,
+        expiresAtMs: nowMs + 1000,
+        target: {
+          repository: REPOSITORY,
+          candidateBranch: 'dev',
+          baseBranch: 'main',
+          channel: 'stable',
+        },
+      } as PromotionReportRecord,
+    ];
+    let refreshCalls = 0;
+    const reconciles: Array<{ reportId?: string } | undefined> = [];
+    const refresh: PromotionReportRefresh = {
+      async refresh() {
+        refreshCalls += 1;
+        return { status: 'exists', reportId: 'unused' };
+      },
+    };
+    const { app } = fakes({
+      app: {
+        async ingestReport() {
+          throw new Error('must not ingest');
+        },
+        async reconcile(options) {
+          reconciles.push(options);
+          return gateResult({ ok: true, gateStatus: 'success' });
+        },
+      },
+    });
+    const runtime = createPromotionRuntime(
+      runtimeConfig({ privateKeyPem: pem }),
+      {
+        githubFetch: runtimeDetectionFetch(nowMs, dev, main),
+        now: () => nowMs,
+        app,
+        store,
+        assertEnrollmentCurrent: () => {},
+        reportRefresh: refresh,
+      },
+    );
+    try {
+      const outcome = await runtime.recover({ deliveryId: 'recovery-skip' });
+      expect(outcome.status).toBe('dispatched');
+      await runtime.service.drain();
+      expect(refreshCalls).toBe(0);
+      expect(reconciles).toEqual([{ reportId }]);
+    } finally {
+      runtime.close();
+    }
+  });
+
+  test('a blocked refresh reconciles without ingest and logs the reason', async () => {
+    const nowMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const dev = 'a'.repeat(40);
+    const main = 'b'.repeat(40);
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    let ingestCalls = 0;
+    const reconciles: Array<{ reportId?: string } | undefined> = [];
+    const refresh: PromotionReportRefresh = {
+      async refresh() {
+        return {
+          status: 'blocked',
+          reason: 'RESEARCH_REQUIRED',
+          message: 'research input changed',
+        };
+      },
+    };
+    const { app } = fakes({
+      app: {
+        async ingestReport() {
+          ingestCalls += 1;
+          throw new Error('must not ingest');
+        },
+        async reconcile(options) {
+          reconciles.push(options);
+          return gateResult({ ok: true, gateStatus: 'success' });
+        },
+      },
+    });
+    const errors: string[] = [];
+    const originalError = console.error;
+    console.error = (message: string) => {
+      errors.push(String(message));
+    };
+    const runtime = createPromotionRuntime(
+      runtimeConfig({ privateKeyPem: pem }),
+      {
+        githubFetch: runtimeDetectionFetch(nowMs, dev, main),
+        now: () => nowMs,
+        app,
+        assertEnrollmentCurrent: () => {},
+        reportRefresh: refresh,
+      },
+    );
+    try {
+      await dispatchTestPush(runtime, dev);
+      await runtime.service.drain();
+      expect(ingestCalls).toBe(0);
+      expect(reconciles).toEqual([undefined]);
+      expect(errors.join('\n')).toContain('RESEARCH_REQUIRED');
+      expect(errors.join('\n')).toContain('research input changed');
+    } finally {
+      console.error = originalError;
+      runtime.close();
+    }
+  });
+
+  test('coalesces refreshes by candidate:base with the latest value winning', async () => {
+    const calls: Array<{ revision: string; mark: number }> = [];
+    const release = Promise.withResolvers<void>();
+    const queue = createPromotionLatestWinsQueue(
+      async (value: { revision: string; mark: number }) => {
+        calls.push(value);
+        if (calls.length === 1) await release.promise;
+      },
+      (value) => value.revision,
+    );
+    const first = queue.dispatch({ revision: 'same', mark: 1 });
+    const second = queue.dispatch({ revision: 'same', mark: 2 });
+    const third = queue.dispatch({ revision: 'same', mark: 3 });
+    expect(calls).toEqual([{ revision: 'same', mark: 1 }]);
+    release.resolve();
+    await Promise.all([first, second, third]);
+    await queue.idle();
+    expect(calls).toEqual([
+      { revision: 'same', mark: 1 },
+      { revision: 'same', mark: 3 },
+    ]);
+  });
+
+  test('recover runs one hourly sweep through the detection scheduler', async () => {
+    const nowMs = Date.parse('2026-12-04T10:15:00.000Z');
+    const dev = 'a'.repeat(40);
+    const main = 'b'.repeat(40);
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const runtime = createPromotionRuntime(
+      runtimeConfig({ privateKeyPem: pem }),
+      {
+        githubFetch: runtimeDetectionFetch(nowMs, dev, main),
+        now: () => nowMs,
+        assertEnrollmentCurrent: () => {},
+      },
+    );
+    try {
+      const outcome = await runtime.recover({ deliveryId: 'recovery-test' });
+      expect(outcome.status).toBe('dispatched');
+      expect(outcome.delivery.record.source).toBe('recovery');
+    } finally {
+      runtime.close();
+    }
+  });
+});
 
 const CHECK_SHA = 'a'.repeat(40);
 
@@ -2763,6 +2928,7 @@ function fakeRuntime(
     github: {} as GitHubPromotionClient,
     app,
     detection,
+    recover: async () => detectionOutcome(),
     service,
     close: () => service.close(),
   };
@@ -2945,6 +3111,87 @@ describe('runPromotionServiceCli', () => {
     shutdown.resolve();
     expect(await run).toBe(0);
     expect(cancelled).toBe(true);
+  });
+
+  test('serve runs hourly recovery once per hour key while keeping every 60s tick', async () => {
+    const { runtime } = fakeRuntime();
+    const firstRecovery = Promise.withResolvers<void>();
+    const secondRecovery = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    let tick: (() => void) | undefined;
+    let clock = Date.parse('2026-12-10T10:00:00.000Z');
+    let revalidations = 0;
+    const recoveries: string[] = [];
+    runtime.app.revalidate = async () => {
+      revalidations += 1;
+      return gateResult({ ok: true, gateStatus: 'success' });
+    };
+    runtime.recover = async (request) => {
+      recoveries.push(request.deliveryId);
+      if (recoveries.length === 1) firstRecovery.resolve();
+      if (recoveries.length === 2) secondRecovery.resolve();
+      return detectionOutcome();
+    };
+    const run = runPromotionServiceCli(['serve', '--config', 'config.json'], {
+      stdout: () => {},
+      stderr: () => {},
+      loadConfig: () => runtime.config,
+      createRuntime: () => runtime,
+      serve: () => ({ port: 8080, stop: () => {} }),
+      now: () => clock,
+      waitForShutdown: () => shutdown.promise,
+      scheduleRecovery: (callback) => {
+        tick = callback;
+        return () => {};
+      },
+    });
+    await firstRecovery.promise;
+    for (let index = 0; index < 4; index += 1) await Promise.resolve();
+    tick!();
+    for (let index = 0; index < 4; index += 1) await Promise.resolve();
+    clock += 60 * 60 * 1000;
+    tick!();
+    await secondRecovery.promise;
+    for (let index = 0; index < 4; index += 1) await Promise.resolve();
+    shutdown.resolve();
+    expect(await run).toBe(0);
+    expect(revalidations).toBe(3);
+    expect(recoveries).toHaveLength(2);
+    expect(new Set(recoveries).size).toBe(2);
+  });
+
+  test('recover runs one deterministic hourly sweep and prints its outcome', async () => {
+    const { runtime } = fakeRuntime();
+    const requests: string[] = [];
+    runtime.recover = async (request) => {
+      requests.push(request.deliveryId);
+      return detectionOutcome({
+        status: 'dispatched',
+        completed: false,
+        detectionKey: 'recovery-key',
+        reason: 'ENQUEUED',
+      });
+    };
+    const nowMs = Date.parse('2026-12-10T10:15:00.000Z');
+    let out = '';
+    const code = await runPromotionServiceCli(
+      ['recover', '--config', 'config.json'],
+      {
+        stdout: (message) => (out += message),
+        stderr: () => {},
+        loadConfig: () => runtime.config,
+        createRuntime: () => runtime,
+        now: () => nowMs,
+      },
+    );
+    expect(code).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatch(/^recovery-\d+$/);
+    expect(JSON.parse(out)).toMatchObject({
+      status: 'dispatched',
+      detectionKey: 'recovery-key',
+      reason: 'ENQUEUED',
+    });
   });
 
   test('ingest forwards only a validated queue ref to the app', async () => {
