@@ -25,8 +25,8 @@ afterEach(() => {
 function slug(version: string): string {
   return version
     .toLowerCase()
-    .replace(/[^a-z0-9.]+/g, '~')
-    .replace(/\./g, '-')
+    .replace(/[^a-z0-9._~-]/g, '-')
+    .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '');
 }
 
@@ -410,7 +410,7 @@ describe('deterministic discovery', () => {
     expect(task.identity.reviewType).toBe('observation');
     const docInputs = task.inputs.filter(
       (input) =>
-        input.path === 'insights/apps/com.example.app/1-0-0/observations.json',
+        input.path === 'insights/apps/com.example.app/1.0.0/observations.json',
     );
     expect(docInputs.some((input) => input.revision === base)).toBe(true);
     expect(docInputs.some((input) => input.revision === head)).toBe(true);

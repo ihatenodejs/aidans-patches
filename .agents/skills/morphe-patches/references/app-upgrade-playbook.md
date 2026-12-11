@@ -14,6 +14,16 @@ This reference provides the step-by-step protocol for upgrading supported target
    - If an obfuscated class or method has moved, locate the new symbol and update the patch. If it cannot be located with evidence, stop; do not guess.
 3. **Clean Workspace Rule**:
    - Do not manually unpack APKs into random directories. Use `apk-lab analyze` and `apk-lab check` inside managed `.apk-lab/` workspaces.
+4. **Discover stale research before editing**:
+   - Run `bun run insights:discover --write` and `bun run insights:plan` before changing patch anchors or compatibility metadata. A target reported `missing`, `stale` or `unresolved` is pending work with an explicit reason; it is not silently skipped and it is not satisfied by copying an older record.
+   - Read `skill://privacy-insights` for the research taxonomy, evidence, backfill, coverage, verification and review-engine rules. Do not duplicate or improvise those contracts here.
+5. **Exact evidence, no copying, no weakened checks**:
+   - Record evidence for the exact package, version, variant and artifact bytes being upgraded. A prior version's static report, observation or digest cannot be reused for a different version or variant.
+   - Never weaken a schema, fingerprint, evidence or compatibility check to make an upgrade pass. If the required evidence cannot be obtained, stop that claim and report the uncertainty.
+   - A `no-impact` review is an evidence-backed judgement that a source change does not affect a claim, recorded and independently reviewed. It is not a bypass and does not authorize omitting research, observations or checks.
+6. **Validation and commit requirements**:
+   - Update version-specific observations and coverage in `insights/` when the upgrade changes what the app contains or what a patch configuration targets; retain historical records and append corrections rather than rewriting them.
+   - Run `bun run insights:check` before committing. The review engine only proposes research documents; publication requires explicit operator action, never an automatic commit, merge or release.
 
 ---
 
@@ -25,7 +35,7 @@ graph TD
     P2 --> P3[Phase 3: Patch Remapping]
     P3 --> P4[Phase 4: Compatibility Bump]
     P4 --> P5[Phase 5: Matrix Build & Verification]
-    P5 --> P6[Phase 6: Docs & Conventional Commit]
+    P5 --> P6[Phase 6: Research, Docs & Commit]
 ```
 
 ### Phase 1: Diff & Failure Baseline
@@ -47,9 +57,15 @@ cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-la
   --package com.example.app \
   --all \
   --force
+
+# 3. Capture static research evidence for the exact new artifact. Findings are
+# candidate matches unless the implementation is registered; nothing here runs
+# the app or observes traffic.
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights scan \
+  path/to/new-version.apkm --json /tmp/insights-scan.json
 ```
 
-Review the failure log from `--force`. Note which specific classes, methods, Hermes function offsets, or native offsets failed to resolve.
+Review the failure log from `--force`. Note which specific classes, methods, Hermes function offsets, or native offsets failed to resolve. Also compare the scan with the currently recorded research: a changed set of candidate or reviewed-static matches is version-specific evidence to investigate, not proof that traffic or behavior changed.
 
 ### Phase 2: Targeted Bytecode Analysis & De-obfuscation
 
@@ -62,6 +78,7 @@ When an obfuscated class (e.g. `LA6/c0;`) is renamed to `LB2/d1;`:
    ```
 
    The command prints the managed workspace path; search that workspace rather than unpacking elsewhere.
+
 2. **Symbol Mapping via Anchors**:
    Search string literals across all DEX files, then inspect candidate classes/methods surgically:
 
@@ -84,6 +101,7 @@ When an obfuscated class (e.g. `LA6/c0;`) is renamed to `LB2/d1;`:
    ```
 
    `inspect-code` requires `--class`; it has no free-text `--symbol` search. Use `apk-lab strings` or `rg` over the managed Smali workspace for literal discovery.
+
 3. **Call-Graph & Cross-Reference Mapping**:
    If string constants are missing, inspect callers of known unchanged Android SDK classes (e.g. `Landroid/app/Activity;`, `Landroid/content/SharedPreferences;`) or interface implementations.
 
@@ -138,17 +156,35 @@ cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-la
   --mpp patches/build/libs/patches-<version>.mpp \
   --package com.example.app \
   --all
+
+# 3. Record target-scoped static evidence, then verify it against the artifact bytes.
+# The output directory is the operator-configured review-engine evidence directory;
+# raw artifacts and extracted bytes never enter Git.
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights evidence \
+  path/to/new-version.apkm \
+  --target <target-id> \
+  --package com.example.app \
+  --version <version-name> \
+  --variant <split-or-container> \
+  --json <evidence-dir>/com.example.app/<version-name>.json
+
+cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- insights verify \
+  <evidence-dir>/com.example.app/<version-name>.json \
+  --artifact path/to/new-version.apkm
+
+# 4. Validate the research dataset after updating observations or coverage.
+bun run insights:check
 ```
 
 `apk-lab check` generates one default case per selected patch plus one independent inversion per boolean option. It does not test every combination of multiple options and does not exercise string/int options unless supplied. Cases run concurrently by default; if a case fails with an archive-level error such as `Failed to find end record`, rerun that case alone and/or with `-j 1` before treating it as a patch regression.
 
-| Stage | Establishes | Does not establish |
-|---|---|---|
-| `:patches:compileKotlin` / `compileReleaseJavaWithJavac` | Kotlin and Java sources compile together; extension ABI signatures are valid Java. | That injected Smali descriptors match Java methods; Smali is text inside Kotlin and is assembled later. |
-| `:patches:buildAndroid` | Bundle packaging and extension merge succeed. | That the patch applies to a real APK or that behavior is correct. |
-| `generatePatchesList` | Patch declarations instantiate and metadata is generated. | Any target compatibility or runtime behavior. |
-| `apk-lab check` | Patch application, identity, checksum, member delta, and extension-class inventory (see below). | Dalvik verifier semantics, reflection/linkage, native execution, UI, or feature behavior. |
-| `apk-lab deploy --launch` + `monitor` | The app installs, starts, and the exercised flow does not crash/ANR/spin on the tested device. | Untested devices, ABIs, app states, option combinations, or edge-case inputs. |
+| Stage                                                    | Establishes                                                                                     | Does not establish                                                                                      |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `:patches:compileKotlin` / `compileReleaseJavaWithJavac` | Kotlin and Java sources compile together; extension ABI signatures are valid Java.              | That injected Smali descriptors match Java methods; Smali is text inside Kotlin and is assembled later. |
+| `:patches:buildAndroid`                                  | Bundle packaging and extension merge succeed.                                                   | That the patch applies to a real APK or that behavior is correct.                                       |
+| `generatePatchesList`                                    | Patch declarations instantiate and metadata is generated.                                       | Any target compatibility or runtime behavior.                                                           |
+| `apk-lab check`                                          | Patch application, identity, checksum, member delta, and extension-class inventory (see below). | Dalvik verifier semantics, reflection/linkage, native execution, UI, or feature behavior.               |
+| `apk-lab deploy --launch` + `monitor`                    | The app installs, starts, and the exercised flow does not crash/ANR/spin on the tested device.  | Untested devices, ABIs, app states, option combinations, or edge-case inputs.                           |
 
 #### The Actual `apk-lab check` Gates
 
@@ -178,12 +214,18 @@ cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-la
 cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- monitor --package com.example.app
 ```
 
-### Phase 6: Documentation & Conventional Commit
+### Phase 6: Research, Documentation & Conventional Commit
 
-1. **Update App Docs**:
+1. **Update Research Records**:
+   - Add or correct version-specific observations under `insights/apps/<packageName>/<versionSlug>/observations.json` using the verified artifact evidence. Record scope, presence, party, provenance and uncertainty honestly; `not-detected-in-scope` is bounded to the examined surface.
+   - Update coverage or `coverage-candidates.json` only for the exact patch configuration and release facts that are established. Unresolved release or source bindings stay null as documentation-only candidates; they are not accepted coverage.
+   - Retain historical records. Correct by appending with `supersedes`; never reuse IDs, rewrite history, or copy a prior version's evidence. Coverage supersession uses the schema's one-time `supersededBy` link with its successor.
+   - Follow `skill://privacy-insights` for taxonomy, validation, backfill and review rules. The review engine proposes allowlisted documents only; accepting and publishing research requires explicit operator action.
+2. **Update App Docs**:
    - Update `docs/<app>/architecture.md` with any newly discovered obfuscation patterns or architecture changes.
    - Update `docs/<app>/patches.md` if any user-facing patch options or behaviors were modified.
-2. **Commit Message Format**:
+3. **Validate and Commit**:
+   - Run `bun run insights:check` (and the applicable build/check commands) before committing. Report any check that could not run and why.
    - Bumping supported target app versions **MUST** use type `bump(...)`.
    - **NEVER** use `fix` or `chore` for app version bumps.
    - Use the canonical app scope defined in `AGENTS.md` (e.g. `sezzle`, `sidelineswap`, `aftership`, `canvas-student`, `geocaching`, `fizz`, `365pay`, `adobe-scan`, `blackjack`, `navigate360-student`, `nhl`):
@@ -196,13 +238,15 @@ cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-la
 
 ## 3. Troubleshooting Common Upgrade Failures
 
-| Failure Symptom | Probable Cause | Correct Action |
-|---|---|---|
-| `PatchException: Could not find class ...` | ProGuard/R8 obfuscation rename | Use `apk-lab strings` for a literal or call-site anchor, then `apk-lab inspect-code --class ...` to confirm the new class. |
-| `PatchException: Method ... not found` | Method signature changed (e.g. parameter added) | Inspect overloads on the resolved class and compare exact parameter/return descriptors. |
-| Assembler/encoder rejects a register | Wrong instruction format (for example `v16` in a `22c` operand) | Use `apk-lab validate-smali`; move the value to a low register or use an appropriate `/from16` or `/range` form. |
-| Runtime `VerifyError` | Invalid types/flow or invalid emitted bytecode; a register-width mistake is one possible cause but not the only one | Reproduce on device, inspect the rejected method, validate the injected snippet, and compare against the original control flow. Do not assume `dexdump -c` would have caught it. |
-| `Checksum mismatch on Hermes bundle` | `editor.updateFooterHash()` missing | Call `editor.updateFooterHash()` before `bundleFile.writeBytes(...)`. |
-| Hermes byte mismatch / unexpected opcode | Wrong HBC version or reused offset/bytes from another release | Verify magic/version and function header; re-disassemble the exact bundle; stop if the layout is unsupported. |
-| `Member delta check failed (0 members modified)` | Patch skipped all instructions or the target was already in the patched state | Confirm the patch actually mutates a patchable member; re-check the vendor logic. |
-| Native bytes mismatch | Offset belongs to a different build/ABI | Re-derive from the exact `.so` with `llvm-objdump`; never overwrite `expected` with observed bytes to force a pass. |
+| Failure Symptom                                  | Probable Cause                                                                                                      | Correct Action                                                                                                                                                                   |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PatchException: Could not find class ...`       | ProGuard/R8 obfuscation rename                                                                                      | Use `apk-lab strings` for a literal or call-site anchor, then `apk-lab inspect-code --class ...` to confirm the new class.                                                       |
+| `PatchException: Method ... not found`           | Method signature changed (e.g. parameter added)                                                                     | Inspect overloads on the resolved class and compare exact parameter/return descriptors.                                                                                          |
+| Assembler/encoder rejects a register             | Wrong instruction format (for example `v16` in a `22c` operand)                                                     | Use `apk-lab validate-smali`; move the value to a low register or use an appropriate `/from16` or `/range` form.                                                                 |
+| Runtime `VerifyError`                            | Invalid types/flow or invalid emitted bytecode; a register-width mistake is one possible cause but not the only one | Reproduce on device, inspect the rejected method, validate the injected snippet, and compare against the original control flow. Do not assume `dexdump -c` would have caught it. |
+| `Checksum mismatch on Hermes bundle`             | `editor.updateFooterHash()` missing                                                                                 | Call `editor.updateFooterHash()` before `bundleFile.writeBytes(...)`.                                                                                                            |
+| Hermes byte mismatch / unexpected opcode         | Wrong HBC version or reused offset/bytes from another release                                                       | Verify magic/version and function header; re-disassemble the exact bundle; stop if the layout is unsupported.                                                                    |
+| `Member delta check failed (0 members modified)` | Patch skipped all instructions or the target was already in the patched state                                       | Confirm the patch actually mutates a patchable member; re-check the vendor logic.                                                                                                |
+| Native bytes mismatch                            | Offset belongs to a different build/ABI                                                                             | Re-derive from the exact `.so` with `llvm-objdump`; never overwrite `expected` with observed bytes to force a pass.                                                              |
+| `insights verify` digest/catalog mismatch        | Evidence was edited, a different artifact was inspected, or the catalog changed                                     | Re-inspect the exact original bytes and regenerate evidence; never patch the digest or copy another version's document.                                                          |
+| `insights:check` reports missing/stale research  | The new version lacks accepted observations or coverage                                                             | Record exact artifact evidence and append reviewed records; a no-impact argument needs its own evidence and independent review, not a skipped check.                             |

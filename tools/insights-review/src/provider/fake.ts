@@ -65,34 +65,22 @@ function defaultOutput(request: ProviderJobRequest): string {
     });
   }
 
-  if (evidenceId === null) {
-    // Without an indexed citation the honest reply is an explicit evidence
-    // request; an empty proposal set is not a valid research output.
-    return JSON.stringify({
-      kind: 'needs-more-evidence',
-      proposals: [],
-      evidenceIds: [],
-      requestedEvidence: ['evidence-index:any'],
-      uncertainty,
-      noImpactReason: null,
-      notes: 'deterministic fake reply: packet has no evidence',
-    });
-  }
-
   if (request.role === 'analyst') {
     return JSON.stringify({
       kind: 'coverage-proposal',
-      proposals: [
-        {
-          documentKind: 'coverage-candidate',
-          document: {
-            documentType: 'coverage-candidates',
-            schemaVersion: 1,
-            candidates: [{ id: 'cand-fake-001' }],
-          },
-          evidenceIds,
-        },
-      ],
+      proposals:
+        evidenceId === null
+          ? []
+          : [
+              {
+                documentKind: 'coverage-candidate',
+                document: {
+                  documentType: 'coverage-candidate',
+                  candidates: [],
+                },
+                evidenceIds,
+              },
+            ],
       evidenceIds,
       requestedEvidence: [],
       uncertainty,
@@ -103,17 +91,19 @@ function defaultOutput(request: ProviderJobRequest): string {
 
   return JSON.stringify({
     kind: 'observation-proposal',
-    proposals: [
-      {
-        documentKind: 'observations',
-        document: {
-          documentType: 'observations',
-          schemaVersion: 1,
-          observations: [{ id: 'obs-fake-001' }],
-        },
-        evidenceIds,
-      },
-    ],
+    proposals:
+      evidenceId === null
+        ? []
+        : [
+            {
+              documentKind: 'observations',
+              document: {
+                documentType: 'observations',
+                observations: [],
+              },
+              evidenceIds,
+            },
+          ],
     evidenceIds,
     requestedEvidence: [],
     uncertainty,

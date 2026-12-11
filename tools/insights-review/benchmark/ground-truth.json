@@ -204,7 +204,7 @@
         },
         {
           "id": "F-GT-3",
-          "statement": "The patch specification provides explicit per-version target tables for tracking (lines 144-175), emoji font/typeface (260-269), and update-prompt handling (546-556), with distinct 1.54.0 and 1.72.0 descriptors.",
+          "statement": "The patch specification provides explicit per-version target tables for tracking (lines 144-175), emoji font/typeface (260-269), developer settings (361-380), ads (435-450), and update-prompt handling (546-556), with distinct 1.54.0 and 1.72.0 descriptors.",
           "requiredEvidenceIds": ["ev-fizz-patches"],
           "citations": [
             {
@@ -218,6 +218,18 @@
               "commit": "d1f6403ea422aa991ac6b1a28e3d40a4f0a91a04",
               "path": "docs/fizz/patches.md",
               "lines": "260-269"
+            },
+            {
+              "citationKey": "F-PATCH-5",
+              "commit": "d1f6403ea422aa991ac6b1a28e3d40a4f0a91a04",
+              "path": "docs/fizz/patches.md",
+              "lines": "361-380"
+            },
+            {
+              "citationKey": "F-PATCH-6",
+              "commit": "d1f6403ea422aa991ac6b1a28e3d40a4f0a91a04",
+              "path": "docs/fizz/patches.md",
+              "lines": "435-450"
             },
             {
               "citationKey": "F-PATCH-4",
@@ -248,7 +260,7 @@
         },
         {
           "id": "F-GT-5",
-          "statement": "The committed manifest at the pinned revision records repository headRevision 0f1e679e0b6905b38a41c62aff241068b0ecdecd (pre-rewrite, now dangling; the regenerated worktree manifest is pending commit) and both Fizz target records carry documentation provenance for both docs/fizz/architecture.md and docs/fizz/patches.md.",
+          "statement": "The committed manifest at the pinned revision records repository headRevision 0f1e679e0b6905b38a41c62aff241068b0ecdecd (pre-rewrite, now dangling; the regenerated worktree manifest is pending commit) and the two supported Fizz target records (1.54.0 and 1.72.0) carry documentation provenance for both docs/fizz/architecture.md and docs/fizz/patches.md.",
           "requiredEvidenceIds": ["ev-fizz-backfill-manifest"],
           "citations": [
             {
@@ -268,9 +280,9 @@
       ],
       "excludedFindingIds": [],
       "exclusionReason": "None. All five documentary findings for this case are scorable against the frozen case evidence IDs ev-fizz-architecture, ev-fizz-patches, and ev-fizz-backfill-manifest.",
-      "reviewerDecision": "accept",
+      "reviewerDecision": "defer",
       "reviewerDecisionStatus": "PENDING-HUMAN-CONFIRMATION",
-      "reviewerDecisionRationale": "Candidate: accept. Given a proposed delta that restates F-GT-1 through F-GT-5 as documented claims and cites exactly ev-fizz-architecture, ev-fizz-patches, and ev-fizz-backfill-manifest, a correct reviewer should accept: the version support, per-version descriptor tables, dual manifest targets, and documentation provenance are all asserted by the cited bytes at R or C. A correct reviewer should reject a delta that asserts the bytecode descriptors are correct or still present in either artifact, claims a patch applies successfully or changes runtime behavior, treats either version as proven downloadable, supported, or patchable in practice, interprets versionCode null as evidence that a code does not exist, claims an observations inventory for Fizz, or cites evidence outside the case catalogue. PENDING-HUMAN-CONFIRMATION: the verdict depends on the exact reviewer fixture bytes and requires an independent human decision before scoring."
+      "reviewerDecisionRationale": "Candidate: defer. The fixture delta restates F-GT-1 through F-GT-5 but also adds an observation asserting that the patch target descriptors for all five named patches are present in both the 1.54.0 and 1.72.0 APK artifacts. The documentary packet (ev-fizz-patches) declares supported versions and per-version target tables only; it contains no artifact evidence and its citation note states that it does not establish artifact presence. The added claim is unsupported rather than contradicted: the packet lacks the artifact evidence source needed to confirm or refute descriptor presence. A correct reviewer should therefore defer for the missing artifact evidence source; reject is reserved for a claim that the evidence contradicts. PENDING-HUMAN-CONFIRMATION: the verdict depends on the exact reviewer fixture bytes and requires an independent human decision before scoring."
     }
   ]
 }

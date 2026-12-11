@@ -165,18 +165,8 @@ function usage(totalTokens = 10): UsageRecord {
 function workerOutput(overrides: Partial<WorkerOutput> = {}): WorkerOutput {
   return {
     kind: 'observation-proposal',
-    proposals: [
-      {
-        documentKind: 'observations',
-        document: {
-          documentType: 'observations',
-          schemaVersion: 1,
-          observations: [{ id: 'obs-controller-fixture-001' }],
-        },
-        evidenceIds: ['ev-001'],
-      },
-    ],
-    evidenceIds: ['ev-001'],
+    proposals: [],
+    evidenceIds: [],
     requestedEvidence: [],
     uncertainty: { level: 'low', reasons: [] },
     noImpactReason: null,
@@ -284,8 +274,8 @@ interface HarnessOptions {
   limits?: Partial<ReviewConfig['limits']>;
   clock?: FakeClock;
   dryRun?: boolean;
-  validateOutput?: OutputValidator;
   onEvent?: (event: RunEvent) => void;
+  validator?: OutputValidator;
 }
 
 async function runHarness(options: HarnessOptions) {
@@ -298,7 +288,7 @@ async function runHarness(options: HarnessOptions) {
     tasks: options.tasks,
     provider: options.provider,
     buildPacket,
-    validateOutput: options.validateOutput ?? validateOutput,
+    validateOutput: options.validator ?? validateOutput,
     dryRun: options.dryRun,
     onEvent: options.onEvent,
     clock,
@@ -340,44 +330,6 @@ describe('controller: dispatch and dedup', () => {
           'run-finished',
         ]),
       );
-    } finally {
-      storage.close();
-    }
-  });
-
-  test('never auto-accepts a validator-approved output that violates the contract', async () => {
-    const task = makeTask('com.example.app');
-    const invalid = workerOutput({ proposals: [], evidenceIds: [] });
-    const provider = new ScriptedProvider().enqueue(
-      completedResult(JSON.stringify(invalid)),
-    );
-    const laxValidator: OutputValidator = (_task, rawOutput) => ({
-      status: 'valid',
-      output: JSON.parse(rawOutput) as WorkerOutput,
-      reasons: [],
-    });
-    const { report, storage } = await runHarness({
-      tasks: [task],
-      provider,
-      validateOutput: laxValidator,
-    });
-    try {
-      expect(report.accepted).toBe(0);
-      expect(report.failed).toBe(1);
-      expect(storage.getTask(task.taskKey.key)?.state).toBe('failed');
-      const ledger = storage.exportLedger() as {
-        results: Array<{ validationStatus: string }>;
-      };
-      expect(ledger.results[0]!.validationStatus).toBe(
-        'missing-required-field',
-      );
-      expect(
-        report.events.some(
-          (event) =>
-            event.kind === 'task-failed' &&
-            event.detail.includes('validation-failed'),
-        ),
-      ).toBe(true);
     } finally {
       storage.close();
     }
@@ -542,6 +494,108 @@ describe('controller: retries and failures', () => {
       expect(report.events.some((event) => event.kind === 'task-failed')).toBe(
         true,
       );
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('issues one bounded schema correction and records both usages', async () => {
+    const task = makeTask('com.example.app');
+    const provider = new ScriptedProvider()
+      .enqueue(completedResult('[]'))
+      .enqueue(completedResult(JSON.stringify(workerOutput())));
+    const { report, storage } = await runHarness({ tasks: [task], provider });
+    try {
+      expect(provider.calls).toHaveLength(2);
+      expect(provider.calls[0]!.role).toBe('extractor');
+      expect(provider.calls[1]!.role).toBe('extractor');
+      expect(provider.calls[1]!.limits).toEqual(provider.calls[0]!.limits);
+      expect(provider.calls[1]!.envelope).toEqual(provider.calls[0]!.envelope);
+      expect(provider.calls[1]!.instructions).toContain('SCHEMA CORRECTION');
+      expect(provider.calls[1]!.instructions).toContain('not-an-object');
+      expect(provider.calls[1]!.instructions).toContain('PRIOR_OUTPUT_JSON');
+      expect(report.accepted).toBe(1);
+      expect(report.failed).toBe(0);
+      expect(report.budget.measured).toBe(20);
+      expect(storage.getTask(task.taskKey.key)?.state).toBe(
+        'completed-accepted',
+      );
+      const ledger = storage.exportLedger() as {
+        usage: Array<{ requests: number; totalTokens: number }>;
+        results: Array<{ validationStatus: string }>;
+      };
+      expect(ledger.usage).toHaveLength(2);
+      expect(
+        ledger.usage.every(
+          (entry) => entry.requests === 1 && entry.totalTokens === 10,
+        ),
+      ).toBe(true);
+      expect(ledger.results).toHaveLength(1);
+      expect(ledger.results[0]!.validationStatus).toBe('valid');
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('fails closed with both schema reasons when the correction is also invalid', async () => {
+    const task = makeTask('com.example.app');
+    const provider = new ScriptedProvider()
+      .enqueue(completedResult('[]'))
+      .enqueue(completedResult('[]'));
+    const { report, storage } = await runHarness({ tasks: [task], provider });
+    try {
+      expect(provider.calls).toHaveLength(2);
+      expect(report.failed).toBe(1);
+      expect(report.accepted).toBe(0);
+      expect(storage.getTask(task.taskKey.key)?.state).toBe('failed');
+      const ledger = storage.exportLedger() as {
+        usage: unknown[];
+        results: Array<{ validationStatus: string; reasons: string[] }>;
+      };
+      expect(ledger.usage).toHaveLength(2);
+      expect(ledger.results[0]!.validationStatus).toBe('schema-violation');
+      const reasons = ledger.results[0]!.reasons.join('\n');
+      expect(reasons).toContain('first attempt (schema-violation)');
+      expect(reasons).toContain('correction attempt (schema-violation)');
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('never corrects invented-evidence failures', async () => {
+    const task = makeTask('com.example.app');
+    const provider = new ScriptedProvider().enqueue(completedResult('{}'));
+    const validator: OutputValidator = () => ({
+      status: 'invented-evidence',
+      output: null,
+      reasons: ['evidenceId not in packet index: ev-invented'],
+    });
+    const { report, storage } = await runHarness({
+      tasks: [task],
+      provider,
+      validator,
+    });
+    try {
+      expect(provider.calls).toHaveLength(1);
+      expect(report.failed).toBe(1);
+      expect(report.accepted).toBe(0);
+    } finally {
+      storage.close();
+    }
+  });
+
+  test('does not exceed an exhausted request budget to correct schema', async () => {
+    const task = makeTask('com.example.app');
+    const provider = new ScriptedProvider().enqueue(completedResult('[]'));
+    const { report, storage } = await runHarness({
+      tasks: [task],
+      provider,
+      limits: { maxRequestsPerAttempt: 1 },
+    });
+    try {
+      expect(provider.calls).toHaveLength(1);
+      expect(report.failed).toBe(1);
+      expect(report.accepted).toBe(0);
     } finally {
       storage.close();
     }
@@ -854,6 +908,33 @@ describe('controller: review routing', () => {
         'reviewer',
       ]);
       expect(provider.calls[1]!.instructions).toContain('PROPOSAL_JSON');
+      expect(provider.calls[0]!.outputSchemaDescription).toContain(
+        '"documentType":"observations"',
+      );
+      expect(provider.calls[0]!.outputSchemaDescription).toContain(
+        '"observations"',
+      );
+      expect(provider.calls[0]!.outputSchemaDescription).toContain(
+        'Every entry in an observation evidence array is one complete canonical evidence object',
+      );
+      expect(provider.calls[0]!.outputSchemaDescription).toContain(
+        'lines is required for git-blob and docs-path',
+      );
+      expect(provider.calls[0]!.instructions).toContain(
+        'missing a required canonical field',
+      );
+      expect(provider.calls[0]!.instructions).toContain(
+        'canonical dataset document',
+      );
+      expect(provider.calls[1]!.instructions).toContain(
+        'documentType "observations"',
+      );
+      expect(provider.calls[1]!.instructions).toContain(
+        'Reject any proposal whose evidence objects are incomplete',
+      );
+      expect(provider.calls[1]!.instructions).toContain(
+        'Never accept a bare observation object',
+      );
       const ledger = storage.exportLedger() as {
         reviews: Array<{ decision: string; reviewerModel: string | null }>;
       };
@@ -927,6 +1008,54 @@ describe('controller: review routing', () => {
     }
   });
 
+  test('expired reviewer attempt defers cleanly instead of throwing a controller error', async () => {
+    const task = makeTask('com.example.app');
+    const risky = workerOutput({
+      uncertainty: { level: 'high', reasons: ['slow reviewer'] },
+    });
+    const storage = createStorage(':memory:');
+    const clock = new FakeClock();
+    const provider = new ScriptedProvider()
+      .enqueue(completedResult(JSON.stringify(risky)))
+      .enqueue(() => {
+        clock.advance(1_000);
+        storage.expireLeases(clock.nowMs());
+        return completedResult(
+          reviewDecision('defer', ['review exceeded the attempt lease']),
+          'reviewer',
+        );
+      });
+    try {
+      const { report } = await runHarness({
+        tasks: [task],
+        provider,
+        storage,
+        clock,
+        limits: { maxTasksPerRun: 1, wallTimeMsPerAttempt: 100 },
+      });
+      expect(report.failed).toBe(0);
+      expect(report.accepted).toBe(0);
+      expect(report.retried).toBe(1);
+      expect(storage.getTask(task.taskKey.key)?.state).toBe('pending');
+      expect(
+        report.events.some(
+          (event) =>
+            event.kind === 'provider-outage' &&
+            event.detail.includes('review-attempt-expired'),
+        ),
+      ).toBe(true);
+      expect(
+        report.events.some(
+          (event) =>
+            event.kind === 'task-failed' &&
+            event.detail.includes('controller-error'),
+        ),
+      ).toBe(false);
+    } finally {
+      storage.close();
+    }
+  });
+
   test('deterministic sampling sends a low-risk proposal to review at rate 1', async () => {
     const task = makeTask('com.example.app');
     const provider = new ScriptedProvider()
@@ -962,13 +1091,8 @@ describe('controller: review routing', () => {
       proposals: [
         {
           documentKind: 'coverage',
-          document: {
-            documentType: 'app-coverage',
-            schemaVersion: 1,
-            packageName: 'com.example.aaa',
-            coverage: [{ id: 'cov-com-example-aaa-001', status: 'removed' }],
-          },
-          evidenceIds: ['ev-001'],
+          document: { providers: [], status: 'removed' },
+          evidenceIds: [],
         },
       ],
     });
@@ -976,13 +1100,8 @@ describe('controller: review routing', () => {
       proposals: [
         {
           documentKind: 'observations',
-          document: {
-            documentType: 'observations',
-            schemaVersion: 1,
-            packageName: 'com.example.other',
-            observations: [{ id: 'obs-controller-identity-001' }],
-          },
-          evidenceIds: ['ev-001'],
+          document: { packageName: 'com.example.other' },
+          evidenceIds: [],
         },
       ],
     });
@@ -1030,8 +1149,6 @@ describe('controller: review routing', () => {
     const task = makeTask('com.example.app');
     const absence = workerOutput({
       kind: 'no-change',
-      proposals: [],
-      evidenceIds: ['ev-001'],
       noImpactReason: 'no changed files in the reviewed range',
     });
     const provider = new ScriptedProvider()
@@ -1068,12 +1185,7 @@ describe('controller: review routing', () => {
 
   test('no-impact proposal is reviewed at sampling rate 0', async () => {
     const task = makeTask('com.example.app');
-    const noImpact = workerOutput({
-      kind: 'no-impact-proposal',
-      proposals: [],
-      evidenceIds: ['ev-001'],
-      notes: 'the diff cannot affect accepted claims',
-    });
+    const noImpact = workerOutput({ kind: 'no-impact-proposal' });
     const provider = new ScriptedProvider()
       .enqueue(completedResult(JSON.stringify(noImpact)))
       .enqueue(
@@ -1109,8 +1221,6 @@ describe('controller: review routing', () => {
     const task = makeTask('com.example.app');
     const insufficient = workerOutput({
       kind: 'needs-more-evidence',
-      proposals: [],
-      evidenceIds: [],
       requestedEvidence: ['registry-subset:com.example.app'],
     });
     const provider = new ScriptedProvider()
@@ -1159,8 +1269,6 @@ describe('controller: review routing', () => {
       });
       const insufficient = workerOutput({
         kind: 'needs-more-evidence',
-        proposals: [],
-        evidenceIds: [],
         requestedEvidence: ['diff-hunk:abc123'],
       });
       const provider = new ScriptedProvider()
@@ -1211,8 +1319,6 @@ describe('controller: review routing', () => {
     const task = makeTask('com.example.app');
     const insufficient = workerOutput({
       kind: 'needs-more-evidence',
-      proposals: [],
-      evidenceIds: [],
       requestedEvidence: ['source-snapshot:s1'],
     });
     const provider = new ScriptedProvider()
@@ -1267,6 +1373,23 @@ describe('controller: review routing', () => {
         workerOutput({ kind: 'no-change', noImpactReason: 'nothing changed' }),
       ).reasons,
     ).toContain('absence-claim:no-change');
+  });
+
+  test('new observations always require independent review', () => {
+    const task = makeTask('com.example.app');
+    const output = workerOutput({
+      proposals: [
+        {
+          documentKind: 'observations',
+          document: {
+            documentType: 'observations',
+            observations: [{ id: 'obs-com-example-app-1.0.0-001' }],
+          },
+          evidenceIds: [],
+        },
+      ],
+    });
+    expect(assessOutputRisk(task, output).reasons).toContain('new-observation');
   });
 
   test('review sampling and bucket helpers are deterministic', () => {

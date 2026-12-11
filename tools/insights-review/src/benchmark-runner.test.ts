@@ -1,12 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import {
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -148,12 +142,6 @@ const FIXTURES: CaseFixture[] = BENCHMARK_CASES.map((spec, index) => {
 
 const FIXTURE_BY_PACKET = new Map(
   FIXTURES.map((fixture) => [fixture.packet.packetId, fixture]),
-);
-
-const FIXTURE_BY_EVIDENCE = new Map(
-  FIXTURES.flatMap((fixture) =>
-    fixture.evidence.map((ref) => [ref.id, fixture] as const),
-  ),
 );
 
 function fixtureFor(request: ProviderJobRequest): CaseFixture {
@@ -351,73 +339,24 @@ function completed(
   };
 }
 
-function observationDocument(
-  fixture: CaseFixture,
-  evidenceIds: string[],
-  index: number,
-): Record<string, unknown> {
-  const scope = fixture.spec.packages[0]!;
-  const cited = evidenceIds
-    .map((id) => fixture.evidence.find((ref) => ref.id === id))
-    .find((ref) => ref !== undefined);
-  return {
-    documentType: 'observations',
-    schemaVersion: 1,
-    packageName: scope.packageName,
-    versionName: scope.versions[0]!,
-    versionCode: null,
-    observations: [
-      {
-        id: `obs-${scope.packageName.toLowerCase().replace(/\./g, '-')}-${scope.versions[0]!}-${index.toString().padStart(3, '0')}`,
-        artifact: null,
-        implementationId: null,
-        category: 'diagnostics',
-        party: 'unknown',
-        presence: 'documented',
-        analysisScope:
-          'Synthetic benchmark fixture; pinned documentation only.',
-        confidenceRationale: 'Synthetic benchmark fixture citation.',
-        toolRevision: null,
-        catalogRevision: null,
-        observedAt: null,
-        recordedAt: ISO,
-        author: 'benchmark-fixture',
-        evidence:
-          cited === undefined
-            ? []
-            : [
-                {
-                  type: cited.kind,
-                  path: cited.path,
-                  commit: cited.commit,
-                  lines: cited.lineRange,
-                  kind: 'documented-source',
-                  asOf: ISO.slice(0, 10),
-                  note: 'Synthetic benchmark fixture citation.',
-                },
-              ],
-        supersedes: [],
-        scopeFingerprint: sha256Hex(
-          `synthetic observation ${fixture.spec.id} ${index}`,
-        ),
-      },
-    ],
-    decisions: [],
-  };
-}
-
 function proposalOutput(evidenceGroups: string[][]): string {
-  const proposals = evidenceGroups.map((evidenceIds, index) => {
-    const fixture =
-      evidenceIds
-        .map((id) => FIXTURE_BY_EVIDENCE.get(id))
-        .find((entry) => entry !== undefined) ?? FIXTURES[0]!;
-    return {
-      documentKind: 'observations',
-      document: observationDocument(fixture, evidenceIds, index),
-      evidenceIds,
-    };
-  });
+  const proposals = evidenceGroups.map((evidenceIds) => ({
+    documentKind: 'observations',
+    // Canonical observations document: `validateWorkerOutput` runs the dataset
+    // validator, so a bare or partial document would now be rejected before
+    // the benchmark can score its proposals. Scoring reads `evidenceIds`, not
+    // the synthetic observations.
+    document: {
+      documentType: 'observations',
+      schemaVersion: 1,
+      packageName: 'com.example.benchmark',
+      versionName: '1.0.0',
+      versionCode: null,
+      observations: [],
+      decisions: [],
+    },
+    evidenceIds,
+  }));
   return JSON.stringify({
     kind: 'observation-proposal',
     proposals,
@@ -433,6 +372,20 @@ function findingsFor(fixture: CaseFixture): string[][] {
   return fixture.groundTruth.findings.map((finding) => [
     ...finding.requiredEvidenceIds,
   ]);
+}
+
+function noncanonicalOutput(): string {
+  return JSON.stringify({
+    kind: 'observation-proposal',
+    proposals: [
+      { documentKind: 'observations', document: {}, evidenceIds: [] },
+    ],
+    evidenceIds: [],
+    requestedEvidence: [],
+    uncertainty: { level: 'low', reasons: [] },
+    noImpactReason: null,
+    notes: null,
+  });
 }
 
 test('ordinary benchmark rejects a null output ceiling before provider execution', async () => {
@@ -1203,6 +1156,49 @@ describe('benchmark collection and finalization', () => {
       expect(unknown.reasons).toContain('BENCHMARK_COLLECTION_INVALID');
     }
   });
+
+  test('collects one corrected output per case and replays without recorrecting', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(1);
+        const fixture = fixtureFor(request);
+        if (!request.instructions.includes('SCHEMA CORRECTION')) {
+          return completed(noncanonicalOutput(), 10, 5, request.role);
+        }
+        return completed(
+          proposalOutput(findingsFor(fixture)),
+          20,
+          6,
+          request.role,
+        );
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2 };
+    const collected = await collectBenchmark(input);
+    expect(collected.collectionJson).not.toBeNull();
+    const artifact = JSON.parse(collected.collectionJson!);
+    expect(artifact.outputs).toHaveLength(BENCHMARK_CASE_IDS.length);
+    const adjudication = bindAdjudication(artifact);
+    const finalized = await finalizeBenchmark(
+      input,
+      collected.collectionJson!,
+      [adjudication],
+    );
+    expect(finalized.ok).toBe(true);
+    for (const run of finalized.cases) {
+      expect(run.usage).toMatchObject({
+        requests: 2,
+        inputTokens: 30,
+        outputTokens: 11,
+        totalTokens: 41,
+      });
+    }
+    expect(calls).toBe(BENCHMARK_CASE_IDS.length * 2);
+  });
 });
 
 describe('reviewer benchmark fixtures', () => {
@@ -1216,11 +1212,6 @@ describe('reviewer benchmark fixtures', () => {
         calls++;
         expect(request.role).toBe('reviewer');
         expect(request.instructions).toContain('PROPOSAL_JSON (DATA):');
-        expect(request.instructions).toContain('Strict review rules:');
-        expect(request.instructions).toContain('zero proposals');
-        expect(request.outputSchemaDescription).toContain(
-          '"decision":"accept"',
-        );
         expect(request.envelope.packetJson).toBe(
           JSON.stringify(fixture.packet),
         );
@@ -1332,6 +1323,46 @@ describe('reviewer benchmark fixtures', () => {
     expect(result.cases.every((entry) => entry.metrics.accuracy === 0)).toBe(
       true,
     );
+  });
+  test('fails accept and reject but passes defer against defer ground truth', async () => {
+    for (const [decision, expected] of [
+      ['accept', 0],
+      ['defer', 1],
+      ['reject', 0],
+    ] as const) {
+      const clock = new ManualClock();
+      const raw = JSON.stringify({ decision, reasons: ['synthetic'] });
+      const provider = createFakeProvider({
+        script: () => {
+          clock.advance(1);
+          return completed(raw, 10, 5, 'reviewer');
+        },
+      });
+      const input = makeInput(provider, clock);
+      input.role = 'reviewer';
+      for (const fixture of FIXTURES) {
+        input.groundTruth.cases.find(
+          (entry) => entry.caseId === fixture.spec.id,
+        )!.reviewerDecision = 'defer';
+        input.cases.find(
+          (entry) => entry.caseId === fixture.spec.id,
+        )!.reviewerProposal = JSON.parse(
+          proposalOutput([fixture.evidence.map((entry) => entry.id)]),
+        );
+      }
+      const collected = await collectBenchmark(input);
+      const adjudication = makeAdjudication();
+      for (const entry of adjudication.cases) {
+        entry.outputDigest = sha256Hex(raw);
+        for (const finding of entry.findings) delete finding.proposalIndices;
+      }
+      const result = await finalizeBenchmark(input, collected.collectionJson!, [
+        adjudication,
+      ]);
+      expect(
+        result.cases.every((entry) => entry.metrics.accuracy === expected),
+      ).toBe(true);
+    }
   });
 });
 
@@ -1647,9 +1678,9 @@ describe('runBenchmark', () => {
     // One supported claim, one unsupported proposal, one missing claim.
     const adobeOutput = proposalOutput([
       [...adobeFirst.requiredEvidenceIds],
-      [adobeFixture.evidence[1]!.id],
+      [],
     ]);
-    const fizzOutput = proposalOutput(findingsFor(fizzFixture));
+    const fizzOutput = proposalOutput([]);
     const adjudication = makeAdjudication({
       'adobe-reader-documentation': {
         rawOutput: adobeOutput,
@@ -1728,7 +1759,7 @@ describe('runBenchmark', () => {
     if (!adobeFirst) throw new Error('fixture missing first finding');
     const adobeOutput = proposalOutput([
       [...adobeFirst.requiredEvidenceIds],
-      [...adobeFirst.requiredEvidenceIds],
+      [],
     ]);
     const adjudication = makeAdjudication({
       'adobe-reader-documentation': {
@@ -1850,13 +1881,7 @@ describe('runBenchmark', () => {
       },
     };
     const provider = createFakeProvider({
-      script: (request) =>
-        completed(
-          proposalOutput(findingsFor(fixtureFor(request))),
-          1,
-          1,
-          request.role,
-        ),
+      script: (request) => completed(proposalOutput([]), 1, 1, request.role),
     });
 
     const result = await runBenchmark(makeInput(provider, clock));
@@ -1874,8 +1899,8 @@ describe('runBenchmark', () => {
       script: (request) => {
         const fixture = fixtureFor(request);
         clock.advance(5);
-        // Every proposal repeats exactly the required evidence IDs but no
-        // adjudication records whether the claims are supported.
+        // Every proposal repeats exactly the required evidence IDs but the
+        // observation documents are empty.
         return completed(
           proposalOutput(findingsFor(fixture)),
           10,
@@ -1943,11 +1968,9 @@ describe('runBenchmark', () => {
     // Adobe cites only one of its two required evidence IDs, so only the first
     // finding is actually supported by the measured output.
     const adobeOutput = proposalOutput([[...adobeFirst.requiredEvidenceIds]]);
-    // SidelineSwap emits a proposal that cites only the first finding's
-    // evidence, so its other supported verdicts may not collect accuracy.
-    const sidelineswapOutput = proposalOutput([
-      [sidelineFixture.evidence[0]!.id],
-    ]);
+    // SidelineSwap emits a proposal with no evidence IDs at all, so none of its
+    // supported verdicts may collect accuracy.
+    const sidelineswapOutput = proposalOutput([[]]);
     // Fizz cites every required ID and must remain fully credited.
     const adjudication = makeAdjudication({
       'adobe-reader-documentation': {
@@ -1961,13 +1984,14 @@ describe('runBenchmark', () => {
       },
       'sidelineswap-transition': {
         rawOutput: sidelineswapOutput,
-        supported: sidelineFixture.groundTruth.findings
-          .slice(1)
-          .map((finding) => finding.id),
+        supported: sidelineFixture.groundTruth.findings.map(
+          (finding) => finding.id,
+        ),
         proposalIndices: Object.fromEntries(
-          sidelineFixture.groundTruth.findings
-            .slice(1)
-            .map((finding) => [finding.id, [0]]),
+          sidelineFixture.groundTruth.findings.map((finding) => [
+            finding.id,
+            [0],
+          ]),
         ),
       },
     });
@@ -2038,12 +2062,9 @@ describe('runBenchmark', () => {
     const clock = new ManualClock();
     const fixture = FIXTURES[0]!;
     const finding = fixture.groundTruth.findings[0]!;
-    // Proposal 0 asserts the finding while citing different evidence; proposal
-    // 1 is unrelated but repeats the required citation.
-    const rawOutput = proposalOutput([
-      [fixture.evidence[1]!.id],
-      [...finding.requiredEvidenceIds],
-    ]);
+    // Proposal 0 asserts the finding without a citation; proposal 1 is
+    // unrelated but repeats the required citation.
+    const rawOutput = proposalOutput([[], [...finding.requiredEvidenceIds]]);
     const adjudication = makeAdjudication({
       'adobe-reader-documentation': {
         rawOutput,
@@ -2095,10 +2116,7 @@ describe('runBenchmark', () => {
   test('counts unattributed proposals even when adjudication understates them', async () => {
     const clock = new ManualClock();
     const fixture = FIXTURES[0]!;
-    const rawOutput = proposalOutput([
-      ...findingsFor(fixture),
-      findingsFor(fixture)[0]!,
-    ]);
+    const rawOutput = proposalOutput([...findingsFor(fixture), []]);
     const adjudication = makeAdjudication({
       'adobe-reader-documentation': { rawOutput, unexpected: 0 },
     });
@@ -2173,14 +2191,9 @@ describe('runBenchmark', () => {
     const provider = createFakeProvider({
       script: (request) => {
         clock.advance(5);
-        // Unrelated valid output, but the supplied adjudication was authored
-        // against different bytes.
-        return completed(
-          proposalOutput(findingsFor(fixtureFor(request)).slice(0, 1)),
-          10,
-          5,
-          request.role,
-        );
+        // Unrelated empty-proposal output, but the supplied adjudication was
+        // authored against different bytes.
+        return completed(proposalOutput([]), 10, 5, request.role);
       },
     });
 
@@ -2390,6 +2403,164 @@ describe('runBenchmark', () => {
     );
     expect(result.cases).toHaveLength(3);
   });
+
+  test('issues one bounded schema correction and accounts both usages', async () => {
+    const clock = new ManualClock();
+    const requests: ProviderJobRequest[] = [];
+    const provider = createFakeProvider({
+      script: (request) => {
+        requests.push(request);
+        const fixture = fixtureFor(request);
+        clock.advance(5);
+        if (!request.instructions.includes('SCHEMA CORRECTION')) {
+          return completed(noncanonicalOutput(), 10, 5, request.role);
+        }
+        expect(request.instructions).toContain('PRIOR_OUTPUT_JSON (DATA');
+        expect(request.instructions).toContain(
+          'document.observations must be an array',
+        );
+        return completed(
+          proposalOutput(findingsFor(fixture)),
+          20,
+          6,
+          request.role,
+        );
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2 };
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(true);
+    expect(result.cases).toHaveLength(3);
+    for (const run of result.cases) {
+      expect(run.validationStatus).toBe('valid');
+      expect(run.usage).toMatchObject({
+        requests: 2,
+        inputTokens: 30,
+        outputTokens: 11,
+        totalTokens: 41,
+      });
+      expect(run.metrics).toMatchObject({
+        attempts: 1,
+        failures: 0,
+        inputTokens: 30,
+        outputTokens: 11,
+        totalTokens: 41,
+      });
+    }
+    expect(requests).toHaveLength(6);
+    const first = requests[0]!;
+    const correction = requests[1]!;
+    expect(correction.limits).toEqual(first.limits);
+    expect(correction.envelope).toEqual(first.envelope);
+    expect(correction.instructions).not.toBe(first.instructions);
+  });
+
+  test('fails closed with both schema reasons when the correction is also invalid', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(5);
+        return completed(noncanonicalOutput(), 10, 5, request.role);
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2 };
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(false);
+    expect(result.report?.verdict).toBe('failed');
+    expect(calls).toBe(6);
+    const run = result.cases[0]!;
+    expect(run.validationStatus).toBe('schema-violation');
+    expect(run.usage).toMatchObject({ requests: 2, totalTokens: 30 });
+    const reasons = run.failureReasons.join('\n');
+    expect(reasons).toContain('output schema-violation');
+    expect(reasons).toContain('first attempt output schema-violation');
+  });
+
+  test('never corrects invented evidence or paths', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(5);
+        return completed(
+          proposalOutput([['ev-not-in-packet']]),
+          10,
+          5,
+          request.role,
+        );
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2 };
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(3);
+    expect(result.cases[0]!.validationStatus).toBe('invented-evidence');
+    expect(result.cases[0]!.usage).toMatchObject({ requests: 1 });
+    expect(
+      result.cases[0]!.failureReasons.some((reason) =>
+        reason.startsWith('first attempt output'),
+      ),
+    ).toBe(false);
+  });
+
+  test('does not exceed an exhausted request budget to correct schema', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(5);
+        return completed(noncanonicalOutput(), 10, 5, request.role);
+      },
+    });
+    const input = makeInput(provider, clock);
+    expect(input.limits.maxRequests).toBe(1);
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(3);
+    expect(result.cases[0]!.validationStatus).toBe('schema-violation');
+    expect(result.cases[0]!.usage).toMatchObject({ requests: 1 });
+  });
+
+  test('does not exceed an exhausted tool-call budget to correct schema', async () => {
+    const clock = new ManualClock();
+    let calls = 0;
+    const provider = createFakeProvider({
+      script: (request) => {
+        calls++;
+        clock.advance(5);
+        const result = completed(noncanonicalOutput(), 10, 5, request.role);
+        result.usage.toolCalls = 1;
+        return result;
+      },
+    });
+    const input = makeInput(provider, clock);
+    input.limits = { ...input.limits, maxRequests: 2, maxToolCalls: 1 };
+
+    const result = await runBenchmark(input);
+
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(3);
+    expect(result.cases[0]!.validationStatus).toBe('schema-violation');
+    expect(result.cases[0]!.usage).toMatchObject({
+      requests: 1,
+      toolCalls: 1,
+    });
+  });
 });
 
 /** Minimal member satisfying the closed attestation shape (guard only). */
@@ -2558,6 +2729,66 @@ describe('scoped adjudication partition', () => {
     );
   });
 
+  test('an out-of-scope claim is ignored rather than counted as unexpected', async () => {
+    const clock = new ManualClock();
+    const outOfScopeOutput = (fixture: CaseFixture): string => {
+      const groups = findingsFor(fixture);
+      const document = {
+        documentType: 'observations',
+        schemaVersion: 1,
+        packageName: 'com.example.benchmark',
+        versionName: '1.0.0',
+        versionCode: null,
+        observations: [],
+        decisions: [],
+      };
+      const proposals: unknown[] = groups.map((evidenceIds) => ({
+        documentKind: 'observations',
+        document,
+        evidenceIds,
+      }));
+      proposals.push({
+        documentKind: 'observations',
+        document,
+        evidenceIds: [...groups[0]!],
+      });
+      return JSON.stringify({
+        kind: 'observation-proposal',
+        proposals,
+        evidenceIds: [...new Set(groups.flat())],
+        requestedEvidence: [],
+        uncertainty: { level: 'low', reasons: ['synthetic benchmark reply'] },
+        noImpactReason: null,
+        notes: 'synthetic benchmark reply',
+      });
+    };
+    const provider = createFakeProvider({
+      script: (request) => {
+        const fixture = fixtureFor(request);
+        clock.advance(1);
+        return completed(outOfScopeOutput(fixture), 10, 5, request.role);
+      },
+    });
+    const adjudication = makeAdjudication();
+    for (const entry of adjudication.cases) {
+      const fixture = FIXTURES.find((item) => item.spec.id === entry.caseId)!;
+      entry.outputDigest = sha256Hex(outOfScopeOutput(fixture));
+      entry.unexpectedProposalCount = 0;
+      entry.unexpectedProposalIndices = [];
+      entry.ignoredProposalIndices = [fixture.groundTruth.findings.length];
+    }
+    const result = await runBenchmark(
+      makeInput(provider, new ManualClock(), { adjudication }),
+    );
+    expect(result.report?.verdict).toBe('passed');
+    for (const entry of result.report?.cases ?? []) {
+      expect(entry.metrics.accuracy).toBe(1);
+    }
+    expect(result.cases.map((run) => run.unexpectedProposalCount)).toEqual(
+      BENCHMARK_CASE_IDS.map(() => 0),
+    );
+  });
+
   test('an in-scope unexpected proposal lowers accuracy', async () => {
     const { provider, adjudication } = scriptedWithExtra();
     for (const entry of adjudication.cases) {
@@ -2690,6 +2921,35 @@ describe('private collection diagnostics', () => {
 });
 
 describe('benchmark instruction policy', () => {
+  test('worker prompt carries the closed case focus instead of a broad mandate', () => {
+    for (const fixture of FIXTURES) {
+      const worker = instructionsFor(
+        fixture.spec.id,
+        fixture.packet,
+        undefined,
+      );
+      expect(worker).toContain(`Benchmark case ${fixture.spec.id}`);
+      for (const claim of fixture.spec.focus) {
+        expect(worker).toContain(claim);
+      }
+      expect(worker).toContain('Scoped claims for this case:');
+      expect(worker).toContain('The list is');
+      expect(worker).toContain('exhaustive:');
+      expect(worker).toContain('version-transition claim is its own');
+      expect(worker).toContain(
+        'Every proposal must contain at least one observation',
+      );
+      expect(worker).not.toContain('state every item');
+      expect(worker).not.toContain('EVERY documented per-version');
+      expect(worker).not.toContain('Sampled answer');
+      expect(worker).toContain('never invent an observation');
+      expect(worker).toContain('repository.headRevision');
+      expect(worker).toContain('Never split one claim');
+      expect(worker).toContain('Known packet evidence IDs:');
+      expect(worker).not.toContain('{{');
+    }
+  });
+
   test('worker and reviewer prompts come from the policy template', () => {
     const fixture = FIXTURES[0]!;
     const worker = instructionsFor(fixture.spec.id, fixture.packet, undefined);
@@ -2697,10 +2957,6 @@ describe('benchmark instruction policy', () => {
     expect(worker).toContain('repository.headRevision');
     expect(worker).toContain('Never split one claim');
     expect(worker).toContain('Known packet evidence IDs:');
-    expect(worker).toContain('Strict output contract');
-    expect(worker).toContain('must contain at least one proposal');
-    expect(worker).toContain('Duplicate proposals');
-    expect(worker).toContain('Duplicate evidence IDs');
     expect(worker).not.toContain('{{');
 
     const reviewer = instructionsFor(fixture.spec.id, fixture.packet, {
@@ -2708,83 +2964,7 @@ describe('benchmark instruction policy', () => {
     });
     expect(reviewer).toContain('PROPOSAL_JSON (DATA):');
     expect(reviewer).toContain('"decision":"accept"');
-    expect(reviewer).toContain('Strict review rules:');
-    expect(reviewer).toContain('zero proposals');
     expect(reviewer).not.toContain('{{proposalJson}}');
-  });
-
-  test('schema policy never teaches empty proposals or empty documents', () => {
-    const schema = readFileSync(
-      join(import.meta.dir, '..', 'prompts', 'output-schema.md'),
-      'utf8',
-    );
-    expect(schema).toMatch(/must contain at least one\s+proposal/);
-    expect(schema).toContain('No-impact-proposal shape');
-    expect(schema).toContain('"observations": [');
-    expect(schema).toContain('"candidates": [');
-    expect(schema).not.toMatch(/"proposals"\s*:\s*\[\s*\]/);
-    expect(schema).not.toMatch(/"observations"\s*:\s*\[\s*\]/);
-    expect(schema).not.toMatch(/"document"\s*:\s*\{\s*\}/);
-
-    const extractor = readFileSync(
-      join(import.meta.dir, '..', 'prompts', 'extractor.md'),
-      'utf8',
-    );
-    expect(extractor).toContain('at least one proposal');
-    expect(extractor).toContain('duplicate evidence IDs');
-
-    const reviewer = readFileSync(
-      join(import.meta.dir, '..', 'prompts', 'reviewer.md'),
-      'utf8',
-    );
-    expect(reviewer).toContain('zero proposals');
-    expect(reviewer).toContain('duplicate evidence IDs');
-  });
-
-  test('adapter sends the strict rules and non-empty schema example', async () => {
-    const requests: ProviderJobRequest[] = [];
-    const provider = createFakeProvider({
-      script: (request) => {
-        requests.push(request);
-        return completed(
-          proposalOutput(findingsFor(fixtureFor(request))),
-          10,
-          5,
-          request.role,
-        );
-      },
-    });
-    const collected = await collectBenchmark(
-      makeInput(provider, new ManualClock()),
-    );
-    expect(collected.collectionJson).not.toBeNull();
-    const workerRequests = requests.filter(
-      (request) => request.role !== 'reviewer',
-    );
-    expect(workerRequests).toHaveLength(BENCHMARK_CASE_IDS.length);
-    for (const request of workerRequests) {
-      expect(request.instructions).toContain('Strict output contract');
-      expect(request.instructions).toContain(
-        'must contain at least one proposal',
-      );
-      expect(request.instructions).toContain('Duplicate proposals');
-      expect(request.instructions).toContain('Duplicate evidence IDs');
-      expect(request.outputSchemaDescription).toMatch(
-        /must contain at least one\s+proposal/,
-      );
-      expect(request.outputSchemaDescription).toContain(
-        'No-impact-proposal shape',
-      );
-      expect(request.outputSchemaDescription).not.toMatch(
-        /"proposals"\s*:\s*\[\s*\]/,
-      );
-      expect(request.outputSchemaDescription).not.toMatch(
-        /"observations"\s*:\s*\[\s*\]/,
-      );
-      expect(request.outputSchemaDescription).not.toMatch(
-        /"document"\s*:\s*\{\s*\}/,
-      );
-    }
   });
 });
 

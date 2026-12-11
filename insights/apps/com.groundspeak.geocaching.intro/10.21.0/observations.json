@@ -1,0 +1,344 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "069af0a950c8e5c25de86c5554030e2b0a45682e42aae0c1225f5e5ebb5d9a23",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-009",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "f1fdcc39c03fef8252667cb379d91511840357b72237ea8ea8c123ddbc5d3da4"
+    },
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "4a0f033f300bb629ffbe3644a649c0414ccf720ae9ee378e09ae9cf840bf9b65",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "5c09d54d6f8e9ec474fbaf4b3c840382863fb10e4716272b402aca2609e03f4c"
+    },
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "5a6e9f0551ac44723f1cc61e6c6c79fd12f3ba2de42c484e32811d6b37d9dc0d",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "111bfdb3ed9787b4d65e2728d5786fa2895609240ce24abbfd2b770bce1c9502"
+    },
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "5e4b833b7379dd4e669188d6645ff20f1d25135cddd67ed4f0d133d38ce56679",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "418ac0e0d070fd6075fb2d78e0f292b3fe8b1b2e14671e4e06ec4dfbaad39570"
+    },
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "8097af7d11b6e2ffb2a4f53814932491d880f33739dfd5630ddf76faa7e9a97c",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "06233b04a69359002620ea19a660ede07a9058c4a46be739e215a7825ed7389f"
+    },
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "83fc5dc8de22fe7649c47eef97e6e6975bc5f2a8623daf360dcffc74b3faf47b",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-008",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "c3f54b7e3244dac51016e19ee5248f48929fbf3e9bba1f3d8c4ba3a4455d2a40"
+    },
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "ba3aebe80b1b243cda50703da15ba39d44047c349bb3ae226e3cfbc26161fdcb",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "52de11806f36438fda8946fbf1f5597ced597250d1fa1f3c5235bcaa27be6b7c"
+    },
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "d70b6cd177233974757edac6cae886c612a39c1c9ddd4fd3010141b6f9626268",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "39462d63195ef0230f5464226e81a3f554cd6f5137354cd6934396545c5a96ba"
+    },
+    {
+      "decidedAt": "2026-12-10T16:39:26.252Z",
+      "disposition": "accepted",
+      "id": "ddd4eff5f7bacf484d1fca0895fb12b120ec9e44dbf9cbbeb8ecd65a3980a38d",
+      "previousDecision": null,
+      "recordId": "obs-com-groundspeak-geocaching-intro-10.21.0-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "023cb7286f92a0e78aa85008b01b5bdd62659a427200ce7180fa69d860327b17"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation identifies a first-party analytics repository, wrappers and a WebView analytics interface; no artifact was independently inspected.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the application and version code and documents first-party analytics components.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-001",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "5c09d54d6f8e9ec474fbaf4b3c840382863fb10e4716272b402aca2609e03f4c",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation explicitly names FirebaseAnalytics and AppMeasurementService; this is documented presence, not independently verified runtime behavior.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Names Firebase Analytics and Google Measurement for the specified version.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-002",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "023cb7286f92a0e78aa85008b01b5bdd62659a427200ce7180fa69d860327b17",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The documentation names FirebaseCrashlytics and an app-specific wrapper; no artifact was independently inspected.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies Firebase Crashlytics as a crash reporting component.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-003",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "06233b04a69359002620ea19a660ede07a9058c4a46be739e215a7825ed7389f",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The documentation names FirebasePerformance in its performance and messaging components; no runtime activity is established.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Names Firebase Performance for the specified app version.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-004",
+      "implementationId": "firebase-performance",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "418ac0e0d070fd6075fb2d78e0f292b3fe8b1b2e14671e4e06ec4dfbaad39570",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation explicitly identifies Facebook AppEventsLogger and AppEventsLoggerImpl; no event transmission was independently observed.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Facebook App Events classes in the app's telemetry section.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-005",
+      "implementationId": "facebook-app-events",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "52de11806f36438fda8946fbf1f5597ced597250d1fa1f3c5235bcaa27be6b7c",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The documentation identifies Google Play Advertising ID and AdvertisingIdClient.getAdvertisingIdInfo; it does not establish identifier access at runtime.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents use of the Google Play Advertising ID client.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "111bfdb3ed9787b4d65e2728d5786fa2895609240ce24abbfd2b770bce1c9502",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "marketing",
+      "confidenceRationale": "The documentation identifies IterableApi for profiles, event dispatching and push event tracking; the registry subset contains no corresponding implementation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Iterable marketing automation and its stated functions.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "39462d63195ef0230f5464226e81a3f554cd6f5137354cd6934396545c5a96ba",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "consent",
+      "confidenceRationale": "The documentation identifies Usercentrics SDK and an application wrapper as a consent management platform; no consent behavior was independently tested.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Usercentrics CMP and its application wrapper.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-008",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "c3f54b7e3244dac51016e19ee5248f48929fbf3e9bba1f3d8c4ba3a4455d2a40",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Geocaching architecture documentation, telemetry section, for version 10.21.0.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "marketing",
+      "confidenceRationale": "The documentation lists Firebase In-App Messaging among performance and messaging components; the registry subset has no corresponding implementation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "dcc0d6b0f196f2cd0679447576347b0cf4e0f109",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Names Firebase In-App Messaging in the telemetry and messaging section.",
+          "path": "docs/geocaching/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-groundspeak-geocaching-intro-10.21.0-009",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:38:25.237Z",
+      "scopeFingerprint": "f1fdcc39c03fef8252667cb379d91511840357b72237ea8ea8c123ddbc5d3da4",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.groundspeak.geocaching.intro",
+  "schemaVersion": 1,
+  "versionCode": 1537,
+  "versionName": "10.21.0"
+}

@@ -649,7 +649,8 @@ describe('promotion store: signed report envelopes', () => {
       raw.run('DROP TABLE promotion_event_deliveries_v2_old');
       raw.run(indexSql);
       for (const sql of triggerSql) raw.run(sql);
-      raw.run('DELETE FROM promotion_schema_migrations WHERE version = 2');
+      raw.run('DROP TABLE promotion_check_publications');
+      raw.run('DELETE FROM promotion_schema_migrations WHERE version >= 2');
       raw.run('UPDATE promotion_schema_version SET version = 1');
     } finally {
       raw.close();
@@ -708,7 +709,7 @@ describe('promotion store: signed report envelopes', () => {
             'SELECT version FROM promotion_schema_version',
           )
           .get()?.version,
-      ).toBe(2);
+      ).toBe(3);
       expect(
         check
           .query<{ version: number }, []>(
@@ -716,7 +717,7 @@ describe('promotion store: signed report envelopes', () => {
           )
           .all()
           .map((row) => row.version),
-      ).toEqual([1, 2]);
+      ).toEqual([1, 2, 3]);
       expect(
         check
           .query<{ name: string }, []>(
@@ -936,6 +937,89 @@ describe('promotion store: carry-forward and invalidation', () => {
       });
       expect(decision.authorized).toBe(true);
       expect(decision.mode).toBe('carried-forward');
+    });
+  });
+
+  test('reports an existing but unlinked approval as APPROVAL_STALE', () => {
+    withStore((store) => {
+      const original = append(store, signedEnvelope());
+      const approval = approve(store, original);
+      const fresh = append(
+        store,
+        signedEnvelope({
+          candidateRevision: C,
+          createdAtIso: iso(T0 + 3_000),
+        }),
+        T0 + 3_000,
+      );
+      const decision = store.evaluatePromotion({
+        reportId: fresh.reportId,
+        nowMs: T0 + 3_200,
+        current: currentState(fresh.report),
+      });
+      expect(decision.authorized).toBe(false);
+      expect(decision.reason).toBe('APPROVAL_STALE');
+      expect(decision.reasons).toEqual(['APPROVAL_STALE']);
+      expect(decision.approvalId).toBe(approval.approvalId);
+      expect(decision.comparisonId).toBeNull();
+    });
+  });
+
+  test('keeps NO_APPROVAL when no approval exists for the target', () => {
+    withStore((store) => {
+      const report = append(store, signedEnvelope());
+      const decision = store.evaluatePromotion({
+        reportId: report.reportId,
+        nowMs: NOW,
+        current: currentState(report.report),
+      });
+      expect(decision.authorized).toBe(false);
+      expect(decision.reason).toBe('NO_APPROVAL');
+      expect(decision.reasons).toEqual(['NO_APPROVAL']);
+    });
+  });
+
+  test('reports a mismatched carry-forward comparison as APPROVAL_STALE', () => {
+    withStore((store) => {
+      const original = append(store, signedEnvelope());
+      const approval = approve(store, original);
+      const fresh = append(
+        store,
+        signedEnvelope({
+          candidateRevision: C,
+          createdAtIso: iso(T0 + 3_000),
+          relevantInputs: [
+            {
+              path: 'insights/apps/com.example/1.0.0.json',
+              kind: 'research-delta',
+              sha256: digest('changed-observation'),
+            },
+            {
+              path: 'insights/registry.json',
+              kind: 'registry',
+              sha256: digest('registry'),
+            },
+          ],
+        }),
+        T0 + 3_000,
+      );
+      const comparison = store.recordCarryForward({
+        comparisonId: 'cf-stale',
+        approvalId: approval.approvalId,
+        reportId: fresh.reportId,
+        comparedAtMs: T0 + 3_100,
+        current: currentState(fresh.report),
+      });
+      expect(comparison.record.result).toBe('mismatch');
+      const decision = store.evaluatePromotion({
+        reportId: fresh.reportId,
+        nowMs: T0 + 3_200,
+        current: currentState(fresh.report),
+      });
+      expect(decision.authorized).toBe(false);
+      expect(decision.reason).toBe('APPROVAL_STALE');
+      expect(decision.reasons).toContain('FINGERPRINT_MISMATCH');
+      expect(decision.comparisonId).toBe('cf-stale');
     });
   });
 
@@ -1267,6 +1351,7 @@ describe('promotion store: carry-forward and invalidation', () => {
         current: currentState(report.report),
       });
       expect(revoked.authorized).toBe(false);
+      expect(revoked.reason).toBe('APPROVAL_STALE');
       expect(revoked.reasons).toContain('APPROVAL_REVOKED');
 
       const other = append(
@@ -1290,6 +1375,7 @@ describe('promotion store: carry-forward and invalidation', () => {
         current: currentState(other.report),
       });
       expect(expired.authorized).toBe(false);
+      expect(expired.reason).toBe('APPROVAL_STALE');
       expect(expired.reasons).toContain('APPROVAL_EXPIRED');
     });
   });
@@ -1876,6 +1962,122 @@ describe('promotion store: merge-group deliveries', () => {
         'INVALID_INPUT',
       );
       expect(store.listEventDeliveries()).toHaveLength(0);
+    });
+  });
+});
+
+describe('promotion store: check publication ledger', () => {
+  const otherTarget: PromotionTarget = { ...TARGET, channel: 'beta' };
+
+  test('upserts one publication per target and lists it by exact target', () => {
+    withStore((store) => {
+      expect(store.listCheckPublications()).toEqual([]);
+      const first = store.recordCheckPublication({
+        target: TARGET,
+        headSha: A,
+        conclusion: 'success',
+        updatedAtMs: T0,
+      });
+      expect(first).toMatchObject({
+        target: TARGET,
+        headSha: A,
+        conclusion: 'success',
+        updatedAtMs: T0,
+      });
+      expect(store.listCheckPublications(TARGET)).toEqual([first]);
+
+      const other = store.recordCheckPublication({
+        target: otherTarget,
+        headSha: B,
+        conclusion: 'failure',
+        updatedAtMs: T0 + 1_000,
+      });
+      expect(store.listCheckPublications()).toHaveLength(2);
+      expect(store.listCheckPublications(TARGET)).toEqual([first]);
+      expect(store.listCheckPublications(otherTarget)).toEqual([other]);
+
+      const moved = store.recordCheckPublication({
+        target: TARGET,
+        headSha: C,
+        conclusion: 'neutral',
+        updatedAtMs: T1,
+      });
+      expect(moved.targetId).toBe(first.targetId);
+      expect(moved.headSha).toBe(C);
+      expect(moved.conclusion).toBe('neutral');
+      expect(store.listCheckPublications(TARGET)).toEqual([moved]);
+      expect(store.listCheckPublications(otherTarget)).toEqual([other]);
+    });
+  });
+
+  test('persists the latest publication across reopen', () => {
+    const path = databasePath();
+    const original = createPromotionStore(path, storeOptions());
+    try {
+      original.recordCheckPublication({
+        target: TARGET,
+        headSha: A,
+        conclusion: null,
+        updatedAtMs: T0,
+      });
+      original.recordCheckPublication({
+        target: TARGET,
+        headSha: B,
+        conclusion: 'success',
+        updatedAtMs: T1,
+      });
+    } finally {
+      original.close();
+    }
+    const reopened = createPromotionStore(path, storeOptions());
+    try {
+      expect(reopened.listCheckPublications(TARGET)).toEqual([
+        {
+          targetId: `${TARGET.repository}:${TARGET.candidateBranch}:${TARGET.baseBranch}:${TARGET.channel}`,
+          target: TARGET,
+          headSha: B,
+          conclusion: 'success',
+          updatedAtMs: T1,
+        },
+      ]);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  test('rejects malformed publications', () => {
+    withStore((store) => {
+      expectPromotionError(
+        () =>
+          store.recordCheckPublication({
+            target: TARGET,
+            headSha: 'not-a-sha',
+            conclusion: 'success',
+            updatedAtMs: T0,
+          }),
+        'INVALID_INPUT',
+      );
+      expectPromotionError(
+        () =>
+          store.recordCheckPublication({
+            target: TARGET,
+            headSha: A,
+            conclusion: 'green' as never,
+            updatedAtMs: T0,
+          }),
+        'INVALID_INPUT',
+      );
+      expectPromotionError(
+        () =>
+          store.recordCheckPublication({
+            target: TARGET,
+            headSha: A,
+            conclusion: 'success',
+            updatedAtMs: -1,
+          }),
+        'INVALID_CLOCK',
+      );
+      expect(store.listCheckPublications()).toEqual([]);
     });
   });
 });

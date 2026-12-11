@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -25,7 +26,10 @@ import type {
   BenchmarkRunInput,
 } from './benchmark-runner';
 import { dispatch } from './cli';
-import { manifestSliceRanges } from './commands/benchmark';
+import {
+  loadBenchmarkBaseline,
+  manifestSliceRanges,
+} from './commands/benchmark';
 import {
   DEFAULT_PROMPT_POLICY_DIGEST,
   DEFAULT_SCHEMA_POLICY_DIGEST,
@@ -34,6 +38,10 @@ import type { CommandDeps } from './commands/shared';
 import { sha256Hex } from './paths';
 import { createFakeProvider } from './provider/fake';
 import { canonicalJson } from './publisher';
+import {
+  completeReviewerAttestationManifest,
+  signReviewerAttestation,
+} from './reviewer-attestation';
 import type { SandboxProbeReport } from './sandbox-probe';
 import type {
   DiscoveryRequest,
@@ -1614,7 +1622,11 @@ function workerOutputObject(requiredIds: string[], rawMarker: string | null) {
         document: {
           documentType: 'observations',
           schemaVersion: 1,
-          observations: [{ id: 'obs-synthetic-benchmark-001' }],
+          packageName: 'com.example.benchmark',
+          versionName: '1.0.0',
+          versionCode: null,
+          observations: [],
+          decisions: [],
         },
         evidenceIds: [...requiredIds],
       },
@@ -1861,6 +1873,7 @@ async function runBenchmarkCommand(
 interface FinalizeSummary {
   mode: string;
   gateEligible: boolean;
+  gateReasons: string[];
   limitations: string[];
   members: Array<{
     index: number;
@@ -1873,12 +1886,20 @@ interface FinalizeSummary {
     comparisons: Array<{ caseId: string }>;
     totals: { accuracy: number | null; tokens: number; failures: number };
   }>;
+  reviewManifest: { path: string; sha256: string };
   attestationBundle: {
     path: string;
     sha256: string;
     bytes: number;
     memberCount: number;
   };
+  reviewerAttestation: {
+    reviewerId: string;
+    publicKeySha256: string;
+    attestationSha256: string;
+    decision: 'accept';
+    signedAtIso: string;
+  } | null;
 }
 
 function writeFinalizeAdjudications(
@@ -2474,6 +2495,39 @@ describe('benchmark command', () => {
     expect(thresholds.maxTimeMs).toBe(limits.wallTimeMsPerAttempt * caseCount);
   });
 
+  test('loads a manual baseline with null token and time counters', () => {
+    const root = tempRoot();
+    const path = join(root, 'baseline.json');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        performedBy: 'subagent-manual-review',
+        performedAtIso: '2026-12-09T00:00:00.000Z',
+        method: 'Manual comparison without model token or wall-time counters.',
+        cases: BENCHMARK_CASE_IDS.map((caseId) => ({
+          caseId,
+          accuracy: 1,
+          totalTokens: null,
+          timeMs: null,
+          failures: 0,
+          attempts: 1,
+        })),
+      }),
+      'utf8',
+    );
+    const baseline = loadBenchmarkBaseline(path);
+    expect(baseline.cases.map((entry) => entry.totalTokens)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(baseline.cases.map((entry) => entry.timeMs)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
   test('collect without --authorize-real-execution is refused as a usage error', async () => {
     const fixture = benchmarkFixture();
     const spy = benchmarkProviderSpy('fake');
@@ -2568,6 +2622,34 @@ describe('benchmark command', () => {
     expect(spy.created).toBe(0);
   });
 
+  test('attended smoke may run without a benchmarkGate record', async () => {
+    const fixture = benchmarkFixture();
+    fixture.config.benchmarkGate = null;
+    const selector = fixture.config.provider.roles.extractor.selector;
+    const spy = benchmarkProviderSpy('fake', null, null, {
+      extractor: selector,
+    });
+    const { code, out } = await runBenchmarkCommand(
+      fixture,
+      [
+        '--mode',
+        'attended-smoke',
+        '--authorize-real-execution',
+        '--case',
+        'adobe-reader-documentation',
+        '--role',
+        'extractor',
+        '--selector',
+        selector,
+      ],
+      spy.deps,
+    );
+    const summary = parseSingleJson(out).result as { approvedBy?: string };
+    expect(code).toBe(0);
+    expect(spy.created).toBe(1);
+    expect(summary.approvedBy).toBe('operator-attended-smoke');
+  });
+
   test('fake smoke mode is allowed without the authorization flag', async () => {
     const fixture = benchmarkFixture(false, BENCHMARK_RAW_MARKER);
     const spy = benchmarkProviderSpy('fake', null, BENCHMARK_RAW_MARKER);
@@ -2643,6 +2725,44 @@ describe('benchmark command', () => {
     expect(message).toContain('synthetic failure');
     expect(spy.created).toBe(0);
     expect(spy.calls).toHaveLength(0);
+  });
+
+  test('collect can use the attended broker without the production OMP path', async () => {
+    const fixture = benchmarkFixture();
+    fixture.config.provider.kind = 'omp';
+    const spy = benchmarkProviderSpy(
+      'omp',
+      null,
+      null,
+      configuredSelectors(fixture),
+    );
+    let brokerCalls = 0;
+    let ompCalls = 0;
+    const { code, out } = await runBenchmarkCommand(
+      fixture,
+      ['--mode', 'collect', '--attended-broker', '--authorize-real-execution'],
+      {
+        ...spy.deps,
+        createAttendedBrokerProvider: async () => {
+          brokerCalls += 1;
+          return await spy.deps.createFakeProvider!();
+        },
+        createOmpBenchmarkProvider: async () => {
+          ompCalls += 1;
+          throw new Error('production OMP path must not be used');
+        },
+        runWorkerProfileProbe: () => {
+          throw new Error('attended broker probes its own profile');
+        },
+      },
+    );
+    const summary = parseSingleJson(out).result as unknown as BenchmarkSummary;
+    expect(code).toBe(0);
+    expect(brokerCalls).toBe(3);
+    expect(ompCalls).toBe(0);
+    expect(summary.probe).toBeNull();
+    expect(summary.matrix.size).toBe(3);
+    expect(spy.calls).toHaveLength(9);
   });
 
   test('collect runs the full recounted matrix with one pinned provider per member', async () => {
@@ -2849,6 +2969,125 @@ describe('benchmark command', () => {
     expect(stdout).toContain('self-reported');
     expect(summary.limitations.join(' ')).toContain(
       'REPORT_REVIEWER_ATTESTATION_UNSUPPORTED',
+    );
+  });
+
+  test('finalize verifies an exact reviewer attestation and unlocks the gate', async () => {
+    const fixture = benchmarkFixture();
+    const collectSpy = benchmarkProviderSpy(
+      'fake',
+      null,
+      null,
+      configuredSelectors(fixture),
+    );
+    const collected = await runBenchmarkCommand(
+      fixture,
+      ['--mode', 'collect', '--authorize-real-execution'],
+      collectSpy.deps,
+    );
+    expect(collected.code).toBe(0);
+    const collectedSummary = parseSingleJson(collected.out)
+      .result as unknown as BenchmarkSummary;
+    const adjudicationsPath = writeFinalizeAdjudications(
+      join(fixture.root, 'adjudications.json'),
+      collectedSummary,
+    );
+    const finalizeOut = join(fixture.root, 'finalized-attested');
+    const baseArgs = [
+      'benchmark',
+      '--config',
+      'unused.json',
+      '--mode',
+      'finalize',
+      '--out',
+      finalizeOut,
+      '--collection',
+      fixture.outDir,
+      '--adjudications',
+      adjudicationsPath,
+    ];
+    const first = await run(fixture.root, baseArgs, {
+      config: fixture.config,
+    });
+    expect(first.code).toBe(0);
+    const reviewPath = join(finalizeOut, 'benchmark-review.json');
+    expect(statSync(reviewPath).mode & 0o777).toBe(0o600);
+    const review = JSON.parse(readFileSync(reviewPath, 'utf8'));
+
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const privatePem = privateKey
+      .export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+    const publicPem = publicKey
+      .export({ type: 'spki', format: 'pem' })
+      .toString();
+    const publicPath = join(fixture.root, 'reviewer-public.pem');
+    const attestationPath = join(fixture.root, 'reviewer-attestation.json');
+    writeFileSync(publicPath, publicPem);
+    const manifest = completeReviewerAttestationManifest(review, {
+      reviewerId: 'ihatenodejs',
+      reviewerPublicKeySha256: sha256Hex(publicPem),
+      signedAtIso: '2026-12-09T12:34:56.000Z',
+    });
+    writeFileSync(
+      attestationPath,
+      canonicalJson(signReviewerAttestation(manifest, privatePem)),
+    );
+
+    const verified = await run(
+      fixture.root,
+      [
+        ...baseArgs,
+        '--reviewer-attestation',
+        attestationPath,
+        '--reviewer-public-key',
+        publicPath,
+      ],
+      { config: fixture.config },
+    );
+    expect(verified.code).toBe(0);
+    const verifiedSummary = parseSingleJson(verified.out)
+      .result as unknown as FinalizeSummary;
+    expect(verifiedSummary.gateEligible).toBe(true);
+    expect(verifiedSummary.gateReasons).toEqual([]);
+    expect(verifiedSummary.reviewerAttestation).toEqual({
+      reviewerId: 'ihatenodejs',
+      publicKeySha256: sha256Hex(publicPem),
+      attestationSha256: sha256Hex(readFileSync(attestationPath, 'utf8')),
+      decision: 'accept',
+      signedAtIso: '2026-12-09T12:34:56.000Z',
+    });
+    expect(verifiedSummary.limitations.join(' ')).toContain('verified offline');
+    expect(verifiedSummary.reviewManifest.path).toBe(reviewPath);
+    expect(verifiedSummary.reviewManifest.sha256).toBe(
+      sha256Hex(readFileSync(reviewPath, 'utf8')),
+    );
+
+    const tampered = JSON.parse(readFileSync(attestationPath, 'utf8'));
+    tampered.reports[0].sha256 = 'f'.repeat(64);
+    const tamperedPath = join(
+      fixture.root,
+      'reviewer-attestation-tampered.json',
+    );
+    writeFileSync(tamperedPath, JSON.stringify(tampered));
+    const rejected = await run(
+      fixture.root,
+      [
+        ...baseArgs,
+        '--reviewer-attestation',
+        tamperedPath,
+        '--reviewer-public-key',
+        publicPath,
+      ],
+      { config: fixture.config },
+    );
+    expect(rejected.code).toBe(0);
+    const rejectedSummary = parseSingleJson(rejected.out)
+      .result as unknown as FinalizeSummary;
+    expect(rejectedSummary.gateEligible).toBe(false);
+    expect(rejectedSummary.reviewerAttestation).toBeNull();
+    expect(rejectedSummary.gateReasons).toContain(
+      'REVIEWER_ATTESTATION_SIGNATURE_INVALID',
     );
   });
 

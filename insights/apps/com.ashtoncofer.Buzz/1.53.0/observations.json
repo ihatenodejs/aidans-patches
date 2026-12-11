@@ -1,0 +1,307 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T15:58:00.551Z",
+      "disposition": "accepted",
+      "id": "0a635a6fc1ec8e75eb3920afe768bc5a7e00a60eb6f74ed3ebe5dde4d2974fe4",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.53.0-008",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "b01a639c9701024c344e408975a8c8db868c32610d15161014e7b439422403e0"
+    },
+    {
+      "decidedAt": "2026-12-10T15:58:00.551Z",
+      "disposition": "accepted",
+      "id": "4e699c90262170601c7df03484ab452240e3ec74108057c0a3640df0192cbe42",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.53.0-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "aa675ee0819a133c78fb503a47461fb12b4821fd6748d7cd25b1480deecccf8c"
+    },
+    {
+      "decidedAt": "2026-12-10T15:58:00.551Z",
+      "disposition": "accepted",
+      "id": "9363c4aea1b46f72865a39d4bfea29d0c837def0567eaaaf85c6dd2f6a53b8c6",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.53.0-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "6b57e82d7dec3ed72e7cbeb907bd1577080d73dd3bc3dea084fdb592a5b7f30d"
+    },
+    {
+      "decidedAt": "2026-12-10T15:58:00.551Z",
+      "disposition": "accepted",
+      "id": "a0b8fdb2d57dfcce43d777cd65fc9115fb88766a2b8aff464ca689c7eea6e9c5",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.53.0-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "702be73f62bdcd3f323bad6f073b6588e36282d62de0fa965cb81a3e18dc790b"
+    },
+    {
+      "decidedAt": "2026-12-10T15:58:00.551Z",
+      "disposition": "accepted",
+      "id": "a900881613251d84d531d345fcc66080a82e56b496cb0e817fbaa366bb44647b",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.53.0-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "83b53a931bc51151da02c1aee2e4ba7c4f0ba6df445c27a9604aa68c496c9f2e"
+    },
+    {
+      "decidedAt": "2026-12-10T15:58:00.551Z",
+      "disposition": "accepted",
+      "id": "c2d46cd05ae2d6015600477acfb2216ae8532b89ad045fb5eded3ab88f186331",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.53.0-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "cf8c3d4c9cbd68970f0f3da47584860630b8a7c0564b8d5e638271ac0a048011"
+    },
+    {
+      "decidedAt": "2026-12-10T15:58:00.551Z",
+      "disposition": "accepted",
+      "id": "cb00b18f48426469fcda9dcb2e4c7a0a524823bd760761baa1c53c2b42784bb6",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.53.0-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "e780b8c4c49e870fbd39bd743869c50edd2b5654ba775a816689a6330c619ca9"
+    },
+    {
+      "decidedAt": "2026-12-10T15:58:00.551Z",
+      "disposition": "accepted",
+      "id": "dd0f2cc9cedf4f256ed145c0df83744fb614cc969662f67907fabd570641b23d",
+      "previousDecision": null,
+      "recordId": "obs-com-ashtoncofer-buzz-1.53.0-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "c596e523aaf3d36d561359bc8bc6f0718e7ecad5cc1d5d615892826cac45b7ce"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Fizz 1.53.0 architecture documentation: Google Play Automatic Integrity Protection / PairIP.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "integrity",
+      "confidenceRationale": "The architecture identifies the PairIP license client and describes a startup integrity check. This is a documented claim, not an independent artifact or runtime finding.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version and version code and describes PairIP integrity checks.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.53.0-001",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:59Z",
+      "scopeFingerprint": "e780b8c4c49e870fbd39bd743869c50edd2b5654ba775a816689a6330c619ca9",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz 1.53.0 architecture documentation: first-party client event pipeline.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The architecture describes Fizz interaction events queued and uploaded to its client-events backend. No original artifact was independently inspected.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version and version code and describes the first-party client event pipeline.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.53.0-002",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:59Z",
+      "scopeFingerprint": "83b53a931bc51151da02c1aee2e4ba7c4f0ba6df445c27a9604aa68c496c9f2e",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz 1.53.0 architecture documentation: Mixpanel product analytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The architecture names Mixpanel and describes analytics event and identity handling. No matching implementation appears in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version and version code and documents Mixpanel product analytics.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.53.0-003",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:59Z",
+      "scopeFingerprint": "cf8c3d4c9cbd68970f0f3da47584860630b8a7c0564b8d5e638271ac0a048011",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz 1.53.0 architecture documentation: Airbridge measurement and attribution.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The architecture names Airbridge and describes install attribution and campaign handling. No matching implementation appears in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version and version code and documents Airbridge attribution.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.53.0-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:59Z",
+      "scopeFingerprint": "702be73f62bdcd3f323bad6f073b6588e36282d62de0fa965cb81a3e18dc790b",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz 1.53.0 architecture documentation: Adjust mobile attribution.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The architecture names Adjust and describes referral and campaign measurement. No matching implementation appears in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version and version code and documents Adjust attribution.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.53.0-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:59Z",
+      "scopeFingerprint": "c596e523aaf3d36d561359bc8bc6f0718e7ecad5cc1d5d615892826cac45b7ce",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz 1.53.0 architecture documentation: Google Play Services Advertising ID access and backend registration.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The architecture describes use of Google's AdvertisingIdClient and registration of the advertising identifier. No matching implementation appears in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version and version code and documents Google Advertising ID access.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.53.0-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:59Z",
+      "scopeFingerprint": "aa675ee0819a133c78fb503a47461fb12b4821fd6748d7cd25b1480deecccf8c",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz 1.53.0 architecture documentation: Sentry performance and crash reporting.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The architecture identifies Sentry Android and describes crash, ANR and performance reporting. No matching implementation appears in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version and version code and documents Sentry diagnostics.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.53.0-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:59Z",
+      "scopeFingerprint": "6b57e82d7dec3ed72e7cbeb907bd1577080d73dd3bc3dea084fdb592a5b7f30d",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Fizz 1.53.0 architecture documentation: direct-message screenshot notifications.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "other",
+      "confidenceRationale": "The architecture describes an app conversation worker notifying the other participant when a screenshot is captured. This is documented behavior, not independently observed behavior.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "ec16f3851e5e17b3a54b0d376291f4da568e1080",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies the package, version and version code and describes direct-message screenshot notifications.",
+          "path": "docs/fizz/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-ashtoncofer-buzz-1.53.0-008",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:59Z",
+      "scopeFingerprint": "b01a639c9701024c344e408975a8c8db868c32610d15161014e7b439422403e0",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.ashtoncofer.Buzz",
+  "schemaVersion": 1,
+  "versionCode": 394385,
+  "versionName": "1.53.0"
+}

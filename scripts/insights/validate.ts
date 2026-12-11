@@ -39,12 +39,12 @@ function fail(message: string): never {
 
 function privateIpv4(bytes: number[]): boolean {
   return (
-    bytes[0] === 0 ||
-    bytes[0] === 10 ||
-    bytes[0] === 127 ||
-    (bytes[0] === 169 && bytes[1] === 254) ||
-    (bytes[0] === 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
-    (bytes[0] === 192 && bytes[1] === 168)
+    bytes[0]! === 0 ||
+    bytes[0]! === 10 ||
+    bytes[0]! === 127 ||
+    (bytes[0]! === 169 && bytes[1]! === 254) ||
+    (bytes[0]! === 172 && bytes[1]! >= 16 && bytes[1]! <= 31) ||
+    (bytes[0]! === 192 && bytes[1]! === 168)
   );
 }
 
@@ -96,17 +96,17 @@ function validateOfficialLink(link: string, providerId: string): void {
     const local =
       words.every((word) => word === 0) ||
       (words.slice(0, 7).every((word) => word === 0) && words[7] === 1) ||
-      (words[0] & 0xfe00) === 0xfc00 ||
-      (words[0] & 0xffc0) === 0xfe80 ||
-      (words[0] & 0xffc0) === 0xfec0;
+      (words[0]! & 0xfe00) === 0xfc00 ||
+      (words[0]! & 0xffc0) === 0xfe80 ||
+      (words[0]! & 0xffc0) === 0xfec0;
     const embeddedV4 =
       words.slice(0, 5).every((word) => word === 0) &&
       (words[5] === 0 || words[5] === 0xffff);
     const bytes = [
-      words[6] >> 8,
-      words[6] & 255,
-      words[7] >> 8,
-      words[7] & 255,
+      words[6]! >> 8,
+      words[6]! & 255,
+      words[7]! >> 8,
+      words[7]! & 255,
     ];
     if (local || (embeddedV4 && privateIpv4(bytes)))
       fail(`${providerId}: private official link`);
@@ -137,8 +137,10 @@ function orderedEvents<T extends { id: string }>(
   context: string,
 ): void {
   for (let i = 1; i < items.length; i++) {
-    const order = compareTimestamp(time(items[i - 1]), time(items[i]));
-    if (order > 0 || (order === 0 && compare(items[i - 1].id, items[i].id) > 0))
+    const previous = items[i - 1]!;
+    const current = items[i]!;
+    const order = compareTimestamp(time(previous), time(current));
+    if (order > 0 || (order === 0 && compare(previous.id, current.id) > 0))
       fail(`${context}: events are not in chronological order`);
   }
 }
@@ -146,7 +148,7 @@ function orderedEvents<T extends { id: string }>(
 function predicate(value: OptionPredicate, context: string): void {
   if (value === null) return;
   for (let i = 1; i < value.length; i++) {
-    if (compare(value[i - 1].key, value[i].key) >= 0)
+    if (compare(value[i - 1]!.key, value[i]!.key) >= 0)
       fail(`${context}: option keys must be unique and sorted`);
   }
 }
@@ -249,12 +251,12 @@ function walkEvidence(value: unknown, context = 'document'): void {
   }
 }
 function ordered<T>(
-  items: T[],
+  items: readonly T[],
   key: (item: T) => string,
   context: string,
 ): void {
   for (let i = 1; i < items.length; i++)
-    if (compare(key(items[i - 1]), key(items[i])) > 0)
+    if (compare(key(items[i - 1]!), key(items[i]!)) > 0)
       fail(`${context}: array is not in canonical order`);
 }
 
@@ -314,7 +316,7 @@ function artifactIdentity(
   if (artifact.splitSet) {
     const names = new Set<string>();
     for (let i = 0; i < artifact.splitSet.length; i++) {
-      const split = artifact.splitSet[i];
+      const split = artifact.splitSet[i]!;
       if (i === 0 && split.kind !== 'base')
         fail(`${context}: base split must be first`);
       if (split.kind === 'split') {
@@ -325,7 +327,7 @@ function artifactIdentity(
       }
       if (split.sha256 === null) expected.push(`/splitSet/${i}/sha256`);
       if (i > 1) {
-        const previous = artifact.splitSet[i - 1];
+        const previous = artifact.splitSet[i - 1]!;
         const nullableCompare = (a: string | null, b: string | null): number =>
           a === null ? (b === null ? 0 : 1) : b === null ? -1 : compare(a, b);
         if (
@@ -481,7 +483,11 @@ export function validateDocument(input: unknown): InsightsDocument {
     document.documentType === 'provider-registry' ||
     document.documentType === 'implementation-registry'
   ) {
-    const entries =
+    const entries: readonly {
+      id: string;
+      name?: string;
+      aliases: readonly { type: string; value: string }[];
+    }[] =
       document.documentType === 'provider-registry'
         ? document.providers
         : document.implementations;
@@ -499,7 +505,7 @@ export function validateDocument(input: unknown): InsightsDocument {
         fail(`${entry.id}: duplicate aliases`);
       const values = [
         entry.id,
-        ...('name' in entry ? [entry.name] : []),
+        ...(typeof entry.name === 'string' ? [entry.name] : []),
         ...entry.aliases.map((alias) => {
           if (
             alias.type !== namespace ||
@@ -835,7 +841,7 @@ export function validateDocument(input: unknown): InsightsDocument {
             ref.packageName === entry.packageName &&
             ref.patchId === entry.patchId &&
             ref.metadataSha256 === entry.metadataSha256 &&
-            ref.bundleAssetSha256 === releases[0].assetSha256 &&
+            ref.bundleAssetSha256 === releases[0]!.assetSha256 &&
             canonicalJson(ref.optionPredicate) ===
               canonicalJson(entry.optionPredicate),
         );
@@ -924,8 +930,8 @@ export function validateDocument(input: unknown): InsightsDocument {
       for (let i = 1; i < source.closureManifest.length; i++)
         if (
           compare(
-            source.closureManifest[i - 1].path,
-            source.closureManifest[i].path,
+            source.closureManifest[i - 1]!.path,
+            source.closureManifest[i]!.path,
           ) >= 0
         )
           fail(`${id}: source manifest paths must be unique and sorted`);

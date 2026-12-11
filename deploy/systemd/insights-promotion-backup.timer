@@ -1,0 +1,14 @@
+# TEMPLATE ONLY. NOT INSTALLED, STARTED, ENABLED, OR CONNECTED.
+
+[Unit]
+Description=Daily Insights promotion database backup
+Documentation=file:///opt/aidans-patches-insights/current/docs/insights-runbook.md
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+Unit=insights-promotion-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -7,6 +7,7 @@ Scope: maintained technical documentation under `docs/`.
 - `apk-lab.md`: canonical CLI, toolchain, storage, command, exit-code, compatibility, and safety reference for `tools/apk-lab/`.
 - `apk-lab-rust-migration.md`: historical Python-to-Rust migration report; records measured evidence and the retired harness, not supported entrypoints.
 - `dependencies.md`: canonical CLI, approval model, coverage boundaries, and policy reference for `scripts/deps.ts`.
+- `insights-ci-governance.md`: proposed (not applied) merge protection, required-check separation, review ownership and research-only publication rules; repository-setting changes need maintainer approval.
 - `<app>/architecture.md`: observed target-app architecture, classes/resources/assets, data flow, reverse-engineering evidence, and compatibility-sensitive anchors.
 - `<app>/patches.md`: implemented patch behavior, options, dependencies, affected layers, verification, and user-visible limitations.
 - App-specific feature catalogs such as `hidden_feature_flags.md`: evidence-backed reverse-engineering notes that do not belong in general architecture or patch behavior.
@@ -22,6 +23,18 @@ Source package and docs directory names may differ (for example `adobescan` sour
 - Use exact repository-relative paths and runnable commands. Commands must use `./gradlew`, Bun package scripts, or the canonical `cargo run --locked --quiet --manifest-path tools/apk-lab/Cargo.toml --bin apk-lab -- ...`; do not recommend ad hoc tool invocation that bypasses repository controls.
 - Avoid duplicating the full root or nested `AGENTS.md` rules. Link to the canonical guide and explain only feature-specific context.
 - Never include credentials, private fixture contents, proprietary source dumps, or large decompiler output. Summarize evidence and point to repository-owned code/specs.
+
+## Research Evidence
+
+App architecture notes and patch behavior docs cite evidence; they do not replace the research dataset under `../insights/`. When documenting a version-specific observation or coverage claim:
+
+- Cite the exact pinned identity (package, version name/code, variant) and the evidence source. Documentation is not artifact verification.
+- Never copy an observation from one version to another or carry a claim forward without a reviewed, source-bound no-impact rationale.
+- Mark uncertainty and unresolved identities explicitly; do not infer absence from silence or behavior from an SDK name.
+- Retain historical documentation instead of rewriting it to match current behavior. Correct by appending.
+- Run `bun run insights:check` when a docs change accompanies research changes, and report any unresolved diagnostic rather than narrowing the check.
+
+The canonical schema, history, and review-engine boundary live in `../insights/AGENTS.md` and `../tools/insights-review/AGENTS.md`; do not duplicate them here or hand-edit `insights/historical/backfill-manifest.json`.
 
 ## Generated Documentation Boundaries
 

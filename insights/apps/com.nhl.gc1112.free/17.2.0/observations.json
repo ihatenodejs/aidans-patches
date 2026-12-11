@@ -1,354 +1,455 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "0dfc6edff3d0196b3a8445e32e8112bdf1053496052cf5f684a457cc2e052e28",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "27d8ae29745ee46db605c8e467012be9a26f0d0aa9e15a759ff4b3ab43c6a425"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "1650c4c90ce1b59e4d9f0abb48b7e4c8cb33d115329b56e75c28a7cfa1bfdecc",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-012",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "41f978978cc19846da0024ba12df0273a84e04d3220ac9981f762ea600b1459e"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "18dc9fe63e7f51dcd0f83b4b8a16c84b8031ce6b63e609a9844ca69ed4c42cbc",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-009",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "60180df006a36079ad083d45b995f89a0ec75715eb4e177911a0219ce08f7d5d"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "367ae39433fd47e1a0fb3a2116b2619068d82b6344354758ab45f32ffd328d84",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "c3302e51c150e5db5aabb23803fadefa6842afae6f269c603b78a038ce5f60f0"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "44545dee63ce0732ad61015d5edc3d02ddc50d02f4653f850acf2904040d60b0",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "126030c0a76e54427a4b9e63cd09715abca3c570716e44be1c90b773cdf9249c"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "4ffc4585c1e7a84c3aaf66c584332c16c9ff58022c4a1911b21d506e31a9e8c4",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "ac543871cdf37f6b45d8bc1111dda7d84662ae9fc3756b8e6c14ea9f4269d234"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "7cd67a81a03e8553d847fc16b46eb411f46c971493fbe491ad11ef7ef6a98ba6",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "5612873893c4b5f91833d4743792ccaaa9656160611836dd2b6294a1549b201a"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "afdf73896ad80e4ee07524f7034cf1b393e80794c348437ec5508406e863a7b8",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "b05e0d4e954246bf94f7ca97bda91b7f3e59677b561bd36635a7c4eee6b3a11e"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "c21f99b762104999703ea7ad4264c6df371b6de88d8dfff043d00b62cbe3ba94",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "69090afa58e7efe1ab93e9d99c25b7a21899ee638e9ca9e39a3a795651c3272d"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "c753fd0064f3eaf1c602658a2fcc8bf94c5adce7bc12d47b8b5542d42b266eb2",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-011",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "822765e49cc665376279a0e290ba5d92edf4429fb26ba1829c6b0cbd71c669e9"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "ec3a3d07f39f621b8204e8da812864b896bba7476d1b60ae555fde7adeb842d0",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-010",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "ce35ab33efb57e5c5731ba717b4a5de1bd16ed4aad526af17a7dd0f8c18cb9a0"
+    },
+    {
+      "decidedAt": "2026-12-10T16:49:55.533Z",
+      "disposition": "accepted",
+      "id": "fedea1e879030a7f2b397c6ec73d7a38ec1a11e2df4a8e092ee26236e79e9daa",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.2.0-008",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "39dc651fc0f4cde61495ba4826361bdfba85645295596047d8040ae12f0ac04e"
+    }
+  ],
   "documentType": "observations",
   "observations": [
     {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: Firebase Analytics and AppMeasurement.",
       "artifact": null,
-      "author": "AI research assistant",
+      "author": "observation-research",
       "catalogRevision": null,
-      "category": "consent",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
+      "category": "analytics",
+      "confidenceRationale": "The specification describes Firebase Analytics and AppMeasurement event collection and identifies their targeted methods; it does not establish runtime behavior.",
       "evidence": [
         {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
           "kind": "documented-source",
-          "lines": {
-            "end": 49,
-            "start": 48
-          },
-          "note": "OneTrust Headless SDK and consent manager.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 8,
-            "start": 7
-          },
-          "note": "Documented package, target version and analyzed version code.",
-          "path": "docs/nhl/architecture.md",
+          "lines": null,
+          "note": "The Remove Tracking section documents Firebase Analytics and AppMeasurement in the supported version.",
+          "path": "docs/nhl/patches.md",
           "type": "docs-path"
         }
       ],
       "id": "obs-com-nhl-gc1112-free-17.2.0-001",
-      "implementationId": "onetrust",
-      "observedAt": null,
-      "party": "third-party",
-      "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "51d10f7e11a151e8a1b61df195e7aec0b57f065581c519d067a69fcbaca97e26",
-      "supersedes": [],
-      "toolRevision": null
-    },
-    {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
-      "artifact": null,
-      "author": "AI research assistant",
-      "catalogRevision": null,
-      "category": "advertising",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
-      "evidence": [
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 59,
-            "start": 59
-          },
-          "note": "Google Mobile Ads GMS Ads classes.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 8,
-            "start": 7
-          },
-          "note": "Documented package, target version and analyzed version code.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        }
-      ],
-      "id": "obs-com-nhl-gc1112-free-17.2.0-002",
-      "implementationId": "google-mobile-ads",
-      "observedAt": null,
-      "party": "third-party",
-      "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "7ccd9831fb2b8830bbd8dcdded30f01466493a635efe8603a928e537243bce0d",
-      "supersedes": [],
-      "toolRevision": null
-    },
-    {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
-      "artifact": null,
-      "author": "AI research assistant",
-      "catalogRevision": null,
-      "category": "identifiers",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
-      "evidence": [
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 60,
-            "start": 60
-          },
-          "note": "Google Play Advertising ID client.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 8,
-            "start": 7
-          },
-          "note": "Documented package, target version and analyzed version code.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        }
-      ],
-      "id": "obs-com-nhl-gc1112-free-17.2.0-003",
-      "implementationId": "google-advertising-id",
-      "observedAt": null,
-      "party": "third-party",
-      "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "b8ba6068e38c7cb55aaa92714b7c02a2db6c3d7857d301e77531339e620cafb6",
-      "supersedes": [],
-      "toolRevision": null
-    },
-    {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
-      "artifact": null,
-      "author": "AI research assistant",
-      "catalogRevision": null,
-      "category": "analytics",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
-      "evidence": [
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 61,
-            "start": 61
-          },
-          "note": "Firebase Analytics dispatcher.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 8,
-            "start": 7
-          },
-          "note": "Documented package, target version and analyzed version code.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        }
-      ],
-      "id": "obs-com-nhl-gc1112-free-17.2.0-004",
       "implementationId": "firebase-analytics",
       "observedAt": null,
       "party": "third-party",
       "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "6a34dff3a51cd1799544fc66d275a41248c4d15bfeb9a102981a0a55ad205c88",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "5612873893c4b5f91833d4743792ccaaa9656160611836dd2b6294a1549b201a",
       "supersedes": [],
       "toolRevision": null
     },
     {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: Firebase Performance Monitoring.",
       "artifact": null,
-      "author": "AI research assistant",
-      "catalogRevision": null,
-      "category": "marketing",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
-      "evidence": [
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 62,
-            "start": 62
-          },
-          "note": "UrbanAirship telemetry, install referrer and AAID.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 8,
-            "start": 7
-          },
-          "note": "Documented package, target version and analyzed version code.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        }
-      ],
-      "id": "obs-com-nhl-gc1112-free-17.2.0-005",
-      "implementationId": "airship",
-      "observedAt": null,
-      "party": "third-party",
-      "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "b735e6032d26d6ef2a4dceacbdaa33cd4293ea033da77e62bc68726e61ab74de",
-      "supersedes": [],
-      "toolRevision": null
-    },
-    {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
-      "artifact": null,
-      "author": "AI research assistant",
-      "catalogRevision": null,
-      "category": "analytics",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
-      "evidence": [
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 63,
-            "start": 63
-          },
-          "note": "Blaze analytics event dispatcher.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 8,
-            "start": 7
-          },
-          "note": "Documented package, target version and analyzed version code.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        }
-      ],
-      "id": "obs-com-nhl-gc1112-free-17.2.0-006",
-      "implementationId": "blaze",
-      "observedAt": null,
-      "party": "third-party",
-      "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "e07d7dde8165706a08eb0b71c7ee9d24a6f604f9cfc84a25c9d897d4ab58ff54",
-      "supersedes": [],
-      "toolRevision": null
-    },
-    {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
-      "artifact": null,
-      "author": "AI research assistant",
-      "catalogRevision": null,
-      "category": "analytics",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
-      "evidence": [
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 64,
-            "start": 64
-          },
-          "note": "Brightcove video analytics client.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 8,
-            "start": 7
-          },
-          "note": "Documented package, target version and analyzed version code.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        }
-      ],
-      "id": "obs-com-nhl-gc1112-free-17.2.0-007",
-      "implementationId": "brightcove",
-      "observedAt": null,
-      "party": "third-party",
-      "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "72bd4216846fec7b8d4d2d3ebbc8cadb4e06523878dfe326a70c989447514bea",
-      "supersedes": [],
-      "toolRevision": null
-    },
-    {
-      "analysisScope": "Pinned documentation at commit 745419f9034896164bd2bea6a17004feeac70c0e; no artifact was inspected for this record.",
-      "artifact": null,
-      "author": "AI research assistant",
+      "author": "observation-research",
       "catalogRevision": null,
       "category": "diagnostics",
-      "confidenceRationale": "The cited documentation names the exact app version and this component; the claim is documentary and does not establish artifact presence, behavior, or mitigation.",
+      "confidenceRationale": "The specification documents performance traces, lifecycle timing, network reporting and associated Firebase Performance hooks.",
       "evidence": [
         {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
           "kind": "documented-source",
-          "lines": {
-            "end": 65,
-            "start": 65
-          },
-          "note": "Firebase Crashlytics and session monitoring.",
-          "path": "docs/nhl/architecture.md",
-          "type": "docs-path"
-        },
-        {
-          "asOf": "2026-12-07",
-          "commit": "745419f9034896164bd2bea6a17004feeac70c0e",
-          "kind": "documented-source",
-          "lines": {
-            "end": 8,
-            "start": 7
-          },
-          "note": "Documented package, target version and analyzed version code.",
-          "path": "docs/nhl/architecture.md",
+          "lines": null,
+          "note": "The Remove Tracking section documents Firebase Performance Monitoring for the supported version.",
+          "path": "docs/nhl/patches.md",
           "type": "docs-path"
         }
       ],
-      "id": "obs-com-nhl-gc1112-free-17.2.0-008",
+      "id": "obs-com-nhl-gc1112-free-17.2.0-002",
+      "implementationId": "firebase-performance",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "126030c0a76e54427a4b9e63cd09715abca3c570716e44be1c90b773cdf9249c",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: Firebase Crashlytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The specification describes Crashlytics exception recording and targeted logging and exception-capture methods.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The Remove Tracking section documents Crashlytics in the supported version.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-003",
       "implementationId": "firebase-crashlytics",
       "observedAt": null,
       "party": "third-party",
       "presence": "documented",
-      "recordedAt": "2026-12-07T12:00:00Z",
-      "scopeFingerprint": "7dc70a86bdef08221fdd943c9bbf7523a5db4442205766e0b9afb21f6e7d104b",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "b05e0d4e954246bf94f7ca97bda91b7f3e59677b561bd36635a7c4eee6b3a11e",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: host application analytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes internal NHL screen-view and interaction analytics and names the targeted internal implementation.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The host analytics section identifies internal NHL event and screen tracking.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "ac543871cdf37f6b45d8bc1111dda7d84662ae9fc3756b8e6c14ea9f4269d234",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: OneTrust CMP.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "consent",
+      "confidenceRationale": "The specification documents the OneTrust consent popup, consent queries, logging and corresponding SDK methods.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The OneTrust CMP section documents the consent mechanism and SDK hooks.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "27d8ae29745ee46db605c8e467012be9a26f0d0aa9e15a759ff4b3ab43c6a425",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: Google Play Advertising ID.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The specification identifies advertising ID access and documents targeted AdvertisingIdClient methods, without showing actual collection in a run.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The advertising ID section describes the Google Play ID and targeted client methods.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "c3302e51c150e5db5aabb23803fadefa6842afae6f269c603b78a038ce5f60f0",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Ads specification: Google Ad Manager and Google IMA.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The specification describes Google Ad Manager banner placements and Google IMA video ads, including targeted SDK hooks.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The Remove Ads section documents Google advertising integrations and ad requests.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "69090afa58e7efe1ab93e9d99c25b7a21899ee638e9ca9e39a3a795651c3272d",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Ads specification: Blaze sponsored stories and ad handlers.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The specification documents Blaze sponsored placements and SDK ad-handling methods.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The Remove Ads section describes Blaze sponsored stories and ad handlers.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-008",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "39dc651fc0f4cde61495ba4826361bdfba85645295596047d8040ae12f0ac04e",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: UrbanAirship telemetry.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes UrbanAirship install referrer capture, event queueing, screen tracking and metered usage reporting.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The UrbanAirship section documents analytics and telemetry mechanisms.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-009",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "60180df006a36079ad083d45b995f89a0ec75715eb4e177911a0219ce08f7d5d",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: Blaze SDK tracking.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes Blaze viewing activity and event analytics and identifies its analytics API methods.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The Blaze tracking section documents event analytics and user activity.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-010",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "ce35ab33efb57e5c5731ba717b4a5de1bd16ed4aad526af17a7dd0f8c18cb9a0",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: Brightcove video analytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes Brightcove playback metrics and analytics submission, including the analytics client and backlog handler.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The Brightcove analytics section documents video metrics and reporting methods.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-011",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "822765e49cc665376279a0e290ba5d92edf4429fb26ba1829c6b0cbd71c669e9",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.2.0 Remove Tracking specification: Ticketmaster telemetry.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes Ticketmaster authentication, event queue and presence analytics and identifies corresponding methods.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "1052903a5d400e00ecc9e3f1eaf0488d1f2517f5",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The Ticketmaster section documents authentication, ticketing and presence analytics.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.2.0-012",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:48:36Z",
+      "scopeFingerprint": "41f978978cc19846da0024ba12df0273a84e04d3220ac9981f762ea600b1459e",
       "supersedes": [],
       "toolRevision": null
     }
   ],
   "packageName": "com.nhl.gc1112.free",
   "schemaVersion": 1,
-  "versionCode": 17020008,
+  "versionCode": null,
   "versionName": "17.2.0"
 }

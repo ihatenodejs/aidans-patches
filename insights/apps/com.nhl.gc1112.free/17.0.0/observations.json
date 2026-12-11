@@ -1,0 +1,455 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "0cdcf639d8d69fbb34d2a109b564d66e5387f08176c6f7f9a1d77c69e51f0887",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-008",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "6e60d75dd53df60d0c09e783469eb0bdbf34520fec58a46bd7ac98781c19c655"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "0d870dad9848afcf6065c586e0b8c81e218126f13627ffd6c652c1ad477ff855",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "f8327203e07949906584984e86bf6731b452bd4a0b10f900378f6833f01e27e3"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "1f8100bce8494a02b470183d46a82ab37bb63cf677fd6613d0a2d3b5d4e5f94e",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-011",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "40b70a0e74ce56c995015f3ba258ebdb8ff8090ec8cc0b8ba164968694bcefd9"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "22c4db603cdc0cfe5dbf78a4c9697af3e8855d41db52b825a721a53ec5f1cf0d",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "dc2b587bfc38b6b2c0972d8ca25cc6c3118b4b92b0bbb49acb7c2a7538440769"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "27711e71a87cde47f3033c223fae5ab4341ddd292712c494483eec6c0bdca91e",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "968e395e9d59c8acc2d091b52f64e258771de7dcccfe2087aac4e38701da6af0"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "326bccf2fc12e2cd860bbe7a0f91b64c6700bbb5de1d5ec7c9619ff6abcf4836",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-010",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "3fd62f4ea6acde7cccf3da10bf8ff75f2ca32bf707298712beb8711ce56ac8f8"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "52260da50046df535d754003e84005748e2701c3e92c95137d4e227185ce1da3",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "48d1cbb8a193d35a854062c83d3f99ac60a97c3a465d4499d92055b2fd80e16e"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "7022dc66d640003b2e473e497b4a6515945596795fa550739964bf8374781351",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-012",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "4611ce65409753ce4552ce9819dc09e9519aa8f208dd75f77e5dc865ded4f8d1"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "729aa92bf9176ee53e36ed97f1b0eb0e642e4e40fb0be60d353c9488dc67e714",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "0a1f845c6f8410d2191b08b055fdbd1e713d49e39c5dc99afea392ae27b4ced5"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "7bd1a79430229b27590beb9537acfaa80581d83524aac35a5a927a9329e3bad4",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "a8fc616839f4d0d5e6f6ab7ea395ede08b8c9d9d92b1800dbe9ef32fe78c80ec"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "ad7ddec4e4ab87c283b2c916e27d504915e78de8685104de19c69b5ef04890ee",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "130820b0fe7037a856800cf73b0b3cd67ccdc823b7aebd90f3e3673308ba7a48"
+    },
+    {
+      "decidedAt": "2026-12-10T16:46:22.999Z",
+      "disposition": "accepted",
+      "id": "edb4a78e061a2c3ee6dc5f023ce54b23d66b55135215a65bef752d1c976e3f0f",
+      "previousDecision": null,
+      "recordId": "obs-com-nhl-gc1112-free-17.0.0-009",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "ba0810b35cefccec0fdf8576270b1653e485af524211376fd4a5ec34cf3124c7"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: Firebase Analytics and AppMeasurement.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification explicitly describes Firebase Analytics and AppMeasurement event collection and targeted methods; it is documentation, not an artifact or runtime inspection.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The version-specific Remove Tracking section documents Firebase Analytics and AppMeasurement.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-001",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "dc2b587bfc38b6b2c0972d8ca25cc6c3118b4b92b0bbb49acb7c2a7538440769",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: Firebase Performance Monitoring.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The specification describes performance collection and identifies Firebase Performance registrars and lifecycle hooks; no artifact or runtime inspection is claimed.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The version-specific Remove Tracking section documents Firebase Performance Monitoring.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-002",
+      "implementationId": "firebase-performance",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "48d1cbb8a193d35a854062c83d3f99ac60a97c3a465d4499d92055b2fd80e16e",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: Firebase Crashlytics.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The specification describes Crashlytics diagnostic exception recording and targeted logging and capture hooks, without establishing runtime behavior.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The version-specific Remove Tracking section documents Firebase Crashlytics.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-003",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "130820b0fe7037a856800cf73b0b3cd67ccdc823b7aebd90f3e3673308ba7a48",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Ads section: Google Ad Manager and Mobile Ads.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The document describes Google Ad Manager banners and Mobile Ads SDK initialization hooks; no app artifact was inspected.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Ads documents Google Ad Manager banners and Google Mobile Ads hooks.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "a8fc616839f4d0d5e6f6ab7ea395ede08b8c9d9d92b1800dbe9ef32fe78c80ec",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Ads section: Blaze sponsored placements and Brightcove Google IMA video ads.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The specification describes Blaze sponsored stories and Brightcove IMA pre-roll and mid-roll advertising, with named ad hooks. This is not runtime verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Ads describes Blaze sponsored stories and Brightcove Google IMA video ad integrations.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "f8327203e07949906584984e86bf6731b452bd4a0b10f900378f6833f01e27e3",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: OneTrust consent management.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "consent",
+      "confidenceRationale": "The document identifies the OneTrust CMP consent popup and names consent UI, network and query methods.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Tracking documents OneTrust CMP and targeted consent methods.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "0a1f845c6f8410d2191b08b055fdbd1e713d49e39c5dc99afea392ae27b4ced5",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: Google Play Advertising ID.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The specification describes advertising ID use and targets AdvertisingIdClient accessors; it does not establish a particular device identifier or runtime transmission.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Tracking describes the Google Play Advertising ID and targeted accessors.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "968e395e9d59c8acc2d091b52f64e258771de7dcccfe2087aac4e38701da6af0",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: host application analytics.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification identifies internal NHL screen-view and interaction analytics and the host analytics methods targeted by the patch.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Tracking documents internal NHL screen tracking and event logging.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-008",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "6e60d75dd53df60d0c09e783469eb0bdbf34520fec58a46bd7ac98781c19c655",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: UrbanAirship telemetry.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes UrbanAirship install referrer metadata, event queueing, screen tracking and usage reporting.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Tracking documents UrbanAirship telemetry and analytics hooks.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-009",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "ba0810b35cefccec0fdf8576270b1653e485af524211376fd4a5ec34cf3124c7",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: Blaze SDK tracking.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes Blaze story tracking and names its analytics event dispatch methods.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Tracking documents Blaze tracking event dispatch.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-010",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "3fd62f4ea6acde7cccf3da10bf8ff75f2ca32bf707298712beb8711ce56ac8f8",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: Brightcove video analytics.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes video playback metrics and names Brightcove analytics publishing and network request methods.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Tracking documents Brightcove video analytics and metric dispatch hooks.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-011",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "40b70a0e74ce56c995015f3ba258ebdb8ff8090ec8cc0b8ba164968694bcefd9",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "NHL 17.0.0 patch specification, Remove Tracking section: Ticketmaster analytics.",
+      "artifact": null,
+      "author": "research-assistant",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes ticketing and authentication telemetry queues and names Ticketmaster analytics hooks.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "32ad623cd52ab0d55e501f8a3e9ff832e02430f8",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Remove Tracking documents Ticketmaster analytics and telemetry queue methods.",
+          "path": "docs/nhl/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-nhl-gc1112-free-17.0.0-012",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:45:00Z",
+      "scopeFingerprint": "4611ce65409753ce4552ce9819dc09e9519aa8f208dd75f77e5dc865ded4f8d1",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.nhl.gc1112.free",
+  "schemaVersion": 1,
+  "versionCode": null,
+  "versionName": "17.0.0"
+}

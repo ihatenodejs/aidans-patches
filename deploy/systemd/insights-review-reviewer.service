@@ -1,0 +1,93 @@
+# TEMPLATE ONLY. BLOCKED. NOT INSTALLED, STARTED, ENABLED, OR CONNECTED.
+#
+# Separate reviewer execution. The current code has no reviewer-only production
+# entrypoint: the reviewer is an internal second call inside `run` and the
+# promotion producer. The only separate reviewer-role invocation exposed by the
+# CLI is `benchmark --mode attended-smoke`, which is explicitly attended,
+# non-gateable and not a production review. This unit documents the intended
+# boundary; it must not be installed or enabled until a reviewer-only entrypoint,
+# a deployed reviewer attestation service, independent key custody and an
+# authenticated run-record store exist and are verified. The local
+# scripts/insights/reviewer-service.ts CLI is not that deployed service.
+#
+# The unit runs as a distinct identity with its own work directory, no service
+# configuration, no promotion database, no GitHub token, no signer key and no
+# publication/approval authority. It receives read-only evidence plus the
+# frozen proposal through the configured path; it must never inherit the
+# proposer's OMP home, session, credentials or mutable drafts.
+#
+# Limitation: the current Linux attended handoff uses sudo to a separate worker
+# UID, which NoNewPrivileges=yes forbids. Provision the broker/worker as
+# separate units (or a non-sudo boundary) before this template can run. A
+# benchmark smoke result is not a benchmark-gate approval and does not accept
+# research.
+#
+# Replace REPLACE_CASE with one of the fixed benchmark case IDs and
+# REPLACE_SELECTOR only with the exact configured primary reviewer selector.
+# The authorization flag is an operator assertion, not an authenticated grant.
+
+[Unit]
+Description=Insights reviewer execution (template; blocked; no write authority)
+Documentation=file:///opt/aidans-patches-insights/current/docs/insights-runbook.md
+After=local-fs.target
+ConditionPathExists=/etc/insights-review/reviewer/insights-review.config.json
+ConditionPathExists=/etc/insights-review/reviewer/linux-handoff.json
+StartLimitIntervalSec=600
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+User=insights-reviewer
+Group=insights-reviewer
+# Optional broker socket group. Provision the broker and worker separately and
+# add the exact group here only when that boundary is verified.
+#SupplementaryGroups=insights-broker
+WorkingDirectory=/var/lib/insights-reviewer
+Environment=HOME=/var/lib/insights-reviewer
+Environment=TMPDIR=/var/lib/insights-reviewer/tmp
+UnsetEnvironment=OMP_HOME OMP_CONFIG OMP_MODEL OMP_PROVIDER OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY GITHUB_TOKEN GH_TOKEN
+ExecStartPre=/usr/bin/mkdir -p -m 0700 /var/lib/insights-reviewer/tmp /var/lib/insights-reviewer/out
+ExecStart=/usr/local/bin/bun /opt/aidans-patches-insights/current/tools/insights-review/src/cli.ts benchmark --config /etc/insights-review/reviewer/insights-review.config.json --mode attended-smoke --case REPLACE_CASE --role reviewer --selector REPLACE_SELECTOR --authorize-real-execution --linux-handoff-config /etc/insights-review/reviewer/linux-handoff.json --out /var/lib/insights-reviewer/out
+TimeoutStartSec=15min
+TimeoutStopSec=60s
+KillSignal=SIGTERM
+KillMode=mixed
+Nice=10
+IOSchedulingClass=best-effort
+
+UMask=0077
+StateDirectory=insights-reviewer
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/insights-reviewer
+ReadOnlyPaths=/opt/aidans-patches-insights /etc/insights-review -/srv/insights-promotion/build-artifacts
+ReadOnlyPaths=-/run/insights-broker
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# RestrictNamespaces=yes is intentionally absent: the Linux worker sandbox
+# requires unprivileged user, mount, PID, network, IPC and UTS namespaces.
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RemoveIPC=yes
+LimitCORE=0
+LimitNOFILE=65536
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=insights-review-reviewer

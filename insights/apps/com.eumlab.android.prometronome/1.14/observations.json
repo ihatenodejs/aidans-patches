@@ -1,0 +1,242 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:41:08.826Z",
+      "disposition": "accepted",
+      "id": "1d66220494ce35843bcc867a37349e499002d6aed14c6b5f232218b069446bf3",
+      "previousDecision": null,
+      "recordId": "obs-com-eumlab-android-prometronome-1.14-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "684ac2a061687bda1360421bd7b24be271201fe8cf145aa47d5bf8f1e693daca"
+    },
+    {
+      "decidedAt": "2026-12-10T16:41:08.826Z",
+      "disposition": "accepted",
+      "id": "37b4fa73b2ddde2af020a0d7cc86367465028942d9262e8fc076b9c3120853cb",
+      "previousDecision": null,
+      "recordId": "obs-com-eumlab-android-prometronome-1.14-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "e7a69b9665839f1f8a1d3452195d004f692e38edd22517200eeb0f5dd535bc8b"
+    },
+    {
+      "decidedAt": "2026-12-10T16:41:08.826Z",
+      "disposition": "accepted",
+      "id": "4913613977ab87f1d2010f60e5a6173734c7a325ca911b5c50cbf6203fd38233",
+      "previousDecision": null,
+      "recordId": "obs-com-eumlab-android-prometronome-1.14-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "01afa3262307cb463d2ded07ef2159fbc3883b748e45d5566403b523e1aaef3d"
+    },
+    {
+      "decidedAt": "2026-12-10T16:41:08.826Z",
+      "disposition": "accepted",
+      "id": "4f4b7b459d564cace07f695d8f4368aad55853ed775d6ef0f4c3b81f51179c7f",
+      "previousDecision": null,
+      "recordId": "obs-com-eumlab-android-prometronome-1.14-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "615fbfdeb1e319f631d87c7bc124ac273b38899420cf961eea7bdc217ad5fff5"
+    },
+    {
+      "decidedAt": "2026-12-10T16:41:08.826Z",
+      "disposition": "accepted",
+      "id": "6950af4e549d4b05de4967fe3fc998af2b63a436679f031dea99ae13a545d420",
+      "previousDecision": null,
+      "recordId": "obs-com-eumlab-android-prometronome-1.14-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "633563396098677807fc654b008db43afc6e0a37a5f72e3cb2d90c8cbc17c898"
+    },
+    {
+      "decidedAt": "2026-12-10T16:41:08.826Z",
+      "disposition": "accepted",
+      "id": "fa8a7956ba5b3bfdd3cc7bb0d883621af970bf1b3b0ca2985058626fecd20b4b",
+      "previousDecision": null,
+      "recordId": "obs-com-eumlab-android-prometronome-1.14-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "917190a2fd8060a41f5185f58c5e21932cee4242f641ca6cc235a2be7ad88577"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Architecture specification for Pro Metronome 1.14, including Facebook App Events.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification identifies Facebook AppEventsLogger and describes app activation, purchase and session events. This is documentation, not independent runtime verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "5c9e0b32b140f4bb21aa5821d354867477103976",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies version 1.14 and version code 114 and describes Facebook App Events.",
+          "path": "docs/pro-metronome/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-eumlab-android-prometronome-1.14-001",
+      "implementationId": "facebook-app-events",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:40:10Z",
+      "scopeFingerprint": "e7a69b9665839f1f8a1d3452195d004f692e38edd22517200eeb0f5dd535bc8b",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Architecture specification for Umeng Analytics and Common SDK in Pro Metronome 1.14.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification identifies Umeng MobclickAgent and UMConfigure and describes session and page tracking; no matching implementation exists in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "5c9e0b32b140f4bb21aa5821d354867477103976",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Documents Umeng Analytics and Common SDK and their reported tracking scope in version 1.14.",
+          "path": "docs/pro-metronome/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-eumlab-android-prometronome-1.14-002",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:40:10Z",
+      "scopeFingerprint": "01afa3262307cb463d2ded07ef2159fbc3883b748e45d5566403b523e1aaef3d",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Architecture specification for Google Play Advertising ID client and Facebook attribution identifiers in Pro Metronome 1.14.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The specification identifies AdvertisingIdClient and AttributionIdentifiers and describes advertising ID queries; it does not establish actual identifier collection at runtime.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "5c9e0b32b140f4bb21aa5821d354867477103976",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Describes the advertising ID client and attribution identifier classes in the target version.",
+          "path": "docs/pro-metronome/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-eumlab-android-prometronome-1.14-003",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:40:10Z",
+      "scopeFingerprint": "684ac2a061687bda1360421bd7b24be271201fe8cf145aa47d5bf8f1e693daca",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Architecture specification for Bolts MeasurementEvent in Pro Metronome 1.14.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification describes Bolts MeasurementEvent emitting measurement broadcasts via LocalBroadcastManager; no matching implementation exists in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "5c9e0b32b140f4bb21aa5821d354867477103976",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies Bolts MeasurementEvent and local measurement broadcasts in the target version.",
+          "path": "docs/pro-metronome/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-eumlab-android-prometronome-1.14-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:40:10Z",
+      "scopeFingerprint": "633563396098677807fc654b008db43afc6e0a37a5f72e3cb2d90c8cbc17c898",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Architecture and patch specifications for Google DataTransport in Pro Metronome 1.14.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The architecture describes transport scheduling and dispatch, and the patch specification describes diagnostic payload scheduling. Neither establishes runtime transmission.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "5c9e0b32b140f4bb21aa5821d354867477103976",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Describes diagnostic payload scheduling by Google DataTransport.",
+          "path": "docs/pro-metronome/patches.md",
+          "type": "docs-path"
+        },
+        {
+          "asOf": "2026-12-10",
+          "commit": "5c9e0b32b140f4bb21aa5821d354867477103976",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Identifies Google DataTransport runtime and scheduling classes.",
+          "path": "docs/pro-metronome/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-eumlab-android-prometronome-1.14-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:40:10Z",
+      "scopeFingerprint": "615fbfdeb1e319f631d87c7bc124ac273b38899420cf961eea7bdc217ad5fff5",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Architecture specification for EUMLab CommonUtil hardware-derived identifiers and preset exports in Pro Metronome 1.14.",
+      "artifact": null,
+      "author": "insights-research",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The specification attributes hardware-derived UUID synthesis in preset exports to the application's CommonUtil; this is not an independent artifact or runtime finding.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "5c9e0b32b140f4bb21aa5821d354867477103976",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "Describes CommonUtil UUID synthesis from device identifiers and its use in preset exports.",
+          "path": "docs/pro-metronome/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-eumlab-android-prometronome-1.14-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:40:10Z",
+      "scopeFingerprint": "917190a2fd8060a41f5185f58c5e21932cee4242f641ca6cc235a2be7ad88577",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.eumlab.android.prometronome",
+  "schemaVersion": 1,
+  "versionCode": 114,
+  "versionName": "1.14"
+}

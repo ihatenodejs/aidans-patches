@@ -22,7 +22,7 @@ import { parseReviewDecision } from './controller';
 import { verifyPromotionBuildArtifacts } from './promotion-build';
 import type { PromotionBuildArtifactInput } from './promotion-build';
 import { assertBranchName, assertFullCommit } from './git';
-import { outputContractViolation, validateWorkerOutput } from './outputs';
+import { validateWorkerOutput } from './outputs';
 import {
   ANDROID_PACKAGE_NAME,
   isSha256Hex,
@@ -371,6 +371,37 @@ export interface PromotionCoverageTarget {
 export interface PromotionCoverageRequest {
   readonly targets: readonly PromotionCoverageTarget[];
   readonly provenance: 'trusted-compiled-metadata';
+}
+
+/**
+ * Paths that carry app, research or local-artifact meaning. A candidate with
+ * no compiled target change may use a deterministic repository-level
+ * no-impact report only when every changed relevant input is tooling-only;
+ * app, research and local-artifact changes still require a real review.
+ */
+const NO_IMPACT_NON_TOOLING_PREFIXES = [
+  'insights/',
+  'patches/',
+  'extensions/',
+  'apk/',
+  'analysis/',
+] as const;
+
+const NO_IMPACT_TOOLING_KINDS: ReadonlySet<PromotionInputKind> = new Set([
+  'source',
+  'workflow',
+]);
+
+export function isNoImpactToolingOnly(
+  inputs: readonly PromotionInput[],
+): boolean {
+  return inputs.every((input) => {
+    if (!NO_IMPACT_TOOLING_KINDS.has(input.kind)) return false;
+    return !NO_IMPACT_NON_TOOLING_PREFIXES.some(
+      (prefix) =>
+        input.path === prefix.slice(0, -1) || input.path.startsWith(prefix),
+    );
+  });
 }
 
 export type PromotionReviewDecision = 'accept' | 'reject' | 'defer' | 'failed';
@@ -1127,8 +1158,30 @@ function providerJobRequest(
 function proposalVacuity(output: WorkerOutput): string | null {
   if (output.kind === 'needs-more-evidence')
     return 'proposal-needs-more-evidence';
-  const contractIssue = outputContractViolation(output);
-  return contractIssue === null ? null : contractIssue.reason;
+  const citations =
+    output.evidenceIds.length +
+    output.proposals.reduce(
+      (total, proposal) => total + proposal.evidenceIds.length,
+      0,
+    );
+  if (citations === 0) return 'proposal-has-no-evidence-citations';
+  if (output.kind === 'no-change' || output.kind === 'no-impact-proposal')
+    return output.noImpactReason !== null &&
+      output.noImpactReason.trim().length > 0
+      ? null
+      : 'no-impact-reason-missing';
+  if (output.proposals.length === 0) return 'proposal-is-empty';
+  for (const proposal of output.proposals) {
+    if (proposal.evidenceIds.length === 0)
+      return 'proposal-document-has-no-evidence';
+    const document = plainRecord(proposal.document);
+    if (document === null) return 'proposal-document-malformed';
+    const records =
+      document.observations ?? document.candidates ?? document.coverage;
+    if (!Array.isArray(records) || records.length === 0)
+      return `proposal-${proposal.documentKind}-has-no-records`;
+  }
+  return null;
 }
 
 function providerThrew(role: 'proposer' | 'reviewer', error: unknown): string {
@@ -1202,8 +1255,6 @@ export function createPromotionReviewEngineAdapter(
     async review(input) {
       if (input === null || typeof input !== 'object')
         fail('REVIEW_FAILED', 'review input is malformed');
-      if (!input.coverage)
-        fail('COVERAGE_INCOMPLETE', 'target coverage is required');
       if (!(input.metadataBytes instanceof Uint8Array))
         fail('REVIEW_FAILED', 'candidate metadata bytes are missing');
       if (!(input.baseMetadataBytes instanceof Uint8Array))
@@ -1223,6 +1274,62 @@ export function createPromotionReviewEngineAdapter(
             `review evidence is not UTF-8 text: ${entry.path}`,
           );
         }
+      }
+      if (input.coverage === null) {
+        const noImpactIdentity = sha256Hex(
+          canonicalJson({
+            schemaVersion: 1,
+            kind: 'insights-promotion-no-impact-review',
+            target: input.target,
+            candidateRevision: input.candidateRevision,
+            baseRevision: input.baseRevision,
+            metadataSha256: input.metadata.sha256,
+            baseMetadataSha256: input.baseMetadataSha256,
+            sourceClosureFingerprint: input.sourceClosure.fingerprint,
+            registrySubsetDigest: input.registrySubsetDigest,
+            buildProvenance: input.buildProvenance,
+            relevantInputs: input.relevantInputs,
+          }),
+        );
+        const context: PromotionReviewCoverageContext = {
+          target: input.target,
+          candidateRevision: input.candidateRevision,
+          baseRevision: input.baseRevision,
+          metadataSha256: input.metadata.sha256,
+          baseMetadataSha256: input.baseMetadataSha256,
+          registrySubsetDigest: input.registrySubsetDigest,
+          bundle: input.bundle,
+          targetFingerprint: input.targetFingerprint,
+          sourceClosureFingerprint: input.sourceClosure.fingerprint,
+          validationResultDigest: input.validation.resultDigest,
+          promptPolicyDigest: input.promptPolicyDigest,
+          schemaPolicyDigest: input.schemaPolicyDigest,
+          modelConfigDigest: input.modelConfigDigest,
+          enforcementPolicyDigest: input.enforcementPolicyDigest,
+          buildProvenance: input.buildProvenance,
+          evidence: input.evidence,
+          coverageIdentity: noImpactIdentity,
+        };
+        const dispatch: PromotionReviewTaskDispatch[] = [];
+        return {
+          provider: {
+            kind: options.provider.kind,
+            production,
+            identityDigest,
+          },
+          evidenceDigest: promotionReviewEvidenceDigest(context, dispatch),
+          dispatch,
+          research: {
+            status: 'completed',
+            agent: 'producer:no-impact',
+            result:
+              'No compiled target changed between base and candidate. ' +
+              'Deterministic repository-level no-impact review; source and ' +
+              'validation digests are bound, and the separate human promotion ' +
+              'approval remains required.',
+            verdictRefs: [],
+          },
+        };
       }
       const coverageTargets = normalizeCoverageTargets(
         input.coverage.targets,
@@ -2585,10 +2692,14 @@ export async function producePromotionReportEnvelope(
     options.coverage === undefined
       ? []
       : normalizeCoverageTargets(options.coverage.targets, 'coverage');
-  if (intendedUse === 'real-approval' && coverageTargets.length === 0)
+  if (
+    intendedUse === 'real-approval' &&
+    coverageTargets.length === 0 &&
+    !isNoImpactToolingOnly(computed)
+  )
     fail(
       'COVERAGE_INCOMPLETE',
-      'real approval requires a non-empty compiled target mapping',
+      'no-impact reports require tooling-only changed inputs',
     );
   if (intendedUse === 'real-approval' && !options.reviewDispatchLog)
     fail(

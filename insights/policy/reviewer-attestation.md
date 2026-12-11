@@ -1,10 +1,11 @@
 # Reviewer decision attestation policy
 
-Status: Design record. Proposed 2026-12-03; the v1 verifier primitive is
-implemented once its checks pass, but the signing service, independent
-authentication and any agent acceptance remain unimplemented, unactivated and
-unapproved for deployment. No agent may serve as a named dataset reviewer under
-this policy today.
+Status: Design record. Proposed 2026-12-03; the v1 verifier, typed issuer,
+enrollment/trust-policy primitives and Gate 2 authorization verifier are
+implemented and tested, but the signing service, key custody, authenticated
+run-record store, independent authentication and any agent acceptance remain
+unimplemented, unactivated and unapproved for deployment. No agent may serve as
+a named dataset reviewer under this policy today.
 Related: [ADR-0003](../adr/ADR-0003-patch-coverage-identity.md),
 [ADR-0005](../adr/ADR-0005-release-binding-and-publication.md),
 [methodology.md](../methodology.md), [architecture.md](../architecture.md).

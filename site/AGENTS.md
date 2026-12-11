@@ -47,6 +47,10 @@ bun run --cwd site preview
 - Do not copy package versions or patch lists into site code when they can be derived from root metadata.
 - `deploy-site.yml` owns CI build/deployment. Do not invoke a production Pages deployment for routine verification.
 
+## Research Boundary
+
+The site renders patch metadata, releases, and compatibility status; it is not a publication surface for the `insights/` research dataset or `apk-lab insights` artifact evidence. Do not add research records, artifact digests, review drafts, or privacy claims to site data or pages unless a separately approved publication design exists. A compatibility badge is not a privacy or patch-effect claim.
+
 ## Testing & QA
 
 ```bash

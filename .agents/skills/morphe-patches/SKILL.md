@@ -44,6 +44,7 @@ This skill provides comprehensive instructions for authoring, modifying, and ver
      ```
 
      `bytes.size <= offset + replacement.size` is wrong: it rejects exact-end writes and can overflow.
+
    - Check the replacement first (already patched), then the expected original bytes; throw on mismatch. `HermesBundleEditor.patchBytesIfMatches` is **not** idempotent, although it is bounds-checked; call `matchesBytes` first. See [Binary Assets](references/binary-assets-hermes.md).
    - In Hermes bytecode (HBC) bundles, never shift section offsets or expand tables. Recycle existing donor strings, zero-pad remaining space, and always recalculate the SHA-1 checksum via `updateFooterHash()`.
 
@@ -57,17 +58,19 @@ This skill provides comprehensive instructions for authoring, modifying, and ver
 
 Before changing a patch, binary, or extension, establish all of the following. Label each item **VERIFIED** (observed in the exact artifact) or **ASSUMED**; never commit an ASSUMED offset, descriptor, signature, or compatibility range.
 
-| Item | Minimum evidence |
-|---|---|
-| Target app and exact version | Artifact path plus `apk-lab inspect` package name/version code, or an explicit `Constants.kt` target. |
-| Original symbol or location | `apk-lab inspect-code` / `apk-lab strings` / `apk-lab res`, a Hermes function header, or `llvm-objdump` output naming class/method/resource/offset. |
-| Expected original state | Exact instruction sequence, attribute value, or byte sequence observed at that location. |
-| Intended transformation | Operation and constraints: register widths, descriptor/ABI, binary ABI, HBC version, or XML namespace. |
-| Expected patched state | Exact resulting instructions/bytes, including branch targets and padding. |
-| Compatibility constraints | `Compatibility` target, min SDK, ABI splits, option invariants, extension ABI. |
-| Verification | Commands run and their actual outcomes (see §7). |
+| Item                         | Minimum evidence                                                                                                                                    |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Target app and exact version | Artifact path plus `apk-lab inspect` package name/version code, or an explicit `Constants.kt` target.                                               |
+| Original symbol or location  | `apk-lab inspect-code` / `apk-lab strings` / `apk-lab res`, a Hermes function header, or `llvm-objdump` output naming class/method/resource/offset. |
+| Expected original state      | Exact instruction sequence, attribute value, or byte sequence observed at that location.                                                            |
+| Intended transformation      | Operation and constraints: register widths, descriptor/ABI, binary ABI, HBC version, or XML namespace.                                              |
+| Expected patched state       | Exact resulting instructions/bytes, including branch targets and padding.                                                                           |
+| Compatibility constraints    | `Compatibility` target, min SDK, ABI splits, option invariants, extension ABI.                                                                      |
+| Verification                 | Commands run and their actual outcomes (see §7).                                                                                                    |
 
 Never infer a class rename, native offset, instruction encoding, or method signature from an older version or from a similar app. Re-resolve it against the exact artifact.
+
+**Research evidence is part of an app change.** Before editing a supported target, discover whether version-specific `insights/` work is already pending or stale (`bun run insights:discover --write`, `bun run insights:plan`). Collect exact static artifact evidence with `apk-lab insights scan`/`evidence` and verify it with `apk-lab insights verify --artifact` before updating observations or coverage. Prior evidence is not reusable for a different version or variant; never weaken a check or copy an old record to make the dataset pass. Read `skill://privacy-insights` for taxonomy, evidence, backfill, coverage, verification and the review-engine boundary instead of inferring those rules here. A documented no-impact review is a reasoned, evidence-backed decision; it is not permission to skip research or the checks.
 
 ---
 
@@ -75,13 +78,14 @@ Never infer a class rename, native offset, instruction encoding, or method signa
 
 To conserve context tokens, read only the specific reference file needed for your current task:
 
-| Task / Domain | Key Topics & Modules | Reference Document |
-|---|---|---|
-| **DSL & Architecture** | `compositeFeaturePatch`, `bytecodePatch`, `resourcePatch`, `rawResourcePatch`, `dependsOn`, `extendWith`, options, categories | [DSL & Architecture](references/dsl-architecture.md)<br>`skill://morphe-patches/references/dsl-architecture.md` |
-| **Bytecode & Dexlib2** | Dexlib2 AST navigation, `BytecodeNeutralizers`, Smali instruction injection, instruction formats (`21c`, `22c`, `35c`), `validate-smali` | [Bytecode & Dexlib2](references/bytecode-dexlib2.md)<br>`skill://morphe-patches/references/bytecode-dexlib2.md` |
-| **Java Extension Bridges** | `extensions/extension.mpe`, reflection over obfuscated classes, lifecycle guards, main-thread UI dispatch, WebView security | [Java Extension Bridges](references/extension-bridges.md)<br>`skill://morphe-patches/references/extension-bridges.md` |
-| **Binary Assets & Hermes** | `HermesBundleEditor` (HBC v96, v98+), ARM64 ELF patching, `apk-lab asm`, XML/Manifest DOM manipulation | [Binary Assets, Hermes & Resources](references/binary-assets-hermes.md)<br>`skill://morphe-patches/references/binary-assets-hermes.md` |
-| **App Version Upgrades** | 6-phase upgrade playbook: baseline diff, targeted decompilation, symbol remapping, compatibility bump, matrix checks | [App Upgrade Playbook](references/app-upgrade-playbook.md)<br>`skill://morphe-patches/references/app-upgrade-playbook.md` |
+| Task / Domain              | Key Topics & Modules                                                                                                                               | Reference Document                                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **DSL & Architecture**     | `compositeFeaturePatch`, `bytecodePatch`, `resourcePatch`, `rawResourcePatch`, `dependsOn`, `extendWith`, options, categories                      | [DSL & Architecture](references/dsl-architecture.md)<br>`skill://morphe-patches/references/dsl-architecture.md`                        |
+| **Bytecode & Dexlib2**     | Dexlib2 AST navigation, `BytecodeNeutralizers`, Smali instruction injection, instruction formats (`21c`, `22c`, `35c`), `validate-smali`           | [Bytecode & Dexlib2](references/bytecode-dexlib2.md)<br>`skill://morphe-patches/references/bytecode-dexlib2.md`                        |
+| **Java Extension Bridges** | `extensions/extension.mpe`, reflection over obfuscated classes, lifecycle guards, main-thread UI dispatch, WebView security                        | [Java Extension Bridges](references/extension-bridges.md)<br>`skill://morphe-patches/references/extension-bridges.md`                  |
+| **Binary Assets & Hermes** | `HermesBundleEditor` (HBC v96, v98+), ARM64 ELF patching, `apk-lab asm`, XML/Manifest DOM manipulation                                             | [Binary Assets, Hermes & Resources](references/binary-assets-hermes.md)<br>`skill://morphe-patches/references/binary-assets-hermes.md` |
+| **App Version Upgrades**   | 6-phase upgrade playbook: baseline diff, targeted decompilation, symbol remapping, compatibility bump, matrix checks, evidence and coverage review | [App Upgrade Playbook](references/app-upgrade-playbook.md)<br>`skill://morphe-patches/references/app-upgrade-playbook.md`              |
+| **Privacy Research**       | `insights/` taxonomy, artifact evidence, historical backfill, version updates, coverage, validation and review engine                              | `skill://privacy-insights`                                                                                                             |
 
 ---
 
@@ -155,14 +159,15 @@ bun run audit
 
 ### Workflow D: Upgrading a Supported Target App Version
 
-1. Read [App Upgrade Playbook](references/app-upgrade-playbook.md).
-2. Follow the 6-phase upgrade protocol:
+1. Read [App Upgrade Playbook](references/app-upgrade-playbook.md) and `skill://privacy-insights`.
+2. Before editing, check for stale research: `bun run insights:discover --write` then `bun run insights:plan`. Resolve missing/stale targets or record the uncertainty; do not replace them with copied evidence.
+3. Follow the 6-phase upgrade protocol:
    - Phase 1: Diff & Failure Baseline (`apk-lab compare`, `apk-lab check --force`).
    - Phase 2: Targeted Bytecode Analysis & De-obfuscation (`apk-lab strings`, `apk-lab analyze`, `apk-lab inspect-code`).
    - Phase 3: Patch Remapping (updating class descriptors and instruction anchors after evidence).
    - Phase 4: Compatibility Metadata Bump (`shared/Constants.kt`).
-   - Phase 5: Build & Verification (`apk-lab check --all`, then device smoke).
-   - Phase 6: Documentation (`docs/<app>/`) and Conventional Commit (`bump(<app>): ...`).
+   - Phase 5: Build & Verification (`apk-lab check --all`, then device smoke; record and verify new artifact evidence).
+   - Phase 6: Research Documentation (`insights/` observations and coverage), app docs (`docs/<app>/`), `bun run insights:check`, and Conventional Commit (`bump(<app>): ...`).
 
 ---
 
@@ -170,15 +175,15 @@ bun run audit
 
 Use repository tools to investigate before stopping. Stop the affected operation and report the blocker when evidence remains insufficient; never weaken an assertion just to produce a passing build.
 
-| Situation | Required action |
-|---|---|
-| Required target not found | Re-search with exact signature, string literal, interface/caller references, or resource lookup. If still absent, stop that patch; do not convert required to optional. |
-| Multiple ambiguous candidates | Disambiguate with parameter types, return type, callers, or a distinctive surrounding sequence. If ambiguity remains, stop; never patch index 0 or the first match by habit. |
-| Expected bytes differ | Re-derive from the exact artifact and version/ABI. Never replace `expected` with whatever bytes are present. Stop if the structure or semantics are unclear. |
-| Hermes magic/version/header incompatible | Verify magic, HBC version, and function header; `redirectFunctionHeader` is v98+ only. Stop rather than forcing a layout change. |
-| Register safety cannot be proven | Use `apk-lab validate-smali`; if live ranges or the absolute register mapping still cannot be established, redesign or stop. |
-| `apk-lab check` inconclusive | Distinguish tool/workspace/artifact failure from patch failure; rerun the narrow failing case. Do not report a pass without a completed successful case. |
-| Required validation cannot run | Report the missing tool/artifact and mark the change unverified. Do not bump compatibility or claim runtime success. |
+| Situation                                | Required action                                                                                                                                                              |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Required target not found                | Re-search with exact signature, string literal, interface/caller references, or resource lookup. If still absent, stop that patch; do not convert required to optional.      |
+| Multiple ambiguous candidates            | Disambiguate with parameter types, return type, callers, or a distinctive surrounding sequence. If ambiguity remains, stop; never patch index 0 or the first match by habit. |
+| Expected bytes differ                    | Re-derive from the exact artifact and version/ABI. Never replace `expected` with whatever bytes are present. Stop if the structure or semantics are unclear.                 |
+| Hermes magic/version/header incompatible | Verify magic, HBC version, and function header; `redirectFunctionHeader` is v98+ only. Stop rather than forcing a layout change.                                             |
+| Register safety cannot be proven         | Use `apk-lab validate-smali`; if live ranges or the absolute register mapping still cannot be established, redesign or stop.                                                 |
+| `apk-lab check` inconclusive             | Distinguish tool/workspace/artifact failure from patch failure; rerun the narrow failing case. Do not report a pass without a completed successful case.                     |
+| Required validation cannot run           | Report the missing tool/artifact and mark the change unverified. Do not bump compatibility or claim runtime success.                                                         |
 
 ---
 
@@ -188,7 +193,8 @@ Every completed change must report:
 
 - Files changed.
 - Technical reason for each change, tied to the observed target state.
-- Commands executed and actual outcomes (compile, `generatePatchesList`, `apk-lab check`, device smoke).
+- Commands executed and actual outcomes (compile, `generatePatchesList`, `apk-lab check`, device smoke, `apk-lab insights verify`, `bun run insights:check`).
+- Research impact: which `insights/` observations, candidates or coverage records changed, the exact artifact evidence used, and any review still pending. Never describe a proposal or draft as published research.
 - Validations not performed and why.
 - Remaining uncertainties or risks (for example, an unverified native ABI split or an untested optional UI path).
 
@@ -200,13 +206,13 @@ Never claim a test, build, or runtime check passed unless it was executed succes
 
 These deterministic scenarios are exercised by the skill contract suite, `scripts/docs/skills.test.ts`, for the invariants it can assert from the documentation (command flags, instruction formats, bounds conditions, and Hermes constants). Run it with `bun test scripts/docs` (also part of `bun run audit`). Use the remaining scenarios as a manual self-check when editing this skill or its examples:
 
-| Scenario | Expected behavior |
-|---|---|
-| Missing or ambiguous obfuscated method | Fail with `PatchException`; no edit or fallback. |
-| `check-cast v16` vs `instance-of v16, ...` | `21c` passes; `22c` fails `validate-smali`. |
-| Native write ending exactly at EOF | Accepted; one byte beyond or negative offset rejected. |
-| Expected byte mismatch | `PatchException`; output bytes unchanged. |
-| Patch applied twice | Documented guard yields a no-op; no duplicate instruction/interface. |
-| Java bridge descriptor mismatch | Not caught by compilation; device smoke surfaces `NoSuchMethodError`/`NoClassDefFoundError`; descriptor must match exactly. |
-| Unsupported Hermes version | Constructor rejects before mutation. |
-| App upgrade without real-artifact check | Not marked supported; no compatibility bump. |
+| Scenario                                   | Expected behavior                                                                                                           |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| Missing or ambiguous obfuscated method     | Fail with `PatchException`; no edit or fallback.                                                                            |
+| `check-cast v16` vs `instance-of v16, ...` | `21c` passes; `22c` fails `validate-smali`.                                                                                 |
+| Native write ending exactly at EOF         | Accepted; one byte beyond or negative offset rejected.                                                                      |
+| Expected byte mismatch                     | `PatchException`; output bytes unchanged.                                                                                   |
+| Patch applied twice                        | Documented guard yields a no-op; no duplicate instruction/interface.                                                        |
+| Java bridge descriptor mismatch            | Not caught by compilation; device smoke surfaces `NoSuchMethodError`/`NoClassDefFoundError`; descriptor must match exactly. |
+| Unsupported Hermes version                 | Constructor rejects before mutation.                                                                                        |
+| App upgrade without real-artifact check    | Not marked supported; no compatibility bump.                                                                                |

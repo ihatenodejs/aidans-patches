@@ -1,0 +1,291 @@
+---
+import type { DashboardScopeModel } from '../data/insights-dashboard';
+import { buildCompareEntries } from '../data/insights-dashboard';
+
+interface Props {
+  model: DashboardScopeModel;
+}
+
+const { model } = Astro.props;
+const entries = buildCompareEntries(model);
+const idPrefix = `compare-${model.id}`;
+const first = entries[0] ?? null;
+const second = entries[1] ?? null;
+const payload = {
+  denominator: model.researchApps,
+  entries,
+};
+const payloadJson = JSON.stringify(payload)
+  .replace(/</g, '\\u003c')
+  .replace(/>/g, '\\u003e')
+  .replace(/&/g, '\\u0026');
+---
+
+<section
+  id={`compare-${model.id}`}
+  aria-labelledby={`${idPrefix}-heading`}
+  class="border-t border-white/[0.08] px-5 py-7 sm:px-8 sm:py-9"
+>
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+    <div>
+      <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        Side by side
+      </p>
+      <h2
+        id={`${idPrefix}-heading`}
+        class="mt-1 font-sans text-xl font-semibold tracking-tight text-white"
+      >
+        Compare implementations
+      </h2>
+    </div>
+    <p class="max-w-md text-[11px] leading-relaxed text-zinc-400">
+      Compare accepted evidence and declared patch coverage in this scope. This
+      is not a privacy ranking and does not compare traffic.
+    </p>
+  </div>
+
+  {first === null || second === null ? (
+    <div class="mt-4 border border-white/[0.08] bg-[#080808] p-4">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        At least two named implementations with accepted observations are needed
+        to compare. Unknown implementations are never compared as if they were
+        identified vendors.
+      </p>
+    </div>
+  ) : (
+    <>
+      <script
+        type="application/json"
+        is:inline
+        data-insights-compare-data
+        set:html={payloadJson}
+      ></script>
+      <fieldset
+        hidden
+        data-insights-controls
+        class="mt-4 border border-white/[0.08] bg-black/20 p-4"
+      >
+        <legend class="px-1 font-mono text-[10px] uppercase tracking-wider text-zinc-300">
+          Choose two implementations
+        </legend>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label
+            for={`${idPrefix}-a`}
+            class="flex flex-col gap-1 text-[11px] text-zinc-300"
+          >
+            Implementation A
+            <select
+              id={`${idPrefix}-a`}
+              data-compare-select="a"
+              class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+            >
+              {entries.map((entry, index) => (
+                <option value={entry.id} selected={index === 0}>
+                  {entry.name} — {entry.providerLabel}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label
+            for={`${idPrefix}-b`}
+            class="flex flex-col gap-1 text-[11px] text-zinc-300"
+          >
+            Implementation B
+            <select
+              id={`${idPrefix}-b`}
+              data-compare-select="b"
+              class="border border-white/[0.12] bg-[#050505] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/30"
+            >
+              {entries.map((entry, index) => (
+                <option value={entry.id} selected={index === 1}>
+                  {entry.name} — {entry.providerLabel}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p
+          class="mt-2 font-mono text-[10px] text-zinc-400"
+          role="status"
+          aria-live="polite"
+          data-compare-status
+        >
+          Comparing {first.name} and {second.name}.
+        </p>
+        <noscript>
+          <p class="mt-2 text-[11px] leading-relaxed text-amber-200">
+            Comparing other implementations requires JavaScript. The default
+            pair below remains readable.
+          </p>
+        </noscript>
+      </fieldset>
+
+      <p class="mt-3 font-mono text-[9px] text-zinc-500 md:hidden">
+        Scroll the comparison horizontally to see both implementations.
+      </p>
+      <div
+        class="mt-4 overflow-x-auto border border-white/[0.08]"
+        role="region"
+        tabindex="0"
+        aria-label="Implementation comparison table"
+      >
+        <table class="w-full min-w-[38rem] border-collapse text-left text-xs">
+          <caption class="sr-only">
+            Accepted evidence and coverage comparison for two implementations in{' '}
+            {model.label}. Counts are distinct apps, observations and evidence
+            sources, not traffic.
+          </caption>
+          <thead class="bg-white/[0.03] font-mono text-[9px] uppercase tracking-wider text-zinc-400">
+            <tr>
+              <th scope="col" class="px-3 py-2 font-medium">
+                Metric
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                <span data-compare-field="a-name">{first.name}</span>
+              </th>
+              <th scope="col" class="px-3 py-2 font-medium">
+                <span data-compare-field="b-name">{second.name}</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-white/[0.07]">
+            <tr>
+              <th scope="row" class="px-3 py-2 font-normal text-zinc-400">
+                Provider
+              </th>
+              <td class="px-3 py-2 text-zinc-200">
+                <span data-compare-field="a-provider">
+                  {first.providerLabel}
+                </span>
+              </td>
+              <td class="px-3 py-2 text-zinc-200">
+                <span data-compare-field="b-provider">
+                  {second.providerLabel}
+                </span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" class="px-3 py-2 font-normal text-zinc-400">
+                Category
+              </th>
+              <td class="px-3 py-2 text-zinc-200">
+                <span data-compare-field="a-category">
+                  {first.categoryLabel}
+                </span>
+              </td>
+              <td class="px-3 py-2 text-zinc-200">
+                <span data-compare-field="b-category">
+                  {second.categoryLabel}
+                </span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" class="px-3 py-2 font-normal text-zinc-400">
+                Party
+              </th>
+              <td class="px-3 py-2 text-zinc-200">
+                <span data-compare-field="a-party">{first.partyLabel}</span>
+              </td>
+              <td class="px-3 py-2 text-zinc-200">
+                <span data-compare-field="b-party">{second.partyLabel}</span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" class="px-3 py-2 font-normal text-zinc-400">
+                Distinct apps
+              </th>
+              <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                <span data-compare-field="a-apps">
+                  {first.distinctApps} of {model.researchApps}
+                </span>
+              </td>
+              <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                <span data-compare-field="b-apps">
+                  {second.distinctApps} of {model.researchApps}
+                </span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" class="px-3 py-2 font-normal text-zinc-400">
+                Accepted observations
+              </th>
+              <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                <span data-compare-field="a-observations">
+                  {first.observations}
+                </span>
+              </td>
+              <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                <span data-compare-field="b-observations">
+                  {second.observations}
+                </span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" class="px-3 py-2 font-normal text-zinc-400">
+                Distinct app-version records
+              </th>
+              <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                <span data-compare-field="a-versions">{first.versions}</span>
+              </td>
+              <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                <span data-compare-field="b-versions">{second.versions}</span>
+              </td>
+            </tr>
+            <tr>
+              <th
+                scope="row"
+                class="px-3 py-2 align-top font-normal text-zinc-400"
+              >
+                Presence states
+              </th>
+              <td class="px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+                <span data-compare-field="a-presence">
+                  {first.presenceText}
+                </span>
+              </td>
+              <td class="px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+                <span data-compare-field="b-presence">
+                  {second.presenceText}
+                </span>
+              </td>
+            </tr>
+            <tr>
+              <th
+                scope="row"
+                class="px-3 py-2 align-top font-normal text-zinc-400"
+              >
+                Patch coverage
+              </th>
+              <td class="px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+                <span data-compare-field="a-coverage">
+                  {first.coverageText}
+                </span>
+              </td>
+              <td class="px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+                <span data-compare-field="b-coverage">
+                  {second.coverageText}
+                </span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" class="px-3 py-2 font-normal text-zinc-400">
+                Evidence sources
+              </th>
+              <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                <span data-compare-field="a-citations">{first.citations}</span>
+              </td>
+              <td class="px-3 py-2 font-mono text-[10px] text-zinc-200">
+                <span data-compare-field="b-citations">{second.citations}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="mt-3 max-w-4xl text-[11px] leading-relaxed text-zinc-400">
+        A larger count is not a worse or better privacy outcome. Presence and
+        patch coverage describe different questions, and neither measures actual
+        traffic.
+      </p>
+    </>
+  )}
+</section>

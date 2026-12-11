@@ -1,0 +1,270 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T16:52:38.092Z",
+      "disposition": "accepted",
+      "id": "3a247c7ecd968549b37c53b3ad63465ab7c2ed81c2853c6315987e3ae44c32cd",
+      "previousDecision": null,
+      "recordId": "obs-com-tripledot-blackjack-2.22.08-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "0decac927e12d45657dea27996f0ceba88841aa52e3b84a0e33aa966360a4910"
+    },
+    {
+      "decidedAt": "2026-12-10T16:52:38.092Z",
+      "disposition": "accepted",
+      "id": "425f0f660e3bad3fae645d7c4d19b9f139817c9ba54f46be065ed019be773fca",
+      "previousDecision": null,
+      "recordId": "obs-com-tripledot-blackjack-2.22.08-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "ab48b524b1a52dd4f80a5b77528b431d06ab7528e843ad45fd27884dc57b08fc"
+    },
+    {
+      "decidedAt": "2026-12-10T16:52:38.092Z",
+      "disposition": "accepted",
+      "id": "7cb22a3e217da246ced82bc92d0755f2de824d3b9b017cf69e94891d31a42b57",
+      "previousDecision": null,
+      "recordId": "obs-com-tripledot-blackjack-2.22.08-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "ea3f078ff26b7a4532ff9a94e7c891ea86e28095d8cce575d2d46a3e47e92ed7"
+    },
+    {
+      "decidedAt": "2026-12-10T16:52:38.092Z",
+      "disposition": "accepted",
+      "id": "858a571836e2de1447548bf1e2ea5ea4113776d5c8391e4871a47cb7140ad57c",
+      "previousDecision": null,
+      "recordId": "obs-com-tripledot-blackjack-2.22.08-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "7f10920e99967af150c238c84af63650d262125def15cac8994e811884ab95af"
+    },
+    {
+      "decidedAt": "2026-12-10T16:52:38.092Z",
+      "disposition": "accepted",
+      "id": "98708ad7b9d76a28647ee091e4c839955631352e25282e2700d506d454bdc730",
+      "previousDecision": null,
+      "recordId": "obs-com-tripledot-blackjack-2.22.08-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "601c0aa598d140b271acef823080f3af12a9d89db1162e689d730dcf644740b1"
+    },
+    {
+      "decidedAt": "2026-12-10T16:52:38.092Z",
+      "disposition": "accepted",
+      "id": "bc2f99b9317fd7ce227e884082a430c19dd03b9825e5fc552e75a8b8bcec521e",
+      "previousDecision": null,
+      "recordId": "obs-com-tripledot-blackjack-2.22.08-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "7dbd152685e829807865e3a801ef974322dce9e5a25d63dd1d836f8ea267bb59"
+    },
+    {
+      "decidedAt": "2026-12-10T16:52:38.092Z",
+      "disposition": "accepted",
+      "id": "fd3781e264a06059bc273c2967dbc9169a597784a6bba91168eea629a862456f",
+      "previousDecision": null,
+      "recordId": "obs-com-tripledot-blackjack-2.22.08-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "5b0df1b6971de62a24fd89f27688c349ebc905d4176f778491757938707f7f92"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "Historical architecture documentation for version 2.22.08, advertising and monetization section; IronSource/AdManager mediation.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The documentation describes IronSource/AdManager mediation of banner, interstitial and rewarded ads. No original artifact or runtime behavior was independently examined.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The advertising section identifies IronSource/AdManager mediation in the original game.",
+          "path": "docs/blackjack/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-tripledot-blackjack-2.22.08-001",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:51:33.729Z",
+      "scopeFingerprint": "7dbd152685e829807865e3a801ef974322dce9e5a25d63dd1d836f8ea267bb59",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical architecture documentation for version 2.22.08, telemetry section; Tripledot Analytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation identifies proprietary Tripledot behavioral telemetry and names event and sink methods; no original artifact or runtime behavior was independently examined.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The telemetry section describes Tripledot's proprietary first-party analytics.",
+          "path": "docs/blackjack/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-tripledot-blackjack-2.22.08-002",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:51:33.729Z",
+      "scopeFingerprint": "ea3f078ff26b7a4532ff9a94e7c891ea86e28095d8cce575d2d46a3e47e92ed7",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical architecture documentation for version 2.22.08, telemetry section; Firebase Analytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation identifies Firebase Analytics and its LogEvent overloads among the game's telemetry systems; no original artifact or runtime behavior was independently examined.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The telemetry section identifies Firebase Analytics and FirebaseAnalytics.LogEvent.",
+          "path": "docs/blackjack/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-tripledot-blackjack-2.22.08-003",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:51:33.729Z",
+      "scopeFingerprint": "ab48b524b1a52dd4f80a5b77528b431d06ab7528e843ad45fd27884dc57b08fc",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical architecture documentation for version 2.22.08, telemetry section; Firebase Crashlytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The documentation identifies Firebase Crashlytics for crash and exception reporting; no original artifact or runtime behavior was independently examined.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The telemetry section identifies Firebase Crashlytics crash and exception reporting.",
+          "path": "docs/blackjack/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-tripledot-blackjack-2.22.08-004",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:51:33.729Z",
+      "scopeFingerprint": "601c0aa598d140b271acef823080f3af12a9d89db1162e689d730dcf644740b1",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical architecture documentation for version 2.22.08, telemetry section; Adjust SDK.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The documentation identifies Adjust for attribution and install referrals, naming initialization and tracking methods; no original artifact or runtime behavior was independently examined.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The telemetry section identifies Adjust attribution, initialization and tracking.",
+          "path": "docs/blackjack/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-tripledot-blackjack-2.22.08-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:51:33.729Z",
+      "scopeFingerprint": "5b0df1b6971de62a24fd89f27688c349ebc905d4176f778491757938707f7f92",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical architecture documentation for version 2.22.08, telemetry section; AppsFlyer SDK.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "attribution",
+      "confidenceRationale": "The documentation identifies AppsFlyer as mobile attribution and marketing analytics and names its initialization method; no original artifact or runtime behavior was independently examined.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The telemetry section identifies AppsFlyer attribution and AppsFlyerManager.Init.",
+          "path": "docs/blackjack/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-tripledot-blackjack-2.22.08-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:51:33.729Z",
+      "scopeFingerprint": "7f10920e99967af150c238c84af63650d262125def15cac8994e811884ab95af",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "Historical architecture documentation for version 2.22.08, telemetry section; Unity Analytics.",
+      "artifact": null,
+      "author": "observation-research",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The documentation identifies Unity Analytics engine-level telemetry and its initialization method; no original artifact or runtime behavior was independently examined.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The telemetry section identifies Unity Analytics and UnityEngine.Analytics.Initialize.",
+          "path": "docs/blackjack/architecture.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-tripledot-blackjack-2.22.08-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T16:51:33.729Z",
+      "scopeFingerprint": "0decac927e12d45657dea27996f0ceba88841aa52e3b84a0e33aa966360a4910",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.tripledot.blackjack",
+  "schemaVersion": 1,
+  "versionCode": null,
+  "versionName": "2.22.08"
+}

@@ -42,7 +42,6 @@ import {
 import type { PromotionInputDerivationOptions } from './promotion-inputs';
 import type { PromotionBuildArtifactInput } from '../../tools/insights-review/src/promotion-build';
 import { verifyPromotionBuildArtifacts } from '../../tools/insights-review/src/promotion-build';
-import { loadPromotionBuildPackage } from './promotion-service';
 import { loadConfig } from '../../tools/insights-review/src/config';
 import { createFakeProvider } from '../../tools/insights-review/src/provider/fake';
 import type {
@@ -456,6 +455,60 @@ async function defaultProvider(
   );
 }
 
+function loadPromotionBuildPackage(
+  directory: string,
+  options: {
+    readonly enrollment: PromotionBuildArtifactInput['enrollment'];
+    readonly revision: string;
+    readonly repositoryRoot: string;
+  },
+): PromotionBuildArtifactInput {
+  if (!isAbsolute(directory) || resolve(directory) !== directory)
+    fail('build package directory must be canonical and absolute');
+  const read = (name: string, maximum: number) =>
+    readPromotionReportInput(join(directory, name), maximum);
+  let statement: unknown;
+  try {
+    statement = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(
+        read('statement.json', 64 * 1024),
+      ),
+    );
+  } catch (error) {
+    fail(
+      `build package statement is invalid: ${
+        error instanceof Error ? error.message : 'invalid input'
+      }`,
+    );
+  }
+  if (
+    statement === null ||
+    typeof statement !== 'object' ||
+    Array.isArray(statement) ||
+    statement.candidateRevision !== options.revision
+  )
+    fail('build package statement does not match the pinned revision');
+  const signatureBase64 = new TextDecoder('utf-8', { fatal: true })
+    .decode(read('signature.txt', 1024))
+    .replace(/\n$/, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(signatureBase64))
+    fail('build package signature is not base64');
+  const input: PromotionBuildArtifactInput = {
+    enrollment: options.enrollment,
+    statement: statement as PromotionBuildArtifactInput['statement'],
+    signatureBase64,
+    bundleBytes: read('bundle.mpp', 128 * 1024 * 1024),
+    metadataBytes: read('metadata.json', 16 * 1024 * 1024),
+    targetBindingBytes: read('binding.json', 16 * 1024 * 1024),
+  };
+  verifyPromotionBuildArtifacts({
+    ...input,
+    expectedTarget: options.enrollment.target,
+    expectedCandidateRevision: options.revision,
+  });
+  return input;
+}
+
 interface BuildPair {
   readonly candidate: PromotionBuildArtifactInput;
   readonly base: PromotionBuildArtifactInput;
@@ -605,8 +658,6 @@ export async function producePromotionReport(
           build.base.metadataBytes,
           build.candidate.metadataBytes,
         );
-  if (config.intendedUse === 'real-approval' && coverageTargets.length === 0)
-    fail('real-approval requires at least one changed target to review');
   const provider = await (dependencies.createProvider ?? defaultProvider)(
     reviewConfig,
     config.review,

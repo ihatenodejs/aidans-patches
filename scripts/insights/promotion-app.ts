@@ -59,8 +59,8 @@ import {
   PromotionStoreError,
   promotionApprovalAttribution,
   type PromotionActor,
+  type PromotionCheckPublicationRecord,
   type PromotionDecision,
-  type PromotionEventDeliveryRecord,
   type PromotionReportRecord,
   type PromotionStore,
   type PromotionTargetLease,
@@ -271,6 +271,11 @@ export interface PromotionGitHub {
   upsertCheckRun(
     input: GitHubCheckRunInput,
   ): Promise<{ checkRun: GitHubCheckRun; created: boolean }>;
+  /**
+   * Optional read capability for this App's newest run at a head. When absent,
+   * superseded-check reconciliation reports unavailability and changes nothing.
+   */
+  findCheckRun?(headSha: string, name: string): Promise<GitHubCheckRun | null>;
 }
 
 export interface PromotionAppOptions {
@@ -387,6 +392,16 @@ interface ActorVerification {
 
 function uniqueReasons(values: readonly string[]): string[] {
   return [...new Set(values)];
+}
+
+function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
 }
 
 function sameTarget(
@@ -822,6 +837,56 @@ export class PromotionApp {
     };
   }
 
+  private approvalEvidence(
+    decision: PromotionDecision | null,
+    report: PromotionReportRecord | null,
+    nowMs: number,
+  ): string[] {
+    const approvalId = decision?.approvalId ?? null;
+    if (!approvalId) return [];
+    const approval = this.store.getApproval(approvalId);
+    if (!approval) return [`- Approval \`${approvalId}\`: record unavailable.`];
+    const comparison = decision?.comparisonId
+      ? this.store.getCarryForward(decision.comparisonId)
+      : null;
+    const lines = [
+      `- Approval age: \`${formatDuration(
+        nowMs - approval.approvedAtMs,
+      )}\` (approved \`${new Date(approval.approvedAtMs).toISOString()}\`).`,
+      approval.expiresAtMs === null
+        ? '- Approval expiry: none (valid until revoked).'
+        : `- Approval expiry: \`${new Date(
+            approval.expiresAtMs,
+          ).toISOString()}\` (${
+            nowMs >= approval.expiresAtMs ? 'expired' : 'valid'
+          }).`,
+      `- Approval fingerprint: \`${approval.reviewedRelevantInputFingerprint}\`.`,
+    ];
+    if (decision?.comparisonId)
+      lines.push(
+        comparison
+          ? `- Carry-forward comparison: \`${comparison.comparisonId}\` — result \`${comparison.result}\`, approved fingerprint \`${comparison.approvedFingerprint}\`, target fingerprint \`${comparison.targetFingerprint}\`.`
+          : `- Carry-forward comparison: \`${decision.comparisonId}\` (record unavailable).`,
+      );
+    const targetFingerprint =
+      comparison?.targetFingerprint ??
+      report?.reviewedRelevantInputFingerprint ??
+      null;
+    if (targetFingerprint !== null)
+      lines.push(
+        `- Fingerprint match: \`${
+          approval.reviewedRelevantInputFingerprint === targetFingerprint
+            ? 'match'
+            : 'mismatch'
+        }\`${
+          comparison
+            ? ` (comparison result \`${comparison.result}\`)`
+            : ' (direct approval)'
+        }.`,
+      );
+    return lines;
+  }
+
   private renderDashboard(
     result: Omit<PromotionGateResult, 'dashboard' | 'check'>,
   ): string {
@@ -833,6 +898,7 @@ export class PromotionApp {
       result.reasons.length === 0
         ? ['- none']
         : result.reasons.map((reason) => `- \`${reason}\``);
+    const evidence = this.approvalEvidence(decision, report, result.nowMs);
     const approval = actor
       ? [
           `- Approved by @${actor.login} (\`${actor.permission}\`) via approval \`${
@@ -843,8 +909,14 @@ export class PromotionApp {
             report?.reportId ?? 'unknown',
             report?.reviewedRelevantInputFingerprint ?? 'unknown',
           )}`,
+          ...evidence,
         ]
-      : ['- No valid maintainer approval is recorded for this candidate.'];
+      : [
+          decision?.approvalId
+            ? `- Recorded approval \`${decision.approvalId}\` is not usable for this candidate (\`${decision.reason}\`).`
+            : '- No valid maintainer approval is recorded for this candidate.',
+          ...evidence,
+        ];
     const command =
       report &&
       report.status === 'current' &&
@@ -1015,6 +1087,96 @@ export class PromotionApp {
       conclusion: conclusion ?? null,
       created,
     };
+  }
+
+  /**
+   * Neutralize this App's still-green gate on an older head only when the
+   * current candidate is strictly ahead of it. Missing read capability or any
+   * reconciliation error is a reason, never a gate outcome, and never touches
+   * a foreign App's run.
+   */
+  private async reconcileSupersededChecks(
+    result: PromotionEvaluation,
+    publication: PromotionGateCheckPublication,
+    reasons: string[],
+  ): Promise<void> {
+    const target = this.target();
+    const candidate = publication.headSha;
+    let records: PromotionCheckPublicationRecord[];
+    try {
+      records = this.store.listCheckPublications(target);
+    } catch {
+      reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+      return;
+    }
+    let pending = false;
+    for (const record of records) {
+      if (record.headSha === candidate) continue;
+      if (record.conclusion !== 'success') continue;
+      const findCheckRun = this.github.findCheckRun;
+      if (typeof findCheckRun !== 'function') {
+        reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+        pending = true;
+        continue;
+      }
+      let existing: GitHubCheckRun | null;
+      try {
+        existing = await findCheckRun.call(
+          this.github,
+          record.headSha,
+          PROMOTION_CHECK_NAME,
+        );
+      } catch {
+        reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+        pending = true;
+        continue;
+      }
+      if (!existing) continue;
+      let comparison: GitHubComparison;
+      try {
+        comparison = await this.github.compareCommits(
+          candidate,
+          record.headSha,
+        );
+      } catch {
+        reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+        pending = true;
+        continue;
+      }
+      if (comparison.status !== 'behind') continue;
+      try {
+        await this.github.upsertCheckRun({
+          name: PROMOTION_CHECK_NAME,
+          headSha: record.headSha,
+          status: 'completed',
+          conclusion: 'neutral',
+          output: {
+            title: `Promotion gate superseded for ${record.headSha}`,
+            summary:
+              `Candidate ${candidate} is ahead of ${record.headSha}; ` +
+              'the earlier promotion gate result no longer applies.',
+          },
+          startedAt: new Date(record.updatedAtMs).toISOString(),
+          completedAt: new Date(result.nowMs).toISOString(),
+        });
+      } catch {
+        reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+        pending = true;
+      }
+    }
+    // Keep the superseded row when reconciliation could not complete so a
+    // retry still sees it; recording is otherwise idempotent.
+    if (pending) return;
+    try {
+      this.store.recordCheckPublication({
+        target,
+        headSha: candidate,
+        conclusion: publication.conclusion ?? null,
+        updatedAtMs: result.nowMs,
+      });
+    } catch {
+      reasons.push('SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE');
+    }
   }
 
   /** Authenticate before queueing or consulting GitHub; this does not accept a report. */
@@ -1786,6 +1948,19 @@ export class PromotionApp {
             check = null;
           }
         }
+        if (check) {
+          try {
+            await this.reconcileSupersededChecks(
+              effective,
+              check,
+              publicationReasons,
+            );
+          } catch {
+            publicationReasons.push(
+              'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+            );
+          }
+        }
         return effective;
       });
     } catch {
@@ -1871,150 +2046,6 @@ export class PromotionApp {
     return matches[0] ?? null;
   }
 
-  /**
-   * Find the recorded, authenticated merge-group delivery that names exactly
-   * this stored synthetic report's candidate and base. A report field or a
-   * caller-supplied queue ref is never itself evidence: only a delivery the
-   * controller previously authenticated and recorded can select the queue ref
-   * that the approval path then re-resolves against live GitHub state.
-   */
-  private syntheticApprovalDelivery(record: PromotionReportRecord): {
-    delivery: PromotionEventDeliveryRecord | null;
-    reason: string | null;
-  } {
-    const matches = this.store.listEventDeliveries().filter((delivery) => {
-      const mergeGroup = delivery.mergeGroup;
-      return (
-        delivery.eventKind === 'merge_group' &&
-        delivery.source === 'webhook' &&
-        delivery.authentication.authenticated === true &&
-        delivery.authentication.method === 'hmac' &&
-        delivery.repository.toLowerCase() === this.repository.toLowerCase() &&
-        isMergeGroupHeadRef(delivery.ref) &&
-        delivery.resolvedRevision === record.candidateRevision &&
-        mergeGroup !== undefined &&
-        mergeGroup.baseRef === MERGE_GROUP_BASE_REF &&
-        mergeGroup.baseSha === record.baseRevision
-      );
-    });
-    if (matches.length === 0)
-      return { delivery: null, reason: 'SYNTHETIC_DELIVERY_UNAVAILABLE' };
-    const refs = new Set(matches.map((delivery) => delivery.ref));
-    if (refs.size !== 1)
-      return { delivery: null, reason: 'SYNTHETIC_DELIVERY_AMBIGUOUS' };
-    return { delivery: matches[0]!, reason: null };
-  }
-
-  /**
-   * Resolve trusted state for a stored synthetic report using only the queue
-   * ref from a recorded authenticated delivery. The live main head, queue ref
-   * head, sole canonical queued PR and two-parent group binding are rechecked
-   * before and after state derivation; a moved ref or source fails closed.
-   */
-  private async resolveSyntheticApprovalState(
-    record: PromotionReportRecord,
-  ): Promise<{
-    current: PromotionCurrentState | null;
-    reason: string | null;
-  }> {
-    const match = this.syntheticApprovalDelivery(record);
-    if (!match.delivery)
-      return {
-        current: null,
-        reason: match.reason ?? 'SYNTHETIC_DELIVERY_UNAVAILABLE',
-      };
-    const delivery = match.delivery;
-    const mergeGroup = delivery.mergeGroup;
-    if (
-      !mergeGroup ||
-      delivery.resolvedRevision !== record.candidateRevision ||
-      mergeGroup.baseSha !== record.baseRevision
-    )
-      return { current: null, reason: 'SYNTHETIC_DELIVERY_MISMATCH' };
-    const candidateRevision = delivery.resolvedRevision;
-    const baseRevision = mergeGroup.baseSha;
-
-    let head: GitHubBranchRef;
-    let baseHead: GitHubBranchRef;
-    try {
-      head = await this.github.getRef(delivery.ref);
-      baseHead = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
-    } catch {
-      return {
-        current: null,
-        reason: 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
-      };
-    }
-    if (
-      head.object.type !== 'commit' ||
-      head.object.sha !== candidateRevision ||
-      baseHead.object.type !== 'commit' ||
-      !REVISION.test(baseHead.object.sha)
-    )
-      return { current: null, reason: 'MERGE_GROUP_STATE_CHANGED' };
-    if (baseHead.object.sha !== baseRevision)
-      return { current: null, reason: 'MERGE_GROUP_BASE_NOT_CURRENT' };
-
-    const membership = await this.mergeGroupMembership({
-      headSha: candidateRevision,
-      baseSha: baseRevision,
-    });
-    if (membership.reason !== null || membership.sourceRevision === null)
-      return {
-        current: null,
-        reason: membership.reason ?? 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
-      };
-    const queueContext: PromotionMergeGroupContext = {
-      kind: 'merge-group',
-      queueRef: delivery.ref,
-      candidateRevision,
-      baseRevision,
-      sourceRevision: membership.sourceRevision,
-    };
-    const { current, reason } = await this.resolveState(
-      candidateRevision,
-      baseRevision,
-      record.reportId,
-      undefined,
-      queueContext,
-    );
-    if (!current) return { current: null, reason };
-
-    // State derivation can take time. Re-resolve the ref, base and membership
-    // so a group that moved or left the queue during derivation is never
-    // approved against a stale queue context.
-    let settledHead: GitHubBranchRef;
-    let settledBase: GitHubBranchRef;
-    try {
-      settledHead = await this.github.getRef(delivery.ref);
-      settledBase = await this.github.getBranchHead(PROMOTION_BASE_BRANCH);
-    } catch {
-      return { current: null, reason: 'QUEUE_STATE_CHANGED' };
-    }
-    if (
-      settledHead.object.type !== 'commit' ||
-      settledHead.object.sha !== candidateRevision
-    )
-      return { current: null, reason: 'QUEUE_REF_MOVED' };
-    if (
-      settledBase.object.type !== 'commit' ||
-      settledBase.object.sha !== baseRevision
-    )
-      return { current: null, reason: 'QUEUE_BASE_MOVED' };
-    const settled = await this.mergeGroupMembership({
-      headSha: candidateRevision,
-      baseSha: baseRevision,
-    });
-    if (settled.reason !== null || settled.sourceRevision === null)
-      return {
-        current: null,
-        reason: settled.reason ?? 'MERGE_GROUP_MEMBERSHIP_UNAVAILABLE',
-      };
-    if (settled.sourceRevision !== membership.sourceRevision)
-      return { current: null, reason: 'QUEUE_SOURCE_MOVED' };
-    return { current, reason: null };
-  }
-
   private async recordApproval(
     payload: Extract<
       ParsedWebhookDelivery,
@@ -2025,7 +2056,6 @@ export class PromotionApp {
     approvalId: string | null;
     created: boolean;
     reason: string | null;
-    synthetic?: boolean;
   }> {
     if (payload.comment.user.type !== 'User')
       return { approvalId: null, created: false, reason: 'APPROVER_NOT_HUMAN' };
@@ -2085,23 +2115,11 @@ export class PromotionApp {
     } catch {
       return { approvalId: null, created: false, reason: 'REFS_UNAVAILABLE' };
     }
-    if (!REVISION.test(devRef.object.sha) || !REVISION.test(mainRef.object.sha))
-      return { approvalId: null, created: false, reason: 'REFS_INVALID' };
-
-    // A live dev report keeps the ordinary path. Anything else must be a
-    // stored synthetic group report backed by a recorded authenticated
-    // merge_group delivery and re-verified queue membership; report fields
-    // alone never select a queue context.
-    const liveReport =
-      record.candidateRevision === devRef.object.sha &&
-      record.baseRevision === mainRef.object.sha;
-    const { current, reason: currentReason } = liveReport
-      ? await this.resolveState(
-          devRef.object.sha,
-          mainRef.object.sha,
-          record.reportId,
-        )
-      : await this.resolveSyntheticApprovalState(record);
+    const { current, reason: currentReason } = await this.resolveState(
+      devRef.object.sha,
+      mainRef.object.sha,
+      record.reportId,
+    );
     if (!current)
       return {
         approvalId: null,
@@ -2148,12 +2166,7 @@ export class PromotionApp {
           created: false,
           reason: 'APPROVAL_CONFLICT',
         };
-      return {
-        approvalId,
-        created: false,
-        reason: null,
-        ...(liveReport ? {} : { synthetic: true }),
-      };
+      return { approvalId, created: false, reason: null };
     }
 
     const input = {
@@ -2165,7 +2178,8 @@ export class PromotionApp {
       sourceCommentId: String(payload.comment.id),
       commandDigest,
       approvedAtMs: nowMs,
-      expiresAtMs: null,
+      // The approval cannot outlive the signed report it authorizes.
+      expiresAtMs: record.expiresAtMs,
       attributionVersion: PROMOTION_ATTRIBUTION_VERSION,
     };
     try {
@@ -2182,12 +2196,7 @@ export class PromotionApp {
         reason: storeErrorReason(error).reason,
       };
     }
-    return {
-      approvalId,
-      created: true,
-      reason: null,
-      ...(liveReport ? {} : { synthetic: true }),
-    };
+    return { approvalId, created: true, reason: null };
   }
 
   /**
@@ -2614,8 +2623,6 @@ export class PromotionApp {
     if (serializationFailed)
       return {
         ...evaluation,
-        ok: false,
-        gateStatus: 'failure',
         reason: 'PUBLICATION_SERIALIZATION_FAILED',
         reasons: uniqueReasons([
           ...evaluation.reasons,
@@ -2628,8 +2635,6 @@ export class PromotionApp {
     if (!published)
       return {
         ...evaluation,
-        ok: false,
-        gateStatus: 'failure',
         reason: 'LEASE_LOST',
         reasons: uniqueReasons([...evaluation.reasons, 'LEASE_LOST']),
         dashboard: null,
@@ -3077,9 +3082,7 @@ export class PromotionApp {
           approval: null,
           gate: null,
         };
-      const gate = approval.synthetic
-        ? null
-        : await this.reconcile({ reportId: command.reportId });
+      const gate = await this.reconcile({ reportId: command.reportId });
       return {
         status: 'processed',
         deliveryId: delivery.deliveryId,

@@ -78,8 +78,19 @@ Collections are version 2: the artifact embeds the serialized run input, and
 recorded outputs offline (inert providers, no probe, no provider calls) to
 produce per-member reports and baseline comparisons. Adjudications bind to the
 SHA-256 of each exact output, so re-collecting invalidates them. Finalized
-reports are private, force `gateEligible: false`, and cannot unlock unattended
-work. Adjudication authorship is caller-supplied and self-reported.
+reports are private and gate-ineligible by default. Finalize writes
+`benchmark-review.json` (0600), the unsigned reviewer decision manifest over
+the exact report bytes. An operator signs it offline with
+`bun tools/insights-review/scripts/reviewer-attest.ts --review <benchmark-review.json> --key <private.pem> --reviewer-id <id> --out <reviewer-attestation.json>`;
+the signer prints the reviewer public-key SHA-256 and attestation SHA-256 and
+never the private key. Re-running finalize with `--reviewer-attestation <file>`
+and `--reviewer-public-key <public.pem>` verifies the Ed25519 signature against
+that explicit key, requires the dataset commit, prompt-policy digest and every
+report role/selector/path/digest/verdict/accuracy to match, and sets
+`gateEligible: true` only when every member passes. Without an attestation,
+`gateEligible` remains false with `REPORT_REVIEWER_ATTESTATION_UNSUPPORTED`.
+Attestation does not authenticate adjudication authorship or reviewer
+independence; those remain caller-supplied claims.
 
 Accuracy is `supported / (findings + unexpected)`. `unexpected` measures
 correctness, not alignment with the sampled answer key: a proposal is unexpected

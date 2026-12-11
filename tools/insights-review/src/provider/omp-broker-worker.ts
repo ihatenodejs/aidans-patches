@@ -47,6 +47,8 @@ export interface BrokerWorkerJob {
   readonly cancelSignal?: AbortSignal;
   /** Bounded cleanup wait for a dropped response body. Not a token/time cap. */
   readonly settlementTimeoutMs?: number;
+  /** Fixed Codex client version; present only for `openai-codex` jobs. */
+  readonly codexClientVersion?: string;
 }
 
 /** Narrow session surface needed to run and settle one broker job. */
@@ -316,6 +318,9 @@ export async function runBrokerWorkerJob(
       toolNames: [...OMP_EVIDENCE_TOOL_NAMES],
       maxRequests: request.limits.maxRequests,
       wallTimeMs: request.limits.wallTimeMs,
+      ...(job.codexClientVersion === undefined
+        ? {}
+        : { codexClientVersion: job.codexClientVersion }),
     });
     resolvedModel = {
       role: request.role,

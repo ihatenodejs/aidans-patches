@@ -15,11 +15,13 @@
 //
 //   - the broker owns the only outbound credentials and the only outbound
 //     socket;
-//   - the broker (`startMistralBroker`) creates a private 0700/0710 directory
-//     outside the writable job directory and returns its `broker.sock`;
+//   - the broker (`startBroker` with a fixed provider policy) creates a
+//     private 0700/0710 directory outside the writable job directory and
+//     returns its `broker.sock`;
 //   - the launcher binds that socket file read-only at the fixed guest path
-//     `/job/broker.sock` (no copy, no symlink); the worker speaks HTTP/1.1
-//     `POST /v1/chat/completions` over it and nothing else is reachable;
+//     `/job/broker.sock` (no copy, no symlink); the worker speaks HTTP/1.1 to
+//     the policy's single path (`/v1/chat/completions` or `/codex/responses`)
+//     over it and nothing else is reachable;
 //   - the broker rejects worker `Authorization` headers, arbitrary endpoints,
 //     discovery, credential-bearing headers, and redirects.
 //
@@ -101,7 +103,8 @@ export interface LinuxWorkerSandboxOptions {
   jobDir: string;
   /**
    * Absolute path to the broker's Unix socket (must end in `/broker.sock`),
-   * created by `startMistralBroker` in a private directory outside `jobDir`.
+   * created by the policy-fixed broker server in a private directory outside
+   * `jobDir`.
    */
   brokerSocketPath: string;
   /** Absolute executable the worker may run (`/bin/runtime` inside). */

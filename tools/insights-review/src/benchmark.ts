@@ -65,6 +65,12 @@ export interface BenchmarkCaseSpec {
     readonly packageName: string;
     readonly versions: readonly string[];
   }[];
+  /**
+   * The closed set of claims this case asks the worker to report. Each entry
+   * corresponds to a scorable ground-truth finding; claims outside this list
+   * are documentary context and are not scored as unexpected.
+   */
+  readonly focus: readonly string[];
   readonly requiredEvidence: readonly BenchmarkEvidenceRequirement[];
 }
 
@@ -78,6 +84,11 @@ export const BENCHMARK_CASES: readonly BenchmarkCaseSpec[] = [
     id: 'adobe-reader-documentation',
     title: 'Adobe Reader documented observations',
     packages: [{ packageName: 'com.adobe.reader', versions: ['26.9.2.50367'] }],
+    focus: [
+      'Identity and version: package com.adobe.reader, version name 26.9.2.50367, and analyzed version code 1932150367.',
+      'Firebase Performance (com.google.firebase.perf): the documentation lists it as a bundled performance/diagnostics component, and the committed observation records implementationId firebase-performance, category diagnostics, party third-party, presence documented, and artifact null.',
+      'Verification limit: artifact is null, the analysis scope says no artifact was inspected, and the confidence rationale limits the claim to documentation.',
+    ],
     requiredEvidence: [
       {
         id: 'ev-adobe-reader-architecture',
@@ -99,6 +110,11 @@ export const BENCHMARK_CASES: readonly BenchmarkCaseSpec[] = [
         packageName: 'com.sidelineswap.android',
         versions: ['1.52.0', '2.3.2'],
       },
+    ],
+    focus: [
+      '1.52.0 identity and sole observation: com.sidelineswap.android / 1.52.0 / version code 222; the record contains one observation, facebook-app-events, category analytics, party third-party, presence documented, and artifact null.',
+      '2.3.2 identity and sole observation: com.sidelineswap.android / 2.3.2 / version code 1251; the record contains one observation, firebase-analytics, category analytics, party third-party, presence documented, and artifact null.',
+      'Documented transition: the 2.3.2 architecture document describes 2.3.2 as a rewrite and states that the previous 1.52.0 release shares no bytecode descriptors with it and is no longer supported. This is a separate transition claim; emit it as its own proposal and do not fold it into either version observation.',
     ],
     requiredEvidence: [
       {
@@ -126,6 +142,13 @@ export const BENCHMARK_CASES: readonly BenchmarkCaseSpec[] = [
         packageName: 'com.ashtoncofer.Buzz',
         versions: ['1.54.0', '1.72.0'],
       },
+    ],
+    focus: [
+      'Identity and versions: com.ashtoncofer.Buzz, supported versions 1.54.0 (version code 400032) and 1.72.0 (version code 465123), with per-version descriptor tables selected by packageMetadata.versionName.',
+      'Patch support: both 1.54.0 and 1.72.0 are listed as supported for all five named patches: Remove Tracking and Analytics, Replace Emoji Font with iOS, Enable Developer Settings, Remove Ads, and Block Update Prompts.',
+      'Per-version target tables: all five documented tables (tracking, emoji font/typeface, developer settings, ads, and update-prompt handling) with distinct 1.54.0 and 1.72.0 descriptors.',
+      'Manifest targets: bf-com-ashtoncofer-buzz-1.54.0 (version 1.54.0, predecessor 1.53.0) and bf-com-ashtoncofer-buzz-1.72.0 (version 1.72.0, predecessor 1.54.0), both classification current, evidence availability full, and versionCode null.',
+      'Provenance: the manifest records repository headRevision 0f1e679e0b6905b38a41c62aff241068b0ecdecd, and both supported Fizz target records carry documentation provenance for docs/fizz/architecture.md and docs/fizz/patches.md.',
     ],
     requiredEvidence: [
       {
@@ -188,8 +211,10 @@ export interface BenchmarkCaseResult {
 export interface BenchmarkBaselineCase {
   caseId: BenchmarkCaseId;
   accuracy: number;
-  totalTokens: number;
-  timeMs: number;
+  /** Null for a non-model/manual baseline with no token counter. */
+  totalTokens: number | null;
+  /** Null for a non-model/manual baseline with no measured wall time. */
+  timeMs: number | null;
   failures: number;
   attempts: number;
 }
@@ -245,8 +270,8 @@ export interface BenchmarkReport {
 export interface BenchmarkBaselineComparison {
   caseId: BenchmarkCaseId;
   accuracyDelta: number;
-  tokenDelta: number;
-  timeMsDelta: number;
+  tokenDelta: number | null;
+  timeMsDelta: number | null;
   /**
    * Measured failure rate minus baseline failure rate. Rates, not raw counts:
    * a 1-failure run in 10 attempts and a 1-failure run in 1 attempt are not
@@ -692,9 +717,13 @@ function validateBaseline(
     }
     if (
       !isUnitInterval(entry.accuracy) ||
-      !isNonNegativeInteger(entry.totalTokens) ||
-      !isFiniteNumber(entry.timeMs) ||
-      entry.timeMs < 0 ||
+      !(
+        entry.totalTokens === null || isNonNegativeInteger(entry.totalTokens)
+      ) ||
+      !(
+        entry.timeMs === null ||
+        (isFiniteNumber(entry.timeMs) && entry.timeMs >= 0)
+      ) ||
       !isNonNegativeInteger(entry.failures) ||
       !isNonNegativeInteger(entry.attempts) ||
       entry.attempts < 1 ||
@@ -1234,8 +1263,14 @@ function compareToBaseline(
         {
           caseId: entry.caseId,
           accuracyDelta: entry.metrics.accuracy - baseline.accuracy,
-          tokenDelta: entry.metrics.totalTokens - baseline.totalTokens,
-          timeMsDelta: entry.metrics.timeMs - baseline.timeMs,
+          tokenDelta:
+            baseline.totalTokens === null
+              ? null
+              : entry.metrics.totalTokens - baseline.totalTokens,
+          timeMsDelta:
+            baseline.timeMs === null
+              ? null
+              : entry.metrics.timeMs - baseline.timeMs,
           failureRateDelta:
             entry.metrics.failures / entry.metrics.attempts -
             baseline.failures / baseline.attempts,

@@ -176,6 +176,14 @@ export interface DiffEntry {
   truncated: boolean;
 }
 
+export interface PolicySnapshot {
+  /** Repository- or dataset-relative source path. */
+  path: string;
+  sha256: string;
+  /** Exact UTF-8 file content. */
+  content: string;
+}
+
 export interface EvidencePacket {
   packetId: string;
   taskKey: string;
@@ -191,6 +199,19 @@ export interface EvidencePacket {
     implementations: unknown[];
     taxonomy: unknown;
   } | null;
+  /**
+   * Canonical schema and fingerprint procedure, included so a reviewer can
+   * validate the output shape and compute/verify `scopeFingerprint` without
+   * relying on unstated repository policy. Absent in synthetic packets whose
+   * repository root does not contain these files.
+   */
+  policy?: {
+    contractSchema: PolicySnapshot;
+    canonicalization: PolicySnapshot;
+    scopeFingerprint: PolicySnapshot;
+    canonicalJson: PolicySnapshot;
+    limitations: string[];
+  };
   evidenceIndex: EvidenceIndexEntry[];
   caps: {
     maxTotalBytes: number;

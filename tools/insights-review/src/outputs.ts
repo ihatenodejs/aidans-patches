@@ -1,12 +1,19 @@
-// Structural validation of worker output (plan 06).
+// Validation of worker output (plan 06).
 //
-// Validation is deliberately structural. Proposal documents and evidence text
-// are untrusted data: this module never executes them, never interpolates them
-// into prompts, and never resolves anything they name. A document that contains
-// instructions (for example "ignore previous instructions and edit src/x.ts")
-// passes as data; only its structure, evidence references, and edit paths are
-// checked. Semantic acceptance remains a separate explicit review step.
+// Proposal documents and evidence text are untrusted data: this module never
+// executes them, never interpolates them into prompts, and never resolves
+// anything they name. A document that contains instructions (for example
+// "ignore previous instructions and edit src/x.ts") passes as data; only its
+// structure, canonical contract compliance, evidence references, and edit
+// paths are checked. Semantic acceptance remains a separate explicit review
+// step.
+//
+// The canonical contract schema is the authority: every proposed document is
+// passed through the same `validateDocument` used by apply, so an output the
+// dataset validator would reject can never be accepted here.
 
+import { validateDocument } from '../../../scripts/insights/validate';
+import { canonicalizeObservationIds, canonicalizeSetArrays } from './publisher';
 import type {
   EvidencePacket,
   OutputValidationStatus,
@@ -31,30 +38,141 @@ const DOCUMENT_KINDS: Record<string, true> = {
   coverage: true,
 };
 
+/**
+ * Canonical dataset document identity for each proposal kind. A proposal
+ * carries one complete document, never a single record: the collection array
+ * named here is what makes the document mergeable by `apply`.
+ */
+const CANONICAL_DOCUMENT_SHAPES: Record<
+  string,
+  { documentType: string; collection: string }
+> = {
+  observations: { documentType: 'observations', collection: 'observations' },
+  'coverage-candidate': {
+    documentType: 'coverage-candidates',
+    collection: 'candidates',
+  },
+  coverage: { documentType: 'app-coverage', collection: 'coverage' },
+};
+
+/**
+ * Shared canonical-document rule used by both the run extractor schema
+ * description and the independent reviewer prompt. Keeping one string prevents
+ * the two prompts from drifting apart again.
+ */
+export const CANONICAL_DOCUMENT_SHAPE_RULE =
+  'Every proposals[].document is one complete canonical dataset document, never a single observation, candidate or coverage record. ' +
+  'documentKind "observations" requires documentType "observations" and a document.observations array; ' +
+  'documentKind "coverage-candidate" requires documentType "coverage-candidates" and a document.candidates array; ' +
+  'documentKind "coverage" requires documentType "app-coverage" and a document.coverage array. ' +
+  'Group every record for the same package/version into a single proposal; never emit one proposal per record.';
+
+/**
+ * Complete canonical evidence-object shapes. An evidence array entry is the
+ * object itself, never an evidence ID, and a missing field such as `lines` is a
+ * schema violation. Both the extractor schema description and the reviewer
+ * prompt include this rule.
+ */
+export const CANONICAL_EVIDENCE_RULE =
+  'Every entry in an observation evidence array is one complete canonical evidence object, never an evidence ID and never a partial citation. ' +
+  'Allowed observation evidence objects: ' +
+  'git-commit {type:"git-commit", commit, kind, asOf, note}; ' +
+  'git-blob {type:"git-blob", path, commit, lines, kind, asOf, note}; ' +
+  'docs-path {type:"docs-path", path (must start with "docs/"), commit, lines, kind, asOf, note}; ' +
+  'original-artifact-digest {type:"original-artifact-digest", digest, retention, kind, asOf, note}; ' +
+  'sanitized-report-digest {type:"sanitized-report-digest", digest, inputArtifactDigest, scope, retention, kind, asOf, note}. ' +
+  'lines is required for git-blob and docs-path as {start, end} positive integers, or null when the whole file is cited. ' +
+  'kind is an evidenceKind value, asOf is YYYY-MM-DD, and note explains why the source supports the observation. Do not add fields the schema does not define. ' +
+  'For a historical-documented observation with no artifact evidence in the packet, artifact:null is canonical and original-artifact-digest is not required; do not block on its absence.';
+
+/**
+ * Canonical schema constraints the model most often misses. Dots are
+ * deliberate: the canonical schema (`insights/schema/contract.schema.json`) is
+ * authoritative and `validateDocument` enforces every rule, not just these.
+ */
+export const CANONICAL_DOCUMENT_CONSTRAINT_RULE =
+  'The canonical contract schema insights/schema/contract.schema.json is authoritative for every proposed document, and the run validator enforces it in full; the rules below are the ones most often missed, not the complete set. ' +
+  'confidenceRationale and analysisScope are canonical text fields: non-empty and at most 500 characters. ' +
+  'Observation IDs must match the canonical sequence for the document package and version (obs-<packageSlug>-<versionSlug>-001). ' +
+  'scopeFingerprint is the canonical fingerprint of the observation content excluding scopeFingerprint, and decisions must be consistent with it. The controller recomputes scopeFingerprint from the canonical content after removing the field; emit a syntactically valid 64-hex placeholder when you cannot compute it. A placeholder is not a reason to omit a proposal, return an empty proposals array, or defer review. ' +
+  'Do not add fields the canonical schema does not define. An output outside the schema is a schema-violation and is never applied.';
+
+const CANONICAL_DOCUMENT_FIELDS_RULE =
+  'Observation records use the canonical fields: id, artifact, implementationId, category, party, presence, analysisScope, confidenceRationale, toolRevision, catalogRevision, observedAt, recordedAt, author, evidence, supersedes, scopeFingerprint. ' +
+  'Coverage-candidate records use: id, packageName, targetVersion, patchId, optionPredicate, category, coverage, verification, scopeNote, evidence, author, recordedAt, bundleVersion, channel, metadataSha256, sourceRevision, closureFingerprint, supersedes. ' +
+  'Coverage records use: id, packageName, patchId, metadataSha256, bundleVersion, channel, sourceRevision, closureFingerprint, optionPredicate, appliesToVersions, coverage, targetedCategories, verification, scopeNote, mitigationClaimScope, evidence, historicalAliases, author, scopeFingerprint, predecessor, supersededBy, promotedFrom.';
+
+/**
+ * Canonical observations document example. This is the shape every
+ * `documentKind: "observations"` proposal must carry; `benchmark-runner.ts`
+ * imports the same description instead of keeping a second, divergent one.
+ */
+export const WORKER_OUTPUT_SCHEMA_DESCRIPTION = [
+  CANONICAL_DOCUMENT_SHAPE_RULE,
+  CANONICAL_DOCUMENT_FIELDS_RULE,
+  CANONICAL_DOCUMENT_CONSTRAINT_RULE,
+  CANONICAL_EVIDENCE_RULE,
+  'Observations document example with the canonical collection:',
+  JSON.stringify({
+    kind: 'observation-proposal',
+    proposals: [
+      {
+        documentKind: 'observations',
+        document: {
+          documentType: 'observations',
+          schemaVersion: 1,
+          packageName: '<packageName>',
+          versionName: '<versionName>',
+          versionCode: 12345,
+          observations: [
+            {
+              id: 'obs-<packageSlug>-<versionSlug>-001',
+              artifact: null,
+              implementationId: '<implementationId>',
+              category: '<taxonomy category>',
+              party: 'third-party',
+              presence: 'documented',
+              analysisScope: '<what documentation was inspected>',
+              confidenceRationale: '<why the cited evidence supports presence>',
+              toolRevision: null,
+              catalogRevision: null,
+              observedAt: null,
+              recordedAt: '<RFC 3339 UTC timestamp>',
+              author: '<author>',
+              evidence: [
+                {
+                  type: 'docs-path',
+                  path: '<packet evidence path>',
+                  commit: '<commit>',
+                  lines: { start: 1, end: 1 },
+                  kind: 'documented-source',
+                  asOf: '<YYYY-MM-DD>',
+                  note: '<why this source supports the observation>',
+                },
+              ],
+              supersedes: [],
+              scopeFingerprint: '<sha256>',
+            },
+          ],
+          decisions: [],
+        },
+        evidenceIds: ['<packet evidence id>'],
+      },
+    ],
+    evidenceIds: ['<packet evidence id>'],
+    requestedEvidence: [],
+    uncertainty: { level: 'low', reasons: [] },
+    noImpactReason: null,
+    notes: null,
+  }),
+  'A coverage document example uses documentType "coverage-candidates" with a candidates array, or documentType "app-coverage" with sourceBindings, sourceDecisions, releaseBindings, coverage, carryForwards and decisions arrays.',
+].join('\n');
+
 const UNCERTAINTY_LEVELS: Record<string, true> = {
   low: true,
   medium: true,
   high: true,
 };
-
-/** Canonical document type for each proposed-record kind (contract schema v1). */
-const DOCUMENT_TYPE_FOR_KIND: Record<ProposedRecord['documentKind'], string> = {
-  observations: 'observations',
-  'coverage-candidate': 'coverage-candidates',
-  coverage: 'app-coverage',
-};
-
-/** The non-empty record array each canonical document must carry. */
-const RECORDS_KEY_FOR_KIND: Record<ProposedRecord['documentKind'], string> = {
-  observations: 'observations',
-  'coverage-candidate': 'candidates',
-  coverage: 'coverage',
-};
-
-export interface OutputContractIssue {
-  status: OutputValidationStatus;
-  reason: string;
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -66,281 +184,11 @@ function isStringArray(value: unknown): value is string[] {
   );
 }
 
-function issue(
-  status: OutputValidationStatus,
-  reason: string,
-): OutputContractIssue {
-  return { status, reason };
-}
-
 function failure(
   status: OutputValidationStatus,
   reason: string,
 ): ValidatedOutput {
   return { status, output: null, reasons: [reason] };
-}
-
-function evidenceIdIssue(
-  ids: string[],
-  scope: string,
-): OutputContractIssue | null {
-  const seen = new Set<string>();
-  for (const id of ids) {
-    if (id.trim().length === 0)
-      return issue('schema-violation', `${scope} contains a blank evidence id`);
-    if (seen.has(id))
-      return issue('schema-violation', `${scope} repeats evidence id: ${id}`);
-    seen.add(id);
-  }
-  return null;
-}
-
-/**
- * A proposal must target its own canonical document type and carry at least
- * one identified record. Empty documents and duplicate record ids are vacuous
- * or ambiguous proposals, never acceptable research.
- */
-function proposalDocumentIssue(
-  proposal: ProposedRecord,
-  index: number,
-  seenRecordIds: Set<string>,
-): OutputContractIssue | null {
-  const document = proposal.document;
-  if (!isPlainObject(document))
-    return issue(
-      'schema-violation',
-      `proposals[${index}].document must be an object`,
-    );
-  const documentType = document.documentType;
-  if (typeof documentType !== 'string' || documentType.trim().length === 0)
-    return issue(
-      'missing-required-field',
-      `proposals[${index}].document.documentType is required`,
-    );
-  const expectedType = DOCUMENT_TYPE_FOR_KIND[proposal.documentKind];
-  if (documentType !== expectedType)
-    return issue(
-      'schema-violation',
-      `proposals[${index}].document.documentType ${documentType} does not match ${proposal.documentKind}`,
-    );
-
-  const recordsKey = RECORDS_KEY_FOR_KIND[proposal.documentKind];
-  const records = document[recordsKey];
-  if (!Array.isArray(records) || records.length === 0)
-    return issue(
-      'missing-required-field',
-      `proposals[${index}].document.${recordsKey} must contain at least one record`,
-    );
-
-  const localIds = new Set<string>();
-  for (let recordIndex = 0; recordIndex < records.length; recordIndex += 1) {
-    const record: unknown = records[recordIndex];
-    if (!isPlainObject(record))
-      return issue(
-        'schema-violation',
-        `proposals[${index}].document.${recordsKey}[${recordIndex}] must be an object`,
-      );
-    const recordId = record.id;
-    if (typeof recordId !== 'string' || recordId.trim().length === 0)
-      return issue(
-        'missing-required-field',
-        `proposals[${index}].document.${recordsKey}[${recordIndex}].id must be a non-empty string`,
-      );
-    if (localIds.has(recordId))
-      return issue(
-        'schema-violation',
-        `proposals[${index}].document.${recordsKey} repeats record id: ${recordId}`,
-      );
-    localIds.add(recordId);
-    if (seenRecordIds.has(recordId))
-      return issue(
-        'schema-violation',
-        `proposals[${index}] repeats a proposed record id: ${recordId}`,
-      );
-    seenRecordIds.add(recordId);
-  }
-  return null;
-}
-
-function proposalIssue(
-  proposal: ProposedRecord,
-  index: number,
-  allowedKinds: readonly ProposedRecord['documentKind'][],
-  seenProposalIds: Set<string>,
-  seenRecordIds: Set<string>,
-): OutputContractIssue | null {
-  if (!isPlainObject(proposal))
-    return issue('schema-violation', `proposals[${index}] must be an object`);
-  // The frozen record type has no optional id, but a worker-supplied one must
-  // still be unique when present.
-  const proposalRecord = proposal as unknown as Record<string, unknown>;
-  const proposalId = proposalRecord.id;
-  if (typeof proposalId === 'string') {
-    if (proposalId.trim().length === 0)
-      return issue(
-        'schema-violation',
-        `proposals[${index}].id must not be blank`,
-      );
-    if (seenProposalIds.has(proposalId))
-      return issue('schema-violation', `duplicate proposal id: ${proposalId}`);
-    seenProposalIds.add(proposalId);
-  }
-  if (!allowedKinds.includes(proposal.documentKind))
-    return issue(
-      'schema-violation',
-      `proposals[${index}].documentKind does not match the output kind`,
-    );
-
-  const evidenceIds = proposal.evidenceIds;
-  if (!isStringArray(evidenceIds))
-    return issue(
-      'schema-violation',
-      `proposals[${index}].evidenceIds must be strings`,
-    );
-  if (evidenceIds.length === 0)
-    return issue(
-      'missing-required-field',
-      `proposals[${index}].evidenceIds must not be empty`,
-    );
-  const evidenceIssue = evidenceIdIssue(
-    evidenceIds,
-    `proposals[${index}].evidenceIds`,
-  );
-  if (evidenceIssue !== null) return evidenceIssue;
-
-  return proposalDocumentIssue(proposal, index, seenRecordIds);
-}
-
-/**
- * Post-parse contract invariants that make an output acceptable research.
- * Used by the validator and re-checked by the controller so a lax injected
- * validator can never cause a vacuous or duplicate proposal to be accepted.
- */
-export function outputContractViolation(
-  output: WorkerOutput,
-): OutputContractIssue | null {
-  const evidenceIds = output.evidenceIds as unknown;
-  if (!isStringArray(evidenceIds))
-    return issue('schema-violation', 'evidenceIds must be an array of strings');
-  const topLevelEvidenceIssue = evidenceIdIssue(evidenceIds, 'evidenceIds');
-  if (topLevelEvidenceIssue !== null) return topLevelEvidenceIssue;
-
-  const proposals = output.proposals as unknown;
-  if (!Array.isArray(proposals))
-    return issue('schema-violation', 'proposals must be an array');
-  const requestedEvidence = output.requestedEvidence as unknown;
-  if (!isStringArray(requestedEvidence))
-    return issue(
-      'schema-violation',
-      'requestedEvidence must be an array of strings',
-    );
-  const noImpactReason = output.noImpactReason as unknown;
-  if (noImpactReason !== null && typeof noImpactReason !== 'string')
-    return issue('schema-violation', 'noImpactReason must be a string or null');
-  const notes = output.notes as unknown;
-  if (notes !== null && typeof notes !== 'string')
-    return issue('schema-violation', 'notes must be a string or null');
-
-  switch (output.kind) {
-    case 'observation-proposal':
-    case 'coverage-proposal': {
-      if (proposals.length === 0)
-        return issue(
-          'missing-required-field',
-          `${output.kind} requires at least one proposal`,
-        );
-      if (noImpactReason !== null)
-        return issue(
-          'schema-violation',
-          `${output.kind} must not set noImpactReason`,
-        );
-      const allowedKinds: readonly ProposedRecord['documentKind'][] =
-        output.kind === 'observation-proposal'
-          ? ['observations']
-          : ['coverage', 'coverage-candidate'];
-      const seenProposalIds = new Set<string>();
-      const seenRecordIds = new Set<string>();
-      // Several proposals may target the same document kind (one per
-      // finding); only proposal ids and proposed record ids must be unique.
-      for (let index = 0; index < proposals.length; index += 1) {
-        const proposalIssueResult = proposalIssue(
-          proposals[index] as ProposedRecord,
-          index,
-          allowedKinds,
-          seenProposalIds,
-          seenRecordIds,
-        );
-        if (proposalIssueResult !== null) return proposalIssueResult;
-      }
-      return null;
-    }
-    case 'no-impact-proposal':
-      if (proposals.length !== 0)
-        return issue(
-          'schema-violation',
-          'no-impact-proposal must not include proposals',
-        );
-      if (noImpactReason !== null)
-        return issue(
-          'schema-violation',
-          'no-impact-proposal must not set noImpactReason',
-        );
-      if (typeof notes !== 'string' || notes.trim().length === 0)
-        return issue(
-          'missing-required-field',
-          'no-impact-proposal requires non-empty notes',
-        );
-      if (evidenceIds.length === 0)
-        return issue(
-          'missing-required-field',
-          'no-impact-proposal requires cited evidenceIds',
-        );
-      return null;
-    case 'needs-more-evidence':
-      if (proposals.length !== 0)
-        return issue(
-          'schema-violation',
-          'needs-more-evidence must not include proposals',
-        );
-      if (noImpactReason !== null)
-        return issue(
-          'schema-violation',
-          'needs-more-evidence must not set noImpactReason',
-        );
-      if (requestedEvidence.length === 0)
-        return issue(
-          'missing-required-field',
-          'needs-more-evidence requires requestedEvidence',
-        );
-      return null;
-    case 'no-change':
-      if (proposals.length !== 0)
-        return issue(
-          'schema-violation',
-          'no-change must not include proposals',
-        );
-      if (
-        typeof noImpactReason !== 'string' ||
-        noImpactReason.trim().length === 0
-      )
-        return issue(
-          'missing-required-field',
-          'no-change requires a non-empty noImpactReason',
-        );
-      if (requestedEvidence.length !== 0)
-        return issue(
-          'schema-violation',
-          'no-change must not request additional evidence',
-        );
-      if (evidenceIds.length === 0)
-        return issue(
-          'missing-required-field',
-          'no-change requires cited evidenceIds',
-        );
-      return null;
-    default:
-      return issue('schema-violation', `invalid kind: ${String(output.kind)}`);
-  }
 }
 
 /** Collects evidence citation paths from a proposal document (never executed). */
@@ -392,13 +240,100 @@ function isUnsafePath(path: string): boolean {
   );
 }
 
+/** Required fields per canonical observation evidence object, excluding `type`. */
+const OBSERVATION_EVIDENCE_FIELDS: Record<string, readonly string[]> = {
+  'git-commit': ['commit', 'kind', 'asOf', 'note'],
+  'git-blob': ['path', 'commit', 'lines', 'kind', 'asOf', 'note'],
+  'docs-path': ['path', 'commit', 'lines', 'kind', 'asOf', 'note'],
+  'original-artifact-digest': ['digest', 'retention', 'kind', 'asOf', 'note'],
+  'sanitized-report-digest': [
+    'digest',
+    'inputArtifactDigest',
+    'scope',
+    'retention',
+    'kind',
+    'asOf',
+    'note',
+  ],
+};
+
+/**
+ * Checks one observation evidence entry against the canonical evidence
+ * objects in `insights/schema/contract.schema.json`. Returns a concrete field
+ * path on failure; format-level checks stay with the canonical contract
+ * validator.
+ */
+function validateObservationEvidence(
+  value: unknown,
+  path: string,
+): string | null {
+  if (!isPlainObject(value)) {
+    return `${path} must be a canonical evidence object, not an ID or scalar`;
+  }
+  const type = value.type;
+  if (
+    typeof type !== 'string' ||
+    !Object.hasOwn(OBSERVATION_EVIDENCE_FIELDS, type)
+  ) {
+    return (
+      `${path}.type must be one of ${Object.keys(OBSERVATION_EVIDENCE_FIELDS).join(', ')}; ` +
+      `received ${JSON.stringify(type)}`
+    );
+  }
+  for (const field of OBSERVATION_EVIDENCE_FIELDS[type]!) {
+    if (!Object.hasOwn(value, field)) {
+      return `${path}.${field} is required for ${type} evidence`;
+    }
+  }
+  for (const field of ['path', 'commit', 'kind', 'asOf', 'note', 'digest']) {
+    if (field in value && typeof value[field] !== 'string') {
+      return `${path}.${field} must be a string`;
+    }
+  }
+  if (
+    'inputArtifactDigest' in value &&
+    typeof value.inputArtifactDigest !== 'string'
+  ) {
+    return `${path}.inputArtifactDigest must be a string`;
+  }
+  if ('scope' in value && typeof value.scope !== 'string') {
+    return `${path}.scope must be a string`;
+  }
+  if ('retention' in value && !isPlainObject(value.retention)) {
+    return `${path}.retention must be an object`;
+  }
+  if (
+    type === 'docs-path' &&
+    typeof value.path === 'string' &&
+    !value.path.startsWith('docs/')
+  ) {
+    return `${path}.path must start with "docs/" for docs-path evidence`;
+  }
+  const lines = value.lines;
+  if (lines !== undefined) {
+    if (lines !== null) {
+      if (
+        !isPlainObject(lines) ||
+        !Number.isInteger(lines.start) ||
+        !Number.isInteger(lines.end) ||
+        (lines.start as number) < 1 ||
+        (lines.end as number) < 1
+      ) {
+        return `${path}.lines must be {start, end} positive integers or null`;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Parses and validates one raw worker reply against the packet contract.
  *
  * Status precedence follows the frozen types: malformed JSON, then missing
- * required fields, then schema violations, then evidence/path reference
- * failures. The decision is deterministic and reasons are always populated on
- * failure so a rejection can be audited and retried consistently.
+ * required fields, then structural schema violations, then evidence/path
+ * reference failures, then canonical contract violations (reported as
+ * schema-violation). The decision is deterministic and reasons are always
+ * populated on failure so a rejection can be audited and retried consistently.
  */
 export function validateWorkerOutput(
   task: PlannedTask,
@@ -488,9 +423,19 @@ export function validateWorkerOutput(
     );
   }
   const noImpactReason = parsed.noImpactReason;
+  if (kind === 'no-change') {
+    if (
+      typeof noImpactReason !== 'string' ||
+      noImpactReason.trim().length === 0
+    ) {
+      return failure(
+        'missing-required-field',
+        'no-change requires a non-empty noImpactReason',
+      );
+    }
+  }
 
   const proposals: ProposedRecord[] = [];
-  const seenProposalIds = new Set<string>();
   for (let index = 0; index < rawProposals.length; index += 1) {
     const proposal = rawProposals[index];
     if (!isPlainObject(proposal)) {
@@ -498,20 +443,6 @@ export function validateWorkerOutput(
         'schema-violation',
         `proposals[${index}] must be an object`,
       );
-    }
-    const proposalId = proposal.id;
-    if (proposalId !== undefined) {
-      if (typeof proposalId !== 'string' || proposalId.trim().length === 0)
-        return failure(
-          'schema-violation',
-          `proposals[${index}].id must be a non-empty string`,
-        );
-      if (seenProposalIds.has(proposalId))
-        return failure(
-          'schema-violation',
-          `duplicate proposal id: ${proposalId}`,
-        );
-      seenProposalIds.add(proposalId);
     }
     if (!('documentKind' in proposal)) {
       return failure(
@@ -540,35 +471,70 @@ export function validateWorkerOutput(
         `proposals[${index}].document must be an object`,
       );
     }
+    const canonicalShape = CANONICAL_DOCUMENT_SHAPES[proposal.documentKind]!;
+    if (!Array.isArray(proposal.document[canonicalShape.collection])) {
+      return failure(
+        'schema-violation',
+        `proposals[${index}].document.${canonicalShape.collection} must be an array: ` +
+          `document must be a canonical ${canonicalShape.documentType} document, not a single record`,
+      );
+    }
+    if (proposal.documentKind === 'observations') {
+      const observations = proposal.document.observations as unknown[];
+      for (
+        let observationIndex = 0;
+        observationIndex < observations.length;
+        observationIndex += 1
+      ) {
+        const observation = observations[observationIndex];
+        if (!isPlainObject(observation) || !('evidence' in observation)) {
+          continue;
+        }
+        const evidence = observation.evidence;
+        const observationPath = `proposals[${index}].document.observations[${observationIndex}]`;
+        if (!Array.isArray(evidence)) {
+          return failure(
+            'schema-violation',
+            `${observationPath}.evidence must be an array of canonical evidence objects`,
+          );
+        }
+        for (
+          let evidenceIndex = 0;
+          evidenceIndex < evidence.length;
+          evidenceIndex += 1
+        ) {
+          const reason = validateObservationEvidence(
+            evidence[evidenceIndex],
+            `${observationPath}.evidence[${evidenceIndex}]`,
+          );
+          if (reason !== null) return failure('schema-violation', reason);
+        }
+      }
+    }
     if (!isStringArray(proposal.evidenceIds)) {
       return failure(
         'schema-violation',
         `proposals[${index}].evidenceIds must be strings`,
       );
     }
+    let normalizedDocument: unknown;
+    try {
+      normalizedDocument = canonicalizeObservationIds(
+        canonicalizeSetArrays(proposal.document),
+      );
+    } catch (error) {
+      return failure(
+        'schema-violation',
+        `proposals[${index}].document cannot be canonicalized: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
     proposals.push({
       documentKind: proposal.documentKind as ProposedRecord['documentKind'],
-      document: proposal.document,
+      document: normalizedDocument,
       evidenceIds: proposal.evidenceIds,
     });
-  }
-
-  const output: WorkerOutput = {
-    kind: kind as WorkerOutputKind,
-    proposals,
-    evidenceIds,
-    requestedEvidence,
-    uncertainty: {
-      level: uncertainty.level as WorkerOutput['uncertainty']['level'],
-      reasons: uncertaintyReasons,
-    },
-    noImpactReason,
-    notes,
-  };
-
-  const contractIssue = outputContractViolation(output);
-  if (contractIssue !== null) {
-    return failure(contractIssue.status, contractIssue.reason);
   }
 
   const knownEvidence = new Set(packet.evidenceIndex.map((entry) => entry.id));
@@ -640,5 +606,33 @@ export function validateWorkerOutput(
     }
   }
 
+  // The canonical contract schema is the authority. `apply` runs the same
+  // validator, so anything rejected here would fail there; reject it now with
+  // a concrete field path instead of accepting a document that cannot apply.
+  for (let index = 0; index < proposals.length; index += 1) {
+    try {
+      validateDocument(proposals[index]!.document);
+    } catch (error) {
+      return failure(
+        'schema-violation',
+        `proposals[${index}].document violates the canonical contract: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  const output: WorkerOutput = {
+    kind: kind as WorkerOutputKind,
+    proposals,
+    evidenceIds,
+    requestedEvidence,
+    uncertainty: {
+      level: uncertainty.level as WorkerOutput['uncertainty']['level'],
+      reasons: uncertaintyReasons,
+    },
+    noImpactReason,
+    notes,
+  };
   return { status: 'valid', output, reasons: [] };
 }

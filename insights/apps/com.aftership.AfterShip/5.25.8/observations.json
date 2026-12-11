@@ -1,0 +1,270 @@
+{
+  "decisions": [
+    {
+      "decidedAt": "2026-12-10T15:56:59.075Z",
+      "disposition": "accepted",
+      "id": "116c202717ea020315634bb282406585866073132184462a1afbb51a3d7b02a3",
+      "previousDecision": null,
+      "recordId": "obs-com-aftership-aftership-5.25.8-005",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "67ede4a8577862793acf24ccd5f769ddef18ee6960e157e9a27c9801b832b499"
+    },
+    {
+      "decidedAt": "2026-12-10T15:56:59.075Z",
+      "disposition": "accepted",
+      "id": "2e6170278c3f577ca615dda996a43661ed7fc792f996789b2beda10cb2127060",
+      "previousDecision": null,
+      "recordId": "obs-com-aftership-aftership-5.25.8-002",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "2b2cfe2769c66f2111ca9b5e929b6d50fd707e8669a98aba01348fbbc07e68b5"
+    },
+    {
+      "decidedAt": "2026-12-10T15:56:59.075Z",
+      "disposition": "accepted",
+      "id": "4e5f5ad9724ebff7b85f4d0bddb38762f03f2b93b9631970b41d03242fa3e697",
+      "previousDecision": null,
+      "recordId": "obs-com-aftership-aftership-5.25.8-007",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "64cb42325226f28899a5f06eb34845a190ca4367a711112efd1dfb8320589c8d"
+    },
+    {
+      "decidedAt": "2026-12-10T15:56:59.075Z",
+      "disposition": "accepted",
+      "id": "4fabf39a840ec6033b14d6db9040258cb9d847da7f19f2ace45b8425496a20a7",
+      "previousDecision": null,
+      "recordId": "obs-com-aftership-aftership-5.25.8-001",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "4a7fc6a83644a99e83d0a63b5c2c50151438f7cc357876fdb0ce04131918ebe0"
+    },
+    {
+      "decidedAt": "2026-12-10T15:56:59.075Z",
+      "disposition": "accepted",
+      "id": "90d801c5927014a7f0f942d1c1c5f347f5d26e6590659f3cd69658c4e9446229",
+      "previousDecision": null,
+      "recordId": "obs-com-aftership-aftership-5.25.8-006",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "23f743e097a959fadbc5c564a020e23336de5cf8eb4dfe2c816022a416202821"
+    },
+    {
+      "decidedAt": "2026-12-10T15:56:59.075Z",
+      "disposition": "accepted",
+      "id": "a39f37bcbcced32e4c082a2034936f03bfe2a69ffb945b3f929209f572e93d8e",
+      "previousDecision": null,
+      "recordId": "obs-com-aftership-aftership-5.25.8-003",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "3aeb34c5755e3f2acb7ed72380451249860b55214711c9099cd7872e6749b885"
+    },
+    {
+      "decidedAt": "2026-12-10T15:56:59.075Z",
+      "disposition": "accepted",
+      "id": "e744f8d62ab631199028687e046ab460fde0a30841c5f132db53fc8c7894bad9",
+      "previousDecision": null,
+      "recordId": "obs-com-aftership-aftership-5.25.8-004",
+      "reviewer": "mistral/zai-glm-5-3",
+      "scopeFingerprint": "b0c3f4f5b2ffec6fb6b1e867697657d74848bb8569acaf86144baf8157263260"
+    }
+  ],
+  "documentType": "observations",
+  "observations": [
+    {
+      "analysisScope": "AfterShip 5.25.8 patch specification, Remove Ads and Tracking section.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification names Firebase Analytics and describes targeted Firebase statistics dispatchers and screen reporting. This is documentation, not artifact or runtime verification.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The version-scoped patch specification names Firebase Analytics among the targeted telemetry components.",
+          "path": "docs/aftership/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-aftership-aftership-5.25.8-001",
+      "implementationId": "firebase-analytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:01Z",
+      "scopeFingerprint": "4a7fc6a83644a99e83d0a63b5c2c50151438f7cc357876fdb0ce04131918ebe0",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "AfterShip 5.25.8 patch specification, Remove Ads and Tracking section.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The specification names Firebase Crashlytics as a diagnostic logger targeted by the patch; it does not establish actual execution or transmission.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The version-scoped patch specification identifies Firebase Crashlytics as a targeted diagnostic logger.",
+          "path": "docs/aftership/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-aftership-aftership-5.25.8-002",
+      "implementationId": "firebase-crashlytics",
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:01Z",
+      "scopeFingerprint": "2b2cfe2769c66f2111ca9b5e929b6d50fd707e8669a98aba01348fbbc07e68b5",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "AfterShip 5.25.8 patch specification, Disco ad SDK and placements.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "advertising",
+      "confidenceRationale": "The specification identifies Disco Network SDK initialization, classes and ad placements. No matching implementation is available in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The specification describes Disco SDK initialization and advertising placements targeted in this app version.",
+          "path": "docs/aftership/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-aftership-aftership-5.25.8-003",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:01Z",
+      "scopeFingerprint": "3aeb34c5755e3f2acb7ed72380451249860b55214711c9099cd7872e6749b885",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "AfterShip 5.25.8 patch specification, central analytics and impression telemetry.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "analytics",
+      "confidenceRationale": "The specification identifies first-party behavioral and impression analytics, including StatisticsCenter and AbsListImpEventHelper. No matching registry implementation is supplied.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The specification describes first-party analytics dispatchers and impression telemetry targeted by the patch.",
+          "path": "docs/aftership/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-aftership-aftership-5.25.8-004",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:01Z",
+      "scopeFingerprint": "b0c3f4f5b2ffec6fb6b1e867697657d74848bb8569acaf86144baf8157263260",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "AfterShip 5.25.8 patch specification, Google Play Advertising ID access.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "identifiers",
+      "confidenceRationale": "The specification identifies an AdvertisingIdClient method targeted to return a zeroed advertising ID. It does not establish that the original app retrieved the ID at runtime.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The specification describes the Google Play Advertising ID client and the targeted method.",
+          "path": "docs/aftership/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-aftership-aftership-5.25.8-005",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:01Z",
+      "scopeFingerprint": "67ede4a8577862793acf24ccd5f769ddef18ee6960e157e9a27c9801b832b499",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "AfterShip 5.25.8 patch specification, Logan diagnostic logging.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "diagnostics",
+      "confidenceRationale": "The specification names Logan logging and a com.dianping.logan method as patch targets; no matching implementation is in the supplied registry.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The specification names Logan and its logging method among targeted diagnostic loggers.",
+          "path": "docs/aftership/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-aftership-aftership-5.25.8-006",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "third-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:01Z",
+      "scopeFingerprint": "23f743e097a959fadbc5c564a020e23336de5cf8eb4dfe2c816022a416202821",
+      "supersedes": [],
+      "toolRevision": null
+    },
+    {
+      "analysisScope": "AfterShip 5.25.8 patch specification, native signature check.",
+      "artifact": null,
+      "author": "research-worker",
+      "catalogRevision": null,
+      "category": "integrity",
+      "confidenceRationale": "The specification describes an app native check comparing the signing certificate to the production certificate. The original artifact was not independently inspected.",
+      "evidence": [
+        {
+          "asOf": "2026-12-10",
+          "commit": "6404fa23b6f22c8bfd78e347a73eec8a928d3c39",
+          "kind": "documented-source",
+          "lines": null,
+          "note": "The native signature check section describes the application's certificate integrity check.",
+          "path": "docs/aftership/patches.md",
+          "type": "docs-path"
+        }
+      ],
+      "id": "obs-com-aftership-aftership-5.25.8-007",
+      "implementationId": null,
+      "observedAt": null,
+      "party": "first-party",
+      "presence": "documented",
+      "recordedAt": "2026-12-10T15:56:01Z",
+      "scopeFingerprint": "64cb42325226f28899a5f06eb34845a190ca4367a711112efd1dfb8320589c8d",
+      "supersedes": [],
+      "toolRevision": null
+    }
+  ],
+  "packageName": "com.aftership.AfterShip",
+  "schemaVersion": 1,
+  "versionCode": null,
+  "versionName": "5.25.8"
+}

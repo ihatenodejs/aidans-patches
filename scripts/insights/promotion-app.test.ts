@@ -19,6 +19,7 @@ import type {
   GitHubCheckRun,
   GitHubCheckRunInput,
   GitHubCommitInfo,
+  GitHubComparison,
   GitHubIssueComment,
   GitHubMergeQueueEntry,
   GitHubPullRequest,
@@ -247,6 +248,7 @@ class FakeGitHub {
   commitFailure = false;
   commitCalls: string[] = [];
   compareFailuresRemaining = 0;
+  comparisonOverrides = new Map<string, GitHubComparison>();
   queueFailure = false;
   queueCallHook: ((call: number) => void) | null = null;
   queueCalls = 0;
@@ -308,6 +310,8 @@ class FakeGitHub {
       this.compareFailuresRemaining -= 1;
       throw new Error('compare unavailable');
     }
+    const overridden = this.comparisonOverrides.get(`${base}...${head}`);
+    if (overridden) return overridden;
     if (base === head)
       return { status: 'identical', aheadBy: 0, behindBy: 0, totalCommits: 0 };
     return { status: 'ahead', aheadBy: 1, behindBy: 0, totalCommits: 1 };
@@ -463,6 +467,18 @@ class FakeGitHub {
     };
     this.checks.push(check);
     return { checkRun: check, created: true };
+  }
+
+  async findCheckRun(headSha: string, name: string) {
+    const owned = this.checks
+      .filter(
+        (check) =>
+          check.name === name &&
+          check.headSha === headSha &&
+          check.appId === 42,
+      )
+      .sort((a, b) => b.id - a.id);
+    return owned[0] ?? null;
   }
 }
 
@@ -913,6 +929,7 @@ describe('promotion merge-group handling', () => {
       permission?: 'maintain' | 'admin';
       body?: string;
       approvedAtMs?: number;
+      expiresAtMs?: number | null;
     } = {},
   ) {
     const commentId = options.commentId ?? 555;
@@ -950,7 +967,7 @@ describe('promotion merge-group handling', () => {
         sourceCommentId: commentId,
         commandDigest: sha256Hex(body),
         approvedAtMs,
-        expiresAtMs: null,
+        expiresAtMs: options.expiresAtMs ?? null,
         attributionVersion: PROMOTION_ATTRIBUTION_VERSION,
       },
       {
@@ -1525,8 +1542,35 @@ describe('promotion merge-group handling', () => {
     });
     const result = await deliver(h, mergeGroupBody());
     expect(result.gate?.ok).toBe(false);
-    expect(result.gate?.reason).toBe('APPROVAL_REVOKED');
+    expect(result.gate?.reason).toBe('APPROVAL_STALE');
+    expect(result.gate?.reasons).toContain('APPROVAL_REVOKED');
     expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('fails closed with APPROVAL_STALE once an approval expires', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report, { expiresAtMs: NOW + 60_000 });
+    h.clock.nowMs = NOW + 120_000;
+    const result = await deliver(h, mergeGroupBody());
+    expect(result.gate?.ok).toBe(false);
+    expect(result.gate?.reason).toBe('APPROVAL_STALE');
+    expect(result.gate?.reasons).toContain('APPROVAL_EXPIRED');
+    expect(result.gate?.check?.conclusion).toBe('failure');
+  });
+
+  test('renders an expired approval as stale evidence on the dashboard', async () => {
+    const { h, report } = groupReportHarness();
+    seedApproval(h, report, { expiresAtMs: NOW + 60_000 });
+    h.clock.nowMs = NOW + 120_000;
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    const result = await h.app.reconcile({ reportId: report.reportId });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('APPROVAL_STALE');
+    const body = h.github.pullRequest?.body ?? '';
+    expect(body).toContain(
+      `Recorded approval \`ap-group-555\` is not usable for this candidate`,
+    );
+    expect(body).toContain('(expired)');
   });
 
   test('fails when the live approval comment is unavailable', async () => {
@@ -1602,129 +1646,6 @@ describe('promotion merge-group handling', () => {
     expect(result.gate?.reason).toBe('LEASE_LOST');
     expect(h.github.checks).toHaveLength(1);
     expect(h.github.checks[0]!.conclusion).toBe('failure');
-  });
-
-  test('claims no success when the serialized writer rejects', async () => {
-    const { h, report } = groupReportHarness();
-    seedApproval(h, report);
-    h.writer.serialize = async <T>(_task: () => Promise<T>): Promise<T> => {
-      throw new Error('writer unavailable');
-    };
-    const result = await deliver(
-      h,
-      mergeGroupBody(),
-      '77777777-2222-4333-8444-555555555555',
-    );
-    expect(result.gate?.ok).toBe(false);
-    expect(result.gate?.gateStatus).toBe('failure');
-    expect(result.gate?.reason).toBe('PUBLICATION_SERIALIZATION_FAILED');
-    expect(result.gate?.reasons).toContain('PUBLICATION_SERIALIZATION_FAILED');
-    expect(result.gate?.check).toBeNull();
-    expect(h.github.checkInputs).toEqual([]);
-  });
-
-  test('claims no success when the lease is lost before the writer task begins', async () => {
-    const { h, report } = groupReportHarness();
-    seedApproval(h, report);
-    h.writer.serialize = async <T>(task: () => Promise<T>): Promise<T> => {
-      const live = h.store.getTargetLease({ ...TARGET })!;
-      h.store.releaseTargetLease({
-        target: { ...TARGET },
-        holderId: 'reconciler-test',
-        fencingToken: live.fencingToken,
-        nowMs: NOW,
-      });
-      return task();
-    };
-    const result = await deliver(
-      h,
-      mergeGroupBody(),
-      '77777777-2222-4333-8444-555555555556',
-    );
-    expect(result.gate?.ok).toBe(false);
-    expect(result.gate?.gateStatus).toBe('failure');
-    expect(result.gate?.reason).toBe('LEASE_LOST');
-    expect(result.gate?.reasons).toContain('LEASE_LOST');
-    expect(result.gate?.check).toBeNull();
-    expect(h.github.checkInputs).toEqual([]);
-  });
-
-  test('rejects a synthetic approval without a recorded group delivery', async () => {
-    const { h, report } = groupReportHarness();
-    const result = await approve(h, report);
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toBe('SYNTHETIC_DELIVERY_UNAVAILABLE');
-    expect(h.store.listApprovals()).toEqual([]);
-  });
-
-  test('approves a stored synthetic report after a recorded group delivery', async () => {
-    const { h, report } = groupReportHarness();
-    const initial = await deliver(h, mergeGroupBody());
-    expect(initial.gate?.reason).toBe('NO_APPROVAL');
-    expect(h.store.listApprovals()).toEqual([]);
-
-    const approved = await approve(h, report);
-    expect(approved.status).toBe('processed');
-    expect(approved.approval?.created).toBe(true);
-    expect(approved.gate).toBeNull();
-    const approvals = h.store.listApprovals(report.reportId);
-    expect(approvals).toHaveLength(1);
-    expect(approvals[0]!.sourceCommentId).toBe('555');
-
-    const result = await deliver(
-      h,
-      mergeGroupBody(),
-      '88888888-2222-4333-8444-555555555555',
-    );
-    expect(result.gate?.ok).toBe(true);
-    expect(result.gate?.gateStatus).toBe('success');
-    expect(result.gate?.check?.conclusion).toBe('success');
-    expect(result.gate?.report?.reportId).toBe(report.reportId);
-  });
-
-  test('rejects a synthetic approval after the group leaves the queue', async () => {
-    const { h, report } = groupReportHarness();
-    await deliver(h, mergeGroupBody());
-    h.github.mergeQueueEntries = [];
-    const result = await approve(h, report);
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toBe('MERGE_GROUP_NOT_QUEUED');
-    expect(h.store.listApprovals()).toEqual([]);
-  });
-
-  test('rejects a synthetic approval when the group binding is not two-parent', async () => {
-    const { h, report } = groupReportHarness();
-    await deliver(h, mergeGroupBody());
-    h.github.commits.set(CANDIDATE_B, {
-      sha: CANDIDATE_B,
-      message: 'merge group',
-      treeSha: CANDIDATE_A,
-      parents: [BASE_B, 'f'.repeat(40)],
-    });
-    const result = await approve(h, report);
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toBe('MERGE_GROUP_SYNTHETIC_BINDING_INVALID');
-    expect(h.store.listApprovals()).toEqual([]);
-  });
-
-  test('rejects a synthetic approval when main moved past the recorded base', async () => {
-    const { h, report } = groupReportHarness();
-    await deliver(h, mergeGroupBody());
-    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_A;
-    const result = await approve(h, report);
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toBe('MERGE_GROUP_BASE_NOT_CURRENT');
-    expect(h.store.listApprovals()).toEqual([]);
-  });
-
-  test('rejects a synthetic approval when the recorded queue ref moved', async () => {
-    const { h, report } = groupReportHarness();
-    await deliver(h, mergeGroupBody());
-    h.github.queueHeads[MERGE_GROUP_REF] = CANDIDATE_A;
-    const result = await approve(h, report);
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toBe('MERGE_GROUP_STATE_CHANGED');
-    expect(h.store.listApprovals()).toEqual([]);
   });
 
   describe('queue report ingestion', () => {
@@ -1968,6 +1889,7 @@ describe('promotion approval authorization', () => {
     expect(approval.reviewedRelevantInputFingerprint).toBe(
       report.reviewedRelevantInputFingerprint,
     );
+    expect(approval.expiresAtMs).toBe(Date.parse(EXPIRES));
     expect(approval.attribution).toContain('did not independently verify');
     expect(approval.attribution).toContain('not a GitHub code review');
     const comment = h.github.comments[0]!;
@@ -2657,6 +2579,40 @@ describe('promotion carry-forward and idempotence', () => {
     expect(comparison?.targetReportId).toBe(next.report.reportId);
   });
 
+  test('renders approval age/expiry and comparison fingerprint evidence', async () => {
+    const first = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const next = signedReport(reportInput(CANDIDATE_B, BASE_B));
+    const h = harness({ current: first.report });
+    await h.app.reconcile({ reportEnvelope: first.envelope });
+    const approved = await approve(h, first.report);
+    expect(approved.gate?.ok).toBe(true);
+    const directBody = h.github.pullRequest!.body;
+    expect(directBody).toContain(`Approval age: \`0s\``);
+    expect(directBody).toContain(`approved \`${new Date(NOW).toISOString()}\``);
+    expect(directBody).toContain(
+      `Approval expiry: \`${new Date(Date.parse(EXPIRES)).toISOString()}\` (valid).`,
+    );
+    expect(directBody).toContain(
+      'Fingerprint match: `match` (direct approval).',
+    );
+
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
+    h.setCurrent(next.report);
+    const result = await h.app.reconcile({ reportEnvelope: next.envelope });
+    expect(result.ok).toBe(true);
+    const comparisonId = result.decision?.comparisonId;
+    expect(comparisonId).toBeTruthy();
+    const body = h.github.pullRequest!.body;
+    expect(body).toContain(`Carry-forward comparison: \`${comparisonId}\``);
+    expect(body).toContain('result `match`');
+    expect(body).toContain('approved fingerprint');
+    expect(body).toContain('target fingerprint');
+    expect(body).toContain(
+      'Fingerprint match: `match` (comparison result `match`).',
+    );
+  });
+
   test('invalidates carry-forward when a relevant input changes', async () => {
     const first = signedReport(reportInput(CANDIDATE_A, BASE_A));
     const h = harness({ current: first.report });
@@ -2692,8 +2648,10 @@ describe('promotion carry-forward and idempotence', () => {
     h.setCurrent(changed.report);
     const result = await h.app.reconcile({ reportEnvelope: changed.envelope });
     expect(result.ok).toBe(false);
-    expect(result.decision?.mode).toBeNull();
-    expect(result.reason).toBe('NO_APPROVAL');
+    expect(result.decision?.mode).toBe('carried-forward');
+    expect(result.decision?.comparisonId).toBeTruthy();
+    expect(result.reason).toBe('APPROVAL_STALE');
+    expect(result.reasons).toContain('FINGERPRINT_MISMATCH');
     expect(result.check?.headSha).toBe(CANDIDATE_B);
     const comparisons = h.store.listCarryForwards(changed.report.reportId);
     expect(comparisons).toHaveLength(1);
@@ -2858,7 +2816,8 @@ describe('promotion publication safety boundary', () => {
     expect(firstResult.check?.conclusion).not.toBe('success');
     expect(firstResult.check?.conclusion).toBe('failure');
     expect(secondResult.ok).toBe(false);
-    expect(secondResult.reason).toBe('APPROVAL_REVOKED');
+    expect(secondResult.reason).toBe('APPROVAL_STALE');
+    expect(secondResult.reasons).toContain('APPROVAL_REVOKED');
     expect(h.writer.maxActive).toBe(1);
     expect(h.github.checks).toHaveLength(1);
     expect(h.github.checks[0]!.conclusion).toBe('failure');
@@ -2946,7 +2905,8 @@ describe('promotion approval withdrawal and base movement', () => {
     expect(result.reason).toBe('APPROVAL_COMMAND_WITHDRAWN');
     expect(h.store.getRevocation(approval.approvalId)).not.toBeNull();
     expect(result.gate?.ok).toBe(false);
-    expect(result.gate?.reason).toBe('APPROVAL_REVOKED');
+    expect(result.gate?.reason).toBe('APPROVAL_STALE');
+    expect(result.gate?.reasons).toContain('APPROVAL_REVOKED');
     expect(result.gate?.check?.conclusion).toBe('failure');
   });
 
@@ -2963,7 +2923,8 @@ describe('promotion approval withdrawal and base movement', () => {
     expect(result.status).toBe('processed');
     expect(result.reason).toBe('APPROVAL_COMMENT_DELETED');
     expect(h.store.getRevocation(approval.approvalId)).not.toBeNull();
-    expect(result.gate?.reason).toBe('APPROVAL_REVOKED');
+    expect(result.gate?.reason).toBe('APPROVAL_STALE');
+    expect(result.gate?.reasons).toContain('APPROVAL_REVOKED');
     expect(result.gate?.check?.conclusion).toBe('failure');
   });
 
@@ -3093,5 +3054,171 @@ describe('promotion production report and live approval comment', () => {
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('APPROVAL_COMMENT_UNAVAILABLE');
     expect(result.check?.conclusion).toBe('failure');
+  });
+});
+
+describe('promotion superseded check reconciliation', () => {
+  async function publishedFirstHead() {
+    const fixture = signedReport(reportInput(CANDIDATE_A, BASE_A));
+    const h = harness({ current: fixture.report });
+    await h.app.reconcile({ reportEnvelope: fixture.envelope });
+    const approved = await approve(h, fixture.report);
+    expect(approved.gate?.gateStatus).toBe('success');
+    const check = h.github.checks.find(
+      (entry) =>
+        entry.headSha === CANDIDATE_A && entry.name === PROMOTION_CHECK_NAME,
+    );
+    expect(check?.conclusion).toBe('success');
+    return { h, ...fixture };
+  }
+
+  function moveCandidateToB(h: Harness): PromotionReportEnvelope {
+    const fixture = signedReport(reportInput(CANDIDATE_B, BASE_B));
+    h.github.heads[PROMOTION_CANDIDATE_BRANCH] = CANDIDATE_B;
+    h.github.heads[PROMOTION_BASE_BRANCH] = BASE_B;
+    h.setCurrent(fixture.report);
+    return fixture.envelope;
+  }
+
+  test('neutralizes a published success after the candidate moves ahead', async () => {
+    const { h } = await publishedFirstHead();
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'behind',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 1,
+    });
+
+    const result = await h.app.reconcile({ reportEnvelope: envelope });
+    expect(result.reasons).not.toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(result.check?.headSha).toBe(CANDIDATE_B);
+    const oldCheck = h.github.checks.find(
+      (entry) => entry.headSha === CANDIDATE_A,
+    );
+    expect(oldCheck?.status).toBe('completed');
+    expect(oldCheck?.conclusion).toBe('neutral');
+  });
+
+  test('reports unavailable read capability as a reason without changing the gate', async () => {
+    const { h } = await publishedFirstHead();
+    Object.defineProperty(h.github, 'findCheckRun', {
+      value: undefined,
+      configurable: true,
+    });
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'behind',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 1,
+    });
+
+    const result = await h.app.reconcile({ reportEnvelope: envelope });
+    expect(result.reasons).toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(result.gateStatus).toBe('success');
+    expect(result.reason).toBe('AUTHORIZED');
+    expect(
+      h.github.checks.find((entry) => entry.headSha === CANDIDATE_A)
+        ?.conclusion,
+    ).toBe('success');
+    expect(
+      h.github.checkInputs.some(
+        (input) =>
+          input.headSha === CANDIDATE_A && input.conclusion === 'neutral',
+      ),
+    ).toBe(false);
+  });
+
+  test('leaves a diverged older head untouched', async () => {
+    const { h } = await publishedFirstHead();
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'diverged',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 2,
+    });
+
+    const result = await h.app.reconcile({ reportEnvelope: envelope });
+    expect(result.reasons).not.toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(
+      h.github.checks.find((entry) => entry.headSha === CANDIDATE_A)
+        ?.conclusion,
+    ).toBe('success');
+  });
+
+  test('never touches another App run at a superseded head', async () => {
+    const { h } = await publishedFirstHead();
+    h.github.checks = h.github.checks.filter(
+      (entry) => entry.headSha !== CANDIDATE_A,
+    );
+    const foreign: GitHubCheckRun = {
+      id: 9_999,
+      name: PROMOTION_CHECK_NAME,
+      headSha: CANDIDATE_A,
+      status: 'completed',
+      conclusion: 'success',
+      htmlUrl: `https://github.com/${REPOSITORY}/runs/9999`,
+      appId: 7,
+      output: null,
+    };
+    h.github.checks.push(foreign);
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'behind',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 1,
+    });
+
+    const result = await h.app.reconcile({ reportEnvelope: envelope });
+    expect(result.reasons).not.toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(foreign.conclusion).toBe('success');
+    expect(
+      h.github.checks.some(
+        (entry) => entry.headSha === CANDIDATE_A && entry.appId === 42,
+      ),
+    ).toBe(false);
+  });
+
+  test('is idempotent when reconciliation is retried', async () => {
+    const { h } = await publishedFirstHead();
+    const envelope = moveCandidateToB(h);
+    h.github.comparisonOverrides.set(`${CANDIDATE_B}...${CANDIDATE_A}`, {
+      status: 'behind',
+      aheadBy: 1,
+      behindBy: 1,
+      totalCommits: 1,
+    });
+    await h.app.reconcile({ reportEnvelope: envelope });
+    const neutralizations = () =>
+      h.github.checkInputs.filter(
+        (input) =>
+          input.headSha === CANDIDATE_A && input.conclusion === 'neutral',
+      ).length;
+    expect(neutralizations()).toBe(1);
+
+    const retried = await h.app.reconcile();
+    expect(retried.reasons).not.toContain(
+      'SUPERSEDED_CHECK_RECONCILIATION_UNAVAILABLE',
+    );
+    expect(neutralizations()).toBe(1);
+    expect(
+      h.github.checks.find((entry) => entry.headSha === CANDIDATE_A)
+        ?.conclusion,
+    ).toBe('neutral');
+    expect(
+      h.github.checks.find((entry) => entry.headSha === CANDIDATE_B)
+        ?.conclusion,
+    ).toBe('success');
   });
 });

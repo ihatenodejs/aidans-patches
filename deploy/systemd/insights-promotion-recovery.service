@@ -1,0 +1,70 @@
+# TEMPLATE ONLY. NOT INSTALLED, STARTED, ENABLED, OR CONNECTED.
+#
+# One no-inference gate revalidation pass. This is the documented degraded
+# recovery mode when the event-driven webhook service is unavailable. It has no
+# provider credential and no inference path.
+#
+# The current `revalidate` command shares the service configuration and the
+# exclusive SQLite writer lock, so this unit runs as the service identity and
+# must not run concurrently with insights-promotion.service. A future
+# detection-level recovery command with its own config and lock must use a
+# dedicated identity before both can run. It recomputes and republishes the
+# current candidate/base result; the detection-level hourly `runRecovery` sweep
+# has no CLI and is not deployed. Enable the timer only while the service is
+# stopped. See docs/insights-runbook.md.
+
+[Unit]
+Description=Insights promotion recovery and gate revalidation (no inference)
+Documentation=file:///opt/aidans-patches-insights/current/docs/insights-runbook.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/insights-promotion/promotion-service.json
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=insights-promotion
+Group=insights-promotion
+WorkingDirectory=/opt/aidans-patches-insights/current
+EnvironmentFile=/etc/insights-promotion/promotion.env
+Environment=HOME=/var/lib/insights-promotion
+UnsetEnvironment=OMP_HOME OMP_CONFIG OMP_MODEL OMP_PROVIDER OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY GITHUB_TOKEN GH_TOKEN
+ExecStart=/usr/local/bin/bun /opt/aidans-patches-insights/current/scripts/insights/promotion-service.ts revalidate --config /etc/insights-promotion/promotion-service.json
+TimeoutStartSec=15min
+TimeoutStopSec=30s
+Nice=10
+IOSchedulingClass=best-effort
+
+UMask=0077
+StateDirectory=insights-promotion
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/insights-promotion
+ReadOnlyPaths=/opt/aidans-patches-insights /etc/insights-promotion /srv/insights-promotion/build-artifacts
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RemoveIPC=yes
+LimitCORE=0
+LimitNOFILE=65536
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=insights-promotion-recovery
