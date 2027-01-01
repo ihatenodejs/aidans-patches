@@ -4,7 +4,7 @@ Scope: CI workflows, release/deploy automation, issue templates, and Bun/native 
 
 ## Workflow Map
 
-- `workflows/apk-lab-tests.yml`: selects audit scopes from changed paths, runs the checks each group needs (Web, Docs & Config, Android, Rust, Native), and builds the patch bundle as part of the Android audit.
+- `workflows/apk-lab-tests.yml`: selects audit scopes from changed paths, runs the checks each group needs (Web, Docs & Config, Android, Rust, Native), and builds the patch bundle as part of the Android audit. Pushes to `dev` and `main` produce checks on the exact branch head; pull requests also run against their merge candidate.
 - `workflows/apk-compatibility.yml`: builds `.mpp`/metadata, computes affected packages, reconciles private fixtures, runs real compatibility checks, and reports terminal status.
 - `workflows/release.yml`: Java/Node release pipeline and semantic-release driven only by pushes to the protected `release/main` (stable) and `release/dev` (prerelease) branches, gated by paths to patch build inputs; site and Worker deploy handoffs trigger only for a published stable release from `release/main`.
 - `workflows/deploy-worker.yml`: Worker typecheck/test and conditional Wrangler deployment; invoked by the `release/main` handoff with the post-release branch tip, or manually from `release/main`, and never from `main`/`dev` pushes.
