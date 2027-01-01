@@ -49,4 +49,4 @@ Use neighboring bridges as patterns: `sezzle/ConsentGate.java` for a small guard
 
 Then run the matching real-artifact compatibility check and device smoke from `../tools/apk-lab/AGENTS.md`. Exercise the exact UI/runtime path and monitor for crashes, ANRs, leaks, and main-thread spin. Finish code changes with root `bun run audit`.
 
-Synthetic unit tests in `src/test/` verify transaction rollback logic, recovery state transitions, coordinator mappings, and JNI constant alignment. However, unit tests cannot verify reflection targets or target-app lifecycle behavior; real APK deployment and device testing remain mandatory.
+Synthetic unit tests in `src/test/` verify transaction rollback logic, recovery state transitions, coordinator mappings, and JNI constant alignment. However, unit tests cannot verify reflection targets or target-app lifecycle behavior; real APK deployment and device testing remain mandatory. A passing patch or bridge test does not prove runtime privacy behavior; static or synthetic verification is not a device observation.
