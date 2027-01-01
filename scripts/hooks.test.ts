@@ -907,6 +907,54 @@ describe('pre-push range and hygiene routing', () => {
     expect(git(repository, ['ls-files', '-s'])).toBe(indexBefore);
   });
 
+  test('ignores unstaged edits to paths in the pushed range', async () => {
+    const repository = initRepository();
+    stageFile(repository, 'base.txt', 'base\n');
+    const first = commitAll(repository, 'base');
+    const relative = 'notes/example.md';
+    stageFile(repository, relative, 'committed clean\n');
+    const second = commitAll(repository, 'committed clean');
+
+    fs.writeFileSync(path.join(repository, relative), 'worktree dirty  \n');
+    const indexBefore = git(repository, ['ls-files', '-s']);
+    const result = await run(repository, 'pre-push', {
+      stdin: pushLine(second, first),
+    });
+
+    expect(result.code).toBe(0);
+    expect(messages(result, 'trailing-whitespace')).toEqual([]);
+    expect(git(repository, ['ls-files', '-s'])).toBe(indexBefore);
+    expect(fs.readFileSync(path.join(repository, relative), 'utf8')).toBe(
+      'worktree dirty  \n',
+    );
+  });
+
+  test('reports committed whitespace even when the worktree is clean', async () => {
+    const repository = initRepository();
+    stageFile(repository, 'base.txt', 'base\n');
+    const first = commitAll(repository, 'base');
+    const relative = 'notes/example.md';
+    stageFile(repository, relative, 'committed dirty  \n');
+    const second = commitAll(repository, 'committed dirty');
+
+    fs.writeFileSync(path.join(repository, relative), 'worktree clean\n');
+    const indexBefore = git(repository, ['ls-files', '-s']);
+    const result = await run(repository, 'pre-push', {
+      stdin: pushLine(second, first),
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(
+      messages(result, 'trailing-whitespace').some((message) =>
+        message.includes(relative),
+      ),
+    ).toBe(true);
+    expect(git(repository, ['ls-files', '-s'])).toBe(indexBefore);
+    expect(fs.readFileSync(path.join(repository, relative), 'utf8')).toBe(
+      'worktree clean\n',
+    );
+  });
+
   test('runs no audits on a pushed range', async () => {
     const repository = initRepository();
     stageFile(repository, 'one.txt', 'one\n');
