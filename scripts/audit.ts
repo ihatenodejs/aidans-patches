@@ -1312,6 +1312,7 @@ async function runTest(
       'scripts/dependencies',
       'scripts/rust-projects.test.ts',
       'scripts/generate-patches-readme.test.ts',
+      'scripts/sync-issue-templates.test.ts',
       'scripts/hooks.test.ts',
       'scripts/install-hooks.test.ts',
       'scripts/reconcile-release-notes.test.ts',
@@ -1362,6 +1363,27 @@ async function runTest(
       success: docTestPassed,
       durationMs: docTestRes.durationMs,
       summary: docTestSummary,
+    });
+  }
+  // 9. Generated issue form inventory
+  if (selects(selection, 'scripts', 'ci', 'metadata')) {
+    const issueFormRes = await execCommand('bun', [
+      'scripts/sync-issue-templates.ts',
+      '--check',
+    ]);
+    const passed = issueFormRes.code === 0;
+    if (!passed) {
+      printRawCommandOutput(issueFormRes.stdout, issueFormRes.stderr);
+    }
+    results.push({
+      title: 'Patch Request App Inventory',
+      tool: 'bun',
+      domain: 'web',
+      success: passed,
+      durationMs: issueFormRes.durationMs,
+      summary: passed
+        ? 'Issue form app options match catalog'
+        : 'Issue form drift',
     });
   }
   return printResultsSummary('Test', results);
