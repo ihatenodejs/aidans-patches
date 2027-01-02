@@ -31,7 +31,7 @@ This document details the binary bytecode, asset, and resource patches available
 
 - **Name:** Remove Ads and Tracking
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Composite Feature Patch (`compositeFeaturePatch`)
 - **Dependencies:** None
@@ -47,11 +47,11 @@ Neutralizes advertising and tracking SDKs compiled into the native Android shell
 Stubs out entrypoint methods across all advertising and tracking SDKs:
 
 - **AppLovin MAX:** Stubs `AppLovinMAX.AdView`, `AppLovinMAXAdView`, `AppLovinMAXModuleImpl`, `AppLovinInitProvider`, and `AppLovinSdk`.
-- **Google Mobile Ads (AdMob):** Stubs `ReactNativeGoogleMobileAdsBannerAdViewManager`, `ReactNativeGoogleMobileAdsFullScreenAdModule`, `MobileAdsInitProvider`, and `MobileAds`.
+- **Google Mobile Ads (AdMob):** Stubs `ReactNativeGoogleMobileAdsBannerAdViewManager`, `ReactNativeGoogleMobileAdsFullScreenAdModule`, `MobileAdsInitProvider`, and `MobileAds` (`b` for the obfuscated `initialize` entry).
 - **Rokt Marketing:** Left enabled. Stubbing `MPRoktModule`/`Rokt` breaks `set-loan-term` in the checkout and leaves the loan confirmation disabled; the `shouldShowRokt` selector is still forced false in Hermes.
 - **Adjoe (Playtime):** Stubs `Playtime` and `RNPlaytimeSdkModule`.
 - **InBrain Surveys:** Stubs `InBrainSurveysModule`.
-- **Tracking SDKs:** AppsFlyer (`AppsFlyerLib`), FullStory (`FS`), Braze (`Braze`, `BrazeBannerManager`), mParticle (`MParticle`), Firebase Analytics & Perf (`FirebaseAnalytics`, `FirebasePerformance`), Facebook SDK (`FacebookInitProvider`, `FBAppEventsLoggerModule`), and AppCenter Analytics.
+- **Tracking SDKs:** AppsFlyer (`AppsFlyerLib`), FullStory (`FS`), Braze (`Braze`, `BrazeBannerManager`), mParticle (`MParticle`), Firebase Analytics (`FirebaseAnalytics`, obfuscated `c`/`e`/`g`/`j` methods), obfuscated Firebase Performance (`LLl/d`), and Facebook SDK (`FacebookInitProvider`, `FBAppEventsLoggerModule`).
 - **AAID:** Zeros Google Play Advertising ID via `AdvertisingIdClient.Info` (`getId` -> `"00000000-0000-0000-0000-000000000000"`, `isLimitAdTrackingEnabled` -> `true`).
 
 ##### Hermes Raw Resource Layer (`assets/index.android.bundle`)
@@ -78,7 +78,7 @@ Selectors are located by their property name in the memoized selector wrappers, 
 
 - **Name:** Clean Authentication
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -92,8 +92,8 @@ In patched/re-signed builds, phone SMS verification fails due to Play Integrity 
 
 Modifies `assets/index.android.bundle`:
 
-1. **Unmount Phone Subtree:** Locates the `InnerForm` function whose bytecode at offset `+3587` equals `6f 33 0c 03 0b 0a` and replaces with `94 33 ae 04 00 00` (`LoadConstNull r3; PutByIdShort r1, r3, ...`), causing the phone input subtree to evaluate to null before being added to the social component.
-2. **Donor String Recycling:** Re-points string table entries to donor string `../src/features/login/components/loginView/components/loginForm/components/innerForm/components/authPhoneTextInput/authPhoneTextInput.stories` to replace `"Enter your mobile number to log in or sign up."` with a Google-only sign-in prompt (and optional patch disclaimer).
+1. **Unmount Phone Subtree:** Locates the `InnerForm` function whose bytecode at offset `+0x10DD` equals `6f 34 0c 02 0b 0a` and replaces it with `94 34 ae 04 00 00` (`LoadConstNull r3; PutByIdShort r1, r3, ...`), causing the phone input subtree to evaluate to null before being added to the social component.
+2. **Donor String Recycling:** Re-points the `"Enter your mobile number to log in or sign up."` and `"Let's start with your mobile number."` string table entries to unreferenced single-byte donor strings (`yarn typedoc ./src/index.tsx --out ./docs/api-reference --tsconfig ./tsconfig.json --readme none --sort source-order --excludeInternal` and `storeDirectory boot Avibra join-benefits fetch (sagas/index.ts:684-688) + AMP eligibility fetches (:890-900, call sites :942/:1056/:1136/:1197)`) to replace them with a Google-only sign-in prompt (and optional patch disclaimer).
 3. **Mandatory Rehash:** Recomputes trailing Hermes footer SHA-1 hash.
 
 ---
@@ -102,7 +102,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Unlock Custom App Icons
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -126,7 +126,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Enable App Debugging
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `false` (Disabled by default)
 - **Type:** Android XML Resource Patch (`resourcePatch`)
 - **Dependencies:** None
@@ -145,7 +145,7 @@ Parses `AndroidManifest.xml` and adds `android:debuggable="true"` to the `<appli
 
 - **Name:** Unlock Developer Settings
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `false` (Disabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -168,7 +168,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Unlock Receipt Scanner
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `false` (Disabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** `Unlock Developer Settings`
@@ -191,7 +191,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Configure Shortcuts
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -215,10 +215,10 @@ Customizes which items appear in the "Your Shortcuts" carousel on Home and Shop 
 
 Modifies `assets/index.android.bundle`:
 
-1. Validates Hermes function `#90129` (offset `0x01b6cd83`, capacity 57) and donor function `#85895` (offset `0x01b1aa98`, capacity 154).
+1. Validates Hermes function `#87834` (offset `0x1c44738`, capacity 57) and donor function `#63955` (offset `0x1a4aeb8`, capacity 189).
 2. Synthesizes a predicate in the donor region filtering the shortcut item's `name` property. The predicate uses `GetByIdShort` for the bundle's current `name` identifier, `JStrictEqualLong` for the null guard, and short strict-equality jumps for each excluded name. Excluded names are `user_referrals`, `sezzle_mobile`, `offers`, `giveaway`, `earn`, `amazon_deals`, `amazonDeals`, `anywhere`, the cohort-specific `anywhere_{50,75,90,95}_pct_off` variants, and the opt-in `sezzle_points`, `sezzle_spend`, and `sezzle_up`.
-3. The string table has no entries for `anywhere_{50,75,90,95}_pct_off` or `sezzle_points`; the patch repurposes inert Storybook source-path strings as donor storage for these names before adding them to the predicate. The null guard uses the long jump variant because the short `Addr8` offset overflows once several names are excluded.
-4. Re-points `#90129`'s function header to the synthesized donor logic.
+3. The string table has no entries for `user_referrals`, `amazon_deals`, `amazonDeals`, `anywhere_{50,75,90,95}_pct_off`, or `sezzle_points`; the patch repurposes inert single-byte package-metadata strings (Rollbar/Nitro/Adyen/Stripe package descriptions, authors, and repository URLs) as donor storage for these names before adding them to the predicate. Source-path strings are not used because FullStory's injected `dataSourceFile` props reference them and rewriting a rendered component's source path breaks that component at runtime. The null guard uses the long jump variant because the short `Addr8` offset overflows once several names are excluded.
+4. Re-points `#87834`'s function header to the synthesized donor logic.
 5. Recomputes Hermes footer hash.
 
 ---
@@ -227,7 +227,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Hide Sezzle Mobile
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `false` (Disabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -250,7 +250,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Remove Promos & Giveaways
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -273,6 +273,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Base Giveaways (Always applied):** Neutralizes `useRoktGiveawaysEnabled`, `useMarketingGiveaway`, and `useGiveawayScreenStatus`.
 - **Deal Popovers:** Stubs `useStoreOfferModalConfig`, `useWebviewDealsPopoverConfig`, `useSingleMerchantDeal`, `useIsOffersV2Enabled`, and `useIsOfferSurfaceEnabled`.
+- **Hook stubs:** Hooks whose return values are dereferenced by consumers return valid empty shapes/literals (e.g. `useWalletEmptyStateMarketing`, `useOfferBoostBanner`, `useConvertPointsToSpendBanner`, `usePlaytimeCampaigns`, `useSingleMerchantDeal`, and `useTriviaGiveawayBanner`); component hooks and null-state hooks return JS `null`; `useWalletMarketingMerchants` returns an empty array.
 - **Removed upstream in 5.3.24:** `useGiveawayShopRoutingEnabled` and `useIsNewOfferModalEnabled` no longer exist in the bundle, so no patch step is required.
 - **Knot Account Linking:** Stubs `useKnotActivationModalEnabled`, `useKnotActivationModalGate`, and `useKnotBannerVisibility`.
 - **Wallet Marketing:** Stubs `useWalletMarketingMerchants`, `useWalletEmptyStateMarketing`, and `useOfferBoostBanner`.
@@ -288,7 +289,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Remove Rewards
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -312,7 +313,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Remove Sezzle Subscriptions
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `false` (Disabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -326,14 +327,14 @@ Removes references to Sezzle's subscription plans (Sezzle Anywhere and Sezzle Pr
 
 Modifies `assets/index.android.bundle`:
 
-1. **Account Menu Benefits & Anywhere Banner:** In `AccountView` (`0x12c11ea`), patches the conditional subscriptions branch at offset `+0x133c` (`b0 0c 44` -> `7e 7e 7e`), bypassing the entire subscription array construction and jumping directly to `+0x14ce`, eliminating Sezzle Anywhere and Sezzle Premium benefit entries while preserving remaining benefits (Sezzle Mobile, Sezzle Points, Sezzle Spend, Sezzle Up, Sezzle Balance). Additionally, at offset `+0x11eb`, replaces the Anywhere banner short-circuit evaluation prologue (`10 19 50 b2 06 19 10 19 48` -> `96 19 7e 7e 7e 7e 7e 7e 7e`), forcing condition register `r25` to `false` so that the conditional jump at `+0x11f4` (`b2 2c 19` -> `JmpFalse +0x2c`) always triggers and skips over the entire `sezzleAnywhereBanner` JSX container, passing `false` to the JSX array and cleanly eliminating the "Pay later anywhere Visa is accepted" card banner from the Account screen.
+1. **Account Menu Benefits & Anywhere Banner:** In `AccountView` (`#43706` at `0x169ffd5`), patches the subscriptions jump at `+0x1341` (`b0 21 68 b0 1e 67 b2 0f 08 b0 06 5f b2 09 5e b0 12 66 b0 0f 64 b0 0c 2c b0 09 2b 08 67 00 00 ae 59` -> `08 67 00 00 af 74 00 00 00` plus 24 `7e` bytes), landing at `+0x13b9`. It also stubs the anonymous subscription-section builder (`#82003`), hides the Anywhere banner at `+0x2CF2` (`6f 2a 2c 02 2b 2a` -> `94 2a ae 04 00 00`), and skips the `AccountView` Anywhere row at `+0x1362`, eliminating Sezzle Anywhere and Sezzle Premium benefit entries while preserving remaining benefits (Sezzle Mobile, Sezzle Points, Sezzle Spend, Sezzle Up, Sezzle Balance).
 2. **Home Gift Cards Carousel (`removeHomeGiftCards`, default enabled):** Stubs `HorizontalGiftCardStoresList` with `LoadConstNull; Ret`, unmounting the `carousel-giftcards` store carousel on Home. Set `removeHomeGiftCards=false` to keep the carousel.
-3. **Wallet Screen Banner:** Neutralizes `WalletBanner` prologue (`34 0e 00 40` -> `93 01 76 01`) and `WalletBannerCarousel` prologue (`34 07 00 40` -> `93 01 76 01`), returning `undefined` to cleanly unmount single and carousel promotional Anywhere subscription banners (`wallet-banner-box`).
+3. **Wallet Screen Banner:** Neutralizes `WalletBanner` prologue (`40 1e 19 89` -> `93 01 76 01`) and `WalletBannerCarousel` prologue (`34 07 00 40` -> `93 01 76 01`), returning `undefined` to cleanly unmount single and carousel promotional Anywhere subscription banners (`wallet-banner-box`).
 4. **Wallet Screen Gift Cards:** Neutralizes `GiftCardsSection` prologue (`34 05 00 40` -> `93 01 76 01`), returning `undefined` to cleanly unmount the Gift cards section (all gift cards require an active Anywhere subscription).
-5. **Orders Tab Help:** In `GetHelpScreen`'s priority support closure `#64670` (`0x16ed5a8`), replaces the prologue (`34 01 00 3b 02 01` -> `08 02 00 00 76 02`), returning an empty array `[]` so "Priority Customer Support" (an Anywhere-only feature/ad) is never mounted in the Help options list.
+5. **Orders Tab Help:** In `GetHelpScreen`'s priority support closure `#71954` (`0x1afc2fd`), replaces the prologue (`34 01 00 3b 02 01` -> `08 02 00 00 76 02`), returning an empty array `[]` so "Priority Customer Support" (an Anywhere-only feature/ad) is never mounted in the Help options list.
 6. Recomputes Hermes footer hash.
 
-> **5.3.24 implementation note:** The Account benefit entries are removed by stubbing the anonymous subscription-section builder (`#82424`) and skipping the `AccountView` Anywhere row at `+0x1343`; the offset details in item 1 reflect an earlier revision.
+> **5.3.28 implementation note:** The Account benefit entries are removed by patching the `AccountView` subscriptions jump, stubbing the anonymous subscription-section builder (`#82003`), and skipping the `AccountView` Anywhere row at `+0x1362`.
 
 Note: To remove the "Pay Later Anywhere" shortcut on the home screen carousel, configure the `hidePayLaterAnywhere` option (enabled by default) in [Configure Shortcuts](#patch-configure-shortcuts).
 
@@ -343,7 +344,7 @@ Note: To remove the "Pay Later Anywhere" shortcut on the home screen carousel, c
 
 - **Name:** Replace AI Discover with Products
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -357,10 +358,13 @@ Replaces the AI Discover search and shopping interface with Sezzle's original no
 
 Modifies `assets/index.android.bundle`:
 
-1. In `ProtectedStack`, scans for the `useDiscoverTab().isEnabled` call chain and replaces `45 28 0b 31 d9 74` with false constants.
+1. In `useDiscoverTabBarState` (`#48092` at `0x182952e`), scans for the `useDiscoverTab().isEnabled` call chain and replaces it with true constants when the route is kept (false when `removeProductsTab` is enabled), so `ProtectedStack`'s tab effect does not redirect away from the Products route.
 2. Stubs `useDiscoverTabEnabled` to `false`, `SezzleAIBanner` to `null`, and `SezzleAIPill` to `null`.
-3. If `removeProductsTab` is `true`, stubs `resolveShouldRenderProductsTab` to `false`.
-4. Recomputes Hermes footer hash.
+3. Rewires the `DiscoverTab` route in `ProtectedStack` (`#29955` at `0x134a009`) to mount the `UnifiedSearch` module: replaces dependency module ID `13804` with `5820` at bundle offset `0xA79A1C`, route component key string `3242` (`DiscoverStack`) with `102` (`default`) at `+0x2977`, route visibility `13 03 25` with `96 03 7e` at `+0x298B`, and route label string `14691` (`navigation.DiscoverTab`) with `30197` (`navigation.Products`) at `+0x299C`.
+4. Rewires the Products route icon environment to the local `useTabBarIcons()` map at `+0x29A9` and replaces the Discover `tabBarIcon` closure with the 31-byte shopping-cart closure used by the Products tab.
+5. Replaces the Discover `tabPress`/`focus` listener block at `+0x29C3` with `Screen.initialParams = { tab: "products", preFilter: null }`, so `UnifiedSearch` opens its Products search view.
+6. If `removeProductsTab` is `true`, skips the route rewires and forces the route hidden at `+0x298B` (`95 03 7e`).
+7. Recomputes Hermes footer hash.
 
 ---
 
@@ -368,7 +372,7 @@ Modifies `assets/index.android.bundle`:
 
 - **Name:** Rename Shop to Home
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -382,7 +386,8 @@ Renames the Shop bottom navigation tab to Home. The tab still hosts Sezzle's sto
 Modifies `assets/index.android.bundle`:
 
 1. Changes the bottom navigation tab label from `"Shop"` to `"Home"` in `ProtectedStack`.
-2. Recomputes Hermes footer hash.
+2. Changes the Shop tab icon lookup from `shopping-cart` (id `31219`) to `home` (id `1795`) at the Shop `tabBarIcon` closure, and changes the first entry of the `useTabBarIcons()` icon list literal from `shopping-cart` to `home` so the icon lookup resolves.
+3. Recomputes Hermes footer hash.
 
 #### 3. Why StoreRoot Is Not Rewritten
 
@@ -398,7 +403,7 @@ The previous revision replaced `StoreRoot`'s feed composition with a synthetic d
 
 - **Name:** Clean Home
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -428,7 +433,7 @@ Modifies `assets/index.android.bundle`. For each configured component, the first
 
 - **Name:** Patch Consent Screen
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Dalvik Bytecode Patch (`bytecodePatch`) with Extension DEX (`extendWith`)
 - **Dependencies:** `Clean Authentication`
@@ -450,7 +455,7 @@ Informs users that the app is patched and prevents interaction until acknowledge
 
 - **Name:** Suppress In-App Updates and Rating Prompts
 - **Target Package:** `com.sezzle.sezzlemobile`
-- **Supported Versions:** `5.3.24`
+- **Supported Versions:** `5.3.28`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None

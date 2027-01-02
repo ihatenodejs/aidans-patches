@@ -1,7 +1,7 @@
 # Sezzle Android App Hidden Feature Flags & Cohort Catalog
 
 **Target Package:** `com.sezzle.sezzlemobile`
-**Analyzed Version:** `5.3.24` (VersionCode: `2106`)
+**Analyzed Version:** `5.3.28` (VersionCode: `2170`)
 **Target Runtime:** React Native Fabric / Hermes Bytecode v98 (`assets/index.android.bundle`) & Dalvik (`base.apk`)
 
 ---
@@ -368,13 +368,13 @@ To unlock the built-in Cohort Debugger without server-side permission, the predi
 
 The Morphe patches developed in this repository directly target several of the feature gates cataloged above:
 
-| Feature Area / Hook            | Gating Mechanism                                    | Shipped Morphe Patch                                                                    | Patch File                                                     |
-| ------------------------------ | --------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| **Development Settings**       | `isInternalUser` / `eventAlerts`                    | [Unlock Developer Settings](patches.md#patch-unlock-developer-settings)                 | `patches/.../dev/UnlockDevSettingsPatch.kt`                    |
-| **Receipt Scanner V2**         | `useIsUpsideReceiptScanningEnabled`                 | [Unlock Receipt Scanner](patches.md#patch-unlock-receipt-scanner)                       | `patches/.../features/UnlockReceiptScannerPatch.kt`            |
-| **Launcher App Icons**         | `userShouldSeeChangeAppIcon`                        | [Unlock Custom App Icons](patches.md#patch-unlock-custom-app-icons)                     | `patches/.../customization/UnlockCustomAppIconsPatch.kt`       |
-| **Non-AI Products Tab**        | `useDiscoverTab` / `resolveShouldRenderProductsTab` | [Replace AI Discover with Products](patches.md#patch-replace-ai-discover-with-products) | `patches/.../navigation/ReplaceAiDiscoverWithProductsPatch.kt` |
-| **Sezzle Mobile Cellular**     | `useIsSezzleMobilePlanEnabled`                      | [Hide Sezzle Mobile](patches.md#patch-hide-sezzle-mobile)                               | `patches/.../navigation/HideSezzleMobilePatch.kt`              |
-| **Deals & Popovers**           | `useSelectPopupOffers` / `useRoktGiveawaysEnabled`  | [Remove Promos & Giveaways](patches.md#patch-remove-promos--giveaways)                  | `patches/.../navigation/RemovePromosAndGiveawaysPatch.kt`      |
-| **Rewards Navigation**         | `useIsShowEarnTabEnabled`                           | [Remove Rewards](patches.md#patch-remove-rewards)                                       | `patches/.../navigation/RemoveRewardsPatch.kt`                 |
-| **Personal Finance Dashboard** | `StoreRoot` children composition                    | [Rename Shop to Home](patches.md#patch-rename-shop-to-home)                             | `patches/.../navigation/ReplaceShopWithHomePatch.kt`           |
+| Feature Area / Hook            | Gating Mechanism                                   | Shipped Morphe Patch                                                                    | Patch File                                                     |
+| ------------------------------ | -------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| **Development Settings**       | `isInternalUser` / `eventAlerts`                   | [Unlock Developer Settings](patches.md#patch-unlock-developer-settings)                 | `patches/.../dev/UnlockDevSettingsPatch.kt`                    |
+| **Receipt Scanner V2**         | `useIsUpsideReceiptScanningEnabled`                | [Unlock Receipt Scanner](patches.md#patch-unlock-receipt-scanner)                       | `patches/.../features/UnlockReceiptScannerPatch.kt`            |
+| **Launcher App Icons**         | `userShouldSeeChangeAppIcon`                       | [Unlock Custom App Icons](patches.md#patch-unlock-custom-app-icons)                     | `patches/.../customization/UnlockCustomAppIconsPatch.kt`       |
+| **Non-AI Products Tab**        | `useDiscoverTab` / `useDiscoverTabBarState`        | [Replace AI Discover with Products](patches.md#patch-replace-ai-discover-with-products) | `patches/.../navigation/ReplaceAiDiscoverWithProductsPatch.kt` |
+| **Sezzle Mobile Cellular**     | `useIsSezzleMobilePlanEnabled`                     | [Hide Sezzle Mobile](patches.md#patch-hide-sezzle-mobile)                               | `patches/.../navigation/HideSezzleMobilePatch.kt`              |
+| **Deals & Popovers**           | `useSelectPopupOffers` / `useRoktGiveawaysEnabled` | [Remove Promos & Giveaways](patches.md#patch-remove-promos--giveaways)                  | `patches/.../navigation/RemovePromosAndGiveawaysPatch.kt`      |
+| **Rewards Navigation**         | `useIsShowEarnTabEnabled`                          | [Remove Rewards](patches.md#patch-remove-rewards)                                       | `patches/.../navigation/RemoveRewardsPatch.kt`                 |
+| **Personal Finance Dashboard** | `StoreRoot` children composition                   | [Rename Shop to Home](patches.md#patch-rename-shop-to-home)                             | `patches/.../navigation/ReplaceShopWithHomePatch.kt`           |

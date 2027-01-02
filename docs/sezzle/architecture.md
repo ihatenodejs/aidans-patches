@@ -6,8 +6,8 @@
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Application Name**        | Sezzle: Buy Now, Pay Later                                                                                                                                                                                                                      |
 | **Package Name**            | `com.sezzle.sezzlemobile`                                                                                                                                                                                                                       |
-| **Supported Version**       | `5.3.24` (Morphe Compatibility: `5.3.24`, `minSdk` 24)                                                                                                                                                                                          |
-| **Analyzed Version Code**   | `2106` (Derived from APK analysis; Constants specifies version string)                                                                                                                                                                          |
+| **Supported Version**       | `5.3.28` (Morphe Compatibility: `5.3.28`, `minSdk` 24)                                                                                                                                                                                          |
+| **Analyzed Version Code**   | `2170` (Derived from APK analysis; Constants specifies version string)                                                                                                                                                                          |
 | **Minimum SDK**             | `24` (Android 7.0)                                                                                                                                                                                                                              |
 | **Distribution Format**     | APKM (`ApkFileType.APKM`)                                                                                                                                                                                                                       |
 | **Technology Stack**        | React Native Fabric (New Architecture) compiled to **Hermes Bytecode v98** (`assets/index.android.bundle`), native Android host (`MainActivity` extending `ReactActivity`), Microsoft CodePush, and Morphe Java extension (`ConsentGate.java`). |
@@ -50,8 +50,8 @@ Sezzle is a hybrid financial services application that facilitates "Buy Now, Pay
 ### 2.2 JavaScript / Hermes Bytecode Layer (`assets/index.android.bundle`)
 
 - **Bytecode Standard:** Hermes v98 (`0x62`), Magic: `c6 1f bc 03 c1 03 19 1f`.
-- **String Storage:** 153,256 strings occupying 6,687,552 bytes in the global string table.
-- **Navigation Framework:** React Navigation bottom tabs (`@react-navigation/bottom-tabs`) rendered inside `ProtectedStack` (`func #27734`).
+- **String Storage:** 178,895 strings in the global string table.
+- **Navigation Framework:** React Navigation bottom tabs (`@react-navigation/bottom-tabs`) rendered inside `ProtectedStack` (`func #29955`).
 - **Binary Mutation Invariants:**
   - Direct opcode substitution: replacing function prologues with `LoadConstFalse r1` (`0x96 0x01`) or `LoadConstUndefined` (`0x93`) followed by `Ret r1` (`0x76 0x01`).
   - Container mutation: resizing children arrays and unmounting commercial modules.
@@ -80,9 +80,8 @@ Sezzle incorporates advertising networks, survey offerwalls, and behavioral anal
 | **FullStory**                 | `com.fullstory.reactnative.FullStoryModule`, `FS`                                 | Session replay, DOM recording, and interaction telemetry.                                                                      |
 | **Braze**                     | `com.braze.reactbridge.BrazeReactBridgePackage`, `BrazeBannerManager`             | In-app messaging, content cards, and push campaign analytics.                                                                  |
 | **mParticle**                 | `com.mparticle.reactnative.MParticleModule`, `MParticle`                          | Customer data platform routing events to downstream brokers.                                                                   |
-| **Firebase Analytics & Perf** | `ReactNativeFirebaseAnalyticsModule`, `FirebasePerformance`                       | Google app measurement and performance tracking.                                                                               |
+| **Firebase Analytics & Perf** | `FirebaseAnalytics`, `LLl/d` (obfuscated Firebase Performance)                    | Google app measurement and performance tracking.                                                                               |
 | **Facebook Core SDK**         | `FacebookInitProvider`, `FBAppEventsLoggerModule`                                 | Meta App Events, conversion tracking, and Graph API calls.                                                                     |
-| **AppCenter Analytics**       | `AppCenterReactNativeAnalyticsModule`                                             | Microsoft mobile diagnostic and crash telemetry.                                                                               |
 | **Advertising ID (AAID)**     | `com.google.android.gms.ads.identifier.AdvertisingIdClient$Info`                  | Hardware advertising identifier tracking.                                                                                      |
 
 ---
@@ -101,8 +100,8 @@ See [Sezzle Patch Specifications](patches.md) for full technical implementation 
 8. **`Hide Sezzle Mobile` (`rawResourcePatch`):** Stubs out cellular plan offers in Wallet.
 9. **`Remove Promos & Giveaways` (`rawResourcePatch`):** Suppresses deal popups, giveaway flows, Knot card-linking dialogs, and marketing banners.
 10. **`Remove Rewards` (`rawResourcePatch`):** Removes the Rewards bottom tab while retaining Account access to Sezzle Points.
-11. **`Replace AI Discover with Products` (`rawResourcePatch`):** Restores the original non-AI Products tab.
-12. **`Rename Shop to Home` (`rawResourcePatch`):** Renames the Shop bottom navigation tab to Home; the stock store screen remains.
+11. **`Replace AI Discover with Products` (`rawResourcePatch`):** Rewires the Discover tab route to the `UnifiedSearch` Products view (shopping-cart tab icon) and removes AI search callouts.
+12. **`Rename Shop to Home` (`rawResourcePatch`):** Renames the Shop bottom navigation tab to Home using the home icon; the stock store screen remains.
 13. **`Clean Home` (`rawResourcePatch`):** Unmounts Home shortcut rows, store/brand carousels, and promotional banners; the real Sezzle Spend balance banner stays visible unless the opt-in removal option is enabled.
 14. **`Patch Consent Screen` (`bytecodePatch`):** Injects native `ConsentGate` modal dialog into `MainActivity.onCreate`.
 15. **`Suppress In-App Updates and Rating Prompts` (`rawResourcePatch`):** Neutralizes Hermes update sagas, update modals, store URLs, trustFall checks, and rating prompts.

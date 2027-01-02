@@ -127,8 +127,10 @@ class HermesBundleEditor(private val data: ByteArray) {
      * Reuses an inert string-table entry as fixed-size storage for a replacement string.
      *
      * Hermes bytecode stores offsets to later sections, so growing the string table would
-     * invalidate the bundle. The donor MUST be an unused development source-path string
-     * with enough storage for [replacement].
+     * invalidate the bundle. The donor MUST be an inert string with enough storage for
+     * [replacement]. Do not use source-path strings: FullStory's injected
+     * `dataSourceFile` props reference them, and rewriting a rendered component's path
+     * breaks that component at runtime.
      */
     fun replaceStringUsingDonor(target: String, replacement: String, donor: String) {
         val targetId = findStringId(target) ?: error("Missing target string: $target")
@@ -277,6 +279,15 @@ class HermesBundleEditor(private val data: ByteArray) {
             }
         }
         return offsets
+    }
+
+    fun findFunctionIndexByOffset(codeOffset: Int): Int? {
+        for (i in 0 until functionCount) {
+            if (getFunctionHeader(i).codeOffset == codeOffset) {
+                return i
+            }
+        }
+        return null
     }
 
     fun patchBytes(offset: Int, bytes: ByteArray) {

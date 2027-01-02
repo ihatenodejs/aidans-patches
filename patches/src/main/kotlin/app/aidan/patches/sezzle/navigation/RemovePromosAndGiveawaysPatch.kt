@@ -18,13 +18,15 @@ private val HIDDEN_GIVEAWAY_SCREEN_STATUS_BYTES = byteArrayOf(0x94.toByte(), 0x0
 
 // 1. Merchant Deal Popovers
 private val EXPECTED_STORE_OFFER_MODAL_CONFIG_BYTES = byteArrayOf(0x34, 0x02, 0x00, 0x40)
-private val HIDDEN_STORE_OFFER_MODAL_CONFIG_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_STORE_OFFER_MODAL_CONFIG_BYTES = byteArrayOf(0x94.toByte(), 0x00, 0x76.toByte(), 0x00)
 
 private val EXPECTED_WEBVIEW_DEALS_POPOVER_CONFIG_BYTES = byteArrayOf(0x34, 0x04, 0x00, 0x40)
-private val HIDDEN_WEBVIEW_DEALS_POPOVER_CONFIG_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_WEBVIEW_DEALS_POPOVER_CONFIG_BYTES = byteArrayOf(0x94.toByte(), 0x00, 0x76.toByte(), 0x00)
 
 private val EXPECTED_SINGLE_MERCHANT_DEAL_BYTES = byteArrayOf(0x40, 0x01, 0x01, 0x89.toByte())
-private val HIDDEN_SINGLE_MERCHANT_DEAL_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_SINGLE_MERCHANT_DEAL_BYTES = byteArrayOf(
+    0x02, 0x00, 0x1d, 0x60, 0x00, 0x00, 0x5b, 0x67, 0x09, 0x00, 0x76, 0x00
+)
 
 private val EXPECTED_OFFERS_V2_BYTES = byteArrayOf(0x34, 0x01, 0x00, 0x3b)
 private val HIDDEN_OFFERS_V2_BYTES = byteArrayOf(0x96.toByte(), 0x01, 0x76.toByte(), 0x01)
@@ -44,41 +46,73 @@ private val HIDDEN_KNOT_BANNER_VISIBILITY_BYTES = byteArrayOf(0x96.toByte(), 0x0
 
 // 3. Wallet Marketing
 private val EXPECTED_WALLET_MARKETING_MERCHANTS_BYTES = byteArrayOf(0x34, 0x02, 0x00, 0x40)
-private val HIDDEN_WALLET_MARKETING_MERCHANTS_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_WALLET_MARKETING_MERCHANTS_BYTES = byteArrayOf(
+    0x29, 0x00, 0x00, 0x00, 0x76, 0x00
+)
 
 private val EXPECTED_WALLET_EMPTY_STATE_MARKETING_BYTES = byteArrayOf(0x34, 0x02, 0x00, 0x41)
-private val HIDDEN_WALLET_EMPTY_STATE_MARKETING_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_WALLET_EMPTY_STATE_MARKETING_BYTES = byteArrayOf(
+    0x02, 0x00, 0xcc.toByte(), 0x64, 0x00, 0x00, 0x75, 0xc7.toByte(), 0x0d, 0x00, 0x76, 0x00
+)
 
 private val EXPECTED_OFFER_BOOST_BANNER_BYTES = byteArrayOf(0x34, 0x07, 0x00, 0x40)
-private val HIDDEN_OFFER_BOOST_BANNER_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_OFFER_BOOST_BANNER_BYTES = byteArrayOf(
+    0x02, 0x00, 0x82.toByte(), 0x44, 0x00, 0x00, 0x88.toByte(), 0x00, 0x05, 0x00, 0x76, 0x00
+)
 
-private val EXPECTED_CONVERT_POINTS_TO_SPEND_BANNER_BYTES = byteArrayOf(0x34, 0x02, 0x00, 0x40)
-private val HIDDEN_CONVERT_POINTS_TO_SPEND_BANNER_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val EXPECTED_CONVERT_POINTS_TO_SPEND_BANNER_BYTES = byteArrayOf(0x89.toByte(), 0x07, 0x01, 0x93.toByte())
+private val HIDDEN_CONVERT_POINTS_TO_SPEND_BANNER_BYTES = byteArrayOf(
+    0x02, 0x00, 0x25, 0x4a, 0x00, 0x00, 0x02, 0x23, 0x04, 0x00, 0x76, 0x00
+)
 
 // 4. Playtime Marketing
 private val EXPECTED_PLAYTIME_CAMPAIGNS_BYTES = byteArrayOf(0x40, 0x03, 0x0a, 0x89.toByte())
-private val HIDDEN_PLAYTIME_CAMPAIGNS_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_PLAYTIME_CAMPAIGNS_BYTES = byteArrayOf(
+    0x02, 0x00, 0x92.toByte(), 0x3a, 0x00, 0x00, 0x8c.toByte(), 0x3c, 0x01, 0x00, 0x76, 0x00
+)
 
 // 5. Referrals & Social
 private val EXPECTED_REFERRAL_UNAVAILABLE_BYTES = byteArrayOf(0x34, 0x01, 0x00, 0x3b)
 private val HIDDEN_REFERRAL_UNAVAILABLE_BYTES = byteArrayOf(0x95.toByte(), 0x01, 0x76.toByte(), 0x01)
 
 // 6. Trivia
-private val EXPECTED_TRIVIA_GIVEAWAY_BANNER_BYTES = byteArrayOf(0x34, 0x07, 0x00, 0x40)
-private val HIDDEN_TRIVIA_GIVEAWAY_BANNER_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val EXPECTED_TRIVIA_GIVEAWAY_BANNER_BYTES = byteArrayOf(0x34, 0x08, 0x00, 0x40)
+private val HIDDEN_TRIVIA_GIVEAWAY_BANNER_BYTES = byteArrayOf(
+    0x02, 0x00, 0x27, 0x48, 0x00, 0x00, 0x02, 0x23, 0x04, 0x00, 0x76, 0x00
+)
 
 private val EXPECTED_TRIVIA_LIVE_ACTIVITY_PUSH_TO_START_BYTES = byteArrayOf(0x34, 0x02, 0x00, 0x40)
 private val HIDDEN_TRIVIA_LIVE_ACTIVITY_PUSH_TO_START_BYTES = byteArrayOf(0x96.toByte(), 0x00, 0x76.toByte(), 0x00)
 
 // 7. Notification Prompts
 private val EXPECTED_NOTIFICATION_PERMISSION_MODAL_V2_BYTES = byteArrayOf(0x34, 0x10, 0x00, 0x40)
-private val HIDDEN_NOTIFICATION_PERMISSION_MODAL_V2_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_NOTIFICATION_PERMISSION_MODAL_V2_BYTES = byteArrayOf(0x94.toByte(), 0x00, 0x76.toByte(), 0x00)
 
 private val EXPECTED_ENABLE_NOTIFICATIONS_MODAL_BYTES = byteArrayOf(0x34, 0x08, 0x00, 0x89.toByte())
-private val HIDDEN_ENABLE_NOTIFICATIONS_MODAL_BYTES = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val HIDDEN_ENABLE_NOTIFICATIONS_MODAL_BYTES = byteArrayOf(0x94.toByte(), 0x00, 0x76.toByte(), 0x00)
 
 private val EXPECTED_SYNC_PUSH_PERMISSION_WITH_BRAZE_BYTES = byteArrayOf(0x34, 0x02, 0x00, 0x40)
 private val HIDDEN_SYNC_PUSH_PERMISSION_WITH_BRAZE_BYTES = byteArrayOf(0x96.toByte(), 0x01, 0x76.toByte(), 0x01)
+
+private fun HermesBundleEditor.patchFunctionStub(
+    offset: Int,
+    expectedPrefix: ByteArray,
+    stub: ByteArray,
+    description: String
+) {
+    when {
+        matchesBytes(offset, expectedPrefix) -> {
+            patchBytes(offset, stub)
+            val functionIndex = findFunctionIndexByOffset(offset)
+                ?: throw PatchException("Function header not found for $description")
+            redirectFunctionHeader(functionIndex, offset, stub.size)
+        }
+
+        matchesBytes(offset, stub) -> Unit
+
+        else -> throw PatchException("Unexpected bytecode at $description")
+    }
+}
 
 val removePromosAndGiveawaysPatch = rawResourcePatch(
     name = "Remove Promos & Giveaways",
@@ -192,10 +226,11 @@ val removePromosAndGiveawaysPatch = rawResourcePatch(
 
             val singleMerchantDealOffset = editor.findFunctionOffsetByName("useSingleMerchantDeal")
                 ?: throw PatchException("useSingleMerchantDeal function not found")
-            editor.patchBytesIfMatches(
+            editor.patchFunctionStub(
                 singleMerchantDealOffset,
                 EXPECTED_SINGLE_MERCHANT_DEAL_BYTES,
-                HIDDEN_SINGLE_MERCHANT_DEAL_BYTES
+                HIDDEN_SINGLE_MERCHANT_DEAL_BYTES,
+                "useSingleMerchantDeal"
             )
 
             val offersV2Offset = editor.findFunctionOffsetByName("useIsOffersV2Enabled")
@@ -238,34 +273,38 @@ val removePromosAndGiveawaysPatch = rawResourcePatch(
         if (blockWalletMarketing.value == true) {
             val walletMarketingMerchantsOffset = editor.findFunctionOffsetByName("useWalletMarketingMerchants")
                 ?: throw PatchException("useWalletMarketingMerchants function not found")
-            editor.patchBytesIfMatches(
+            editor.patchFunctionStub(
                 walletMarketingMerchantsOffset,
                 EXPECTED_WALLET_MARKETING_MERCHANTS_BYTES,
-                HIDDEN_WALLET_MARKETING_MERCHANTS_BYTES
+                HIDDEN_WALLET_MARKETING_MERCHANTS_BYTES,
+                "useWalletMarketingMerchants"
             )
 
             val walletEmptyStateMarketingOffset = editor.findFunctionOffsetByName("useWalletEmptyStateMarketing")
                 ?: throw PatchException("useWalletEmptyStateMarketing function not found")
-            editor.patchBytesIfMatches(
+            editor.patchFunctionStub(
                 walletEmptyStateMarketingOffset,
                 EXPECTED_WALLET_EMPTY_STATE_MARKETING_BYTES,
-                HIDDEN_WALLET_EMPTY_STATE_MARKETING_BYTES
+                HIDDEN_WALLET_EMPTY_STATE_MARKETING_BYTES,
+                "useWalletEmptyStateMarketing"
             )
 
             val offerBoostBannerOffset = editor.findFunctionOffsetByName("useOfferBoostBanner")
                 ?: throw PatchException("useOfferBoostBanner function not found")
-            editor.patchBytesIfMatches(
+            editor.patchFunctionStub(
                 offerBoostBannerOffset,
                 EXPECTED_OFFER_BOOST_BANNER_BYTES,
-                HIDDEN_OFFER_BOOST_BANNER_BYTES
+                HIDDEN_OFFER_BOOST_BANNER_BYTES,
+                "useOfferBoostBanner"
             )
 
             val convertPointsToSpendBannerOffset = editor.findFunctionOffsetByName("useConvertPointsToSpendBanner")
                 ?: throw PatchException("useConvertPointsToSpendBanner function not found")
-            editor.patchBytesIfMatches(
+            editor.patchFunctionStub(
                 convertPointsToSpendBannerOffset,
                 EXPECTED_CONVERT_POINTS_TO_SPEND_BANNER_BYTES,
-                HIDDEN_CONVERT_POINTS_TO_SPEND_BANNER_BYTES
+                HIDDEN_CONVERT_POINTS_TO_SPEND_BANNER_BYTES,
+                "useConvertPointsToSpendBanner"
             )
         }
 
@@ -273,10 +312,11 @@ val removePromosAndGiveawaysPatch = rawResourcePatch(
         if (blockPlaytimeMarketing.value == true) {
             val playtimeCampaignsOffset = editor.findFunctionOffsetByName("usePlaytimeCampaigns")
                 ?: throw PatchException("usePlaytimeCampaigns function not found")
-            editor.patchBytesIfMatches(
+            editor.patchFunctionStub(
                 playtimeCampaignsOffset,
                 EXPECTED_PLAYTIME_CAMPAIGNS_BYTES,
-                HIDDEN_PLAYTIME_CAMPAIGNS_BYTES
+                HIDDEN_PLAYTIME_CAMPAIGNS_BYTES,
+                "usePlaytimeCampaigns"
             )
         }
 
@@ -295,10 +335,11 @@ val removePromosAndGiveawaysPatch = rawResourcePatch(
         if (blockTrivia.value == true) {
             val triviaGiveawayBannerOffset = editor.findFunctionOffsetByName("useTriviaGiveawayBanner")
                 ?: throw PatchException("useTriviaGiveawayBanner function not found")
-            editor.patchBytesIfMatches(
+            editor.patchFunctionStub(
                 triviaGiveawayBannerOffset,
                 EXPECTED_TRIVIA_GIVEAWAY_BANNER_BYTES,
-                HIDDEN_TRIVIA_GIVEAWAY_BANNER_BYTES
+                HIDDEN_TRIVIA_GIVEAWAY_BANNER_BYTES,
+                "useTriviaGiveawayBanner"
             )
 
             val triviaLiveActivityOffset = editor.findFunctionOffsetByName("useTriviaLiveActivityPushToStart")

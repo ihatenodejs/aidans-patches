@@ -6,25 +6,45 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.rawResourcePatch
 
-private const val SHORTCUTS_FUNCTION_INDEX = 90129
-private const val EXPECTED_SHORTCUTS_CODE_OFFSET = 0x01b6cd83
+private const val SHORTCUTS_FUNCTION_INDEX = 87834
+private const val EXPECTED_SHORTCUTS_CODE_OFFSET = 0x1c44738
 private const val SHORTCUTS_CAPACITY = 57
 
-private const val DONOR_FUNCTION_INDEX = 85895
-private const val DONOR_CODE_OFFSET = 0x01b1aa98
-private const val DONOR_CAPACITY = 154
+private const val DONOR_FUNCTION_INDEX = 63955
+private const val DONOR_CODE_OFFSET = 0x1a4aeb8
+private const val DONOR_CAPACITY = 189
+
+// Source-path strings must not be used as replacement donors: FullStory's
+// injected dataSourceFile props reference them, and rewriting a rendered
+// component's source path breaks that component at runtime. These package
+// metadata fields are single-use string literals that are never read by app code.
+private const val DONOR_ROLLBAR_DESCRIPTION =
+    "Effortlessly track and debug errors in your JavaScript applications with Rollbar. This package includes advanced error tracking features and an intuitive interface to help you identify and fix issues more quickly."
+private const val DONOR_NITRO_DESCRIPTION =
+    "Fast, type-safe native modules for React Native with statically compiled JSI bindings."
+private const val DONOR_ADYEN_DESCRIPTION =
+    "Wraps Adyen Checkout Drop-In and Components for iOS and Android for convenient use with React Native"
+private const val DONOR_ROLLBAR_RN_DESCRIPTION =
+    "Library for reporting errors to Rollbar from React Native apps"
+private const val DONOR_STRIPE_DESCRIPTION = "Stripe SDK for React Native"
+private const val DONOR_ROMAN_AUTHOR =
+    "Roman Dvornov <rdvornov@gmail.com> (https://github.com/lahmatiy)"
+private const val DONOR_MARC_AUTHOR =
+    "Marc Rousavy <me@mrousavy.com> (https://github.com/mrousavy)"
+private const val DONOR_ROLLBAR_REPOSITORY =
+    "https://github.com/rollbar/rollbar-react-native.git"
 
 private val EXPECTED_SHORTCUTS_FILTER_BYTES = byteArrayOf(
-    0x89.toByte(), 0x01, 0x01, 0x94.toByte(), 0x00, 0xd3.toByte(), 0x30, 0x01,
-    0x00, 0x34, 0x02, 0x00, 0x3b, 0x03, 0x02, 0x01, 0x44, 0x04, 0x03, 0x00,
-    0x8c.toByte(), 0x44, 0x02, 0x01, 0x01, 0x7c, 0x6e, 0x02, 0x04, 0x03,
-    0x02, 0xb0.toByte(), 0x16, 0x02, 0x44, 0x02, 0x03, 0x02, 0x42, 0x44, 0x01,
-    0x01, 0x01, 0x7c, 0x6e, 0x01, 0x02, 0x03, 0x01, 0x95.toByte(), 0x00,
-    0x76, 0x00, 0x96.toByte(), 0x00, 0x76, 0x00
+    0x89.toByte(), 0x01, 0x01, 0x94.toByte(), 0x00, 0xd3.toByte(), 0x30, 0x01, 0x00, 0x34,
+    0x02, 0x00, 0x3b, 0x03, 0x02, 0x01, 0x44, 0x04, 0x03, 0x00,
+    0x86.toByte(), 0x44, 0x02, 0x01, 0x01, 0x75, 0x6e, 0x02, 0x04, 0x03,
+    0x02, 0xb0.toByte(), 0x16, 0x02, 0x44, 0x02, 0x03, 0x02, 0x38, 0x44,
+    0x01, 0x01, 0x01, 0x75, 0x6e, 0x01, 0x02, 0x03, 0x01, 0x95.toByte(),
+    0x00, 0x76, 0x00, 0x96.toByte(), 0x00, 0x76, 0x00
 )
 
 private val EXPECTED_DONOR_PREFIX_BYTES = byteArrayOf(
-    0x93.toByte(), 0x00, 0x93.toByte(), 0x04, 0x99.toByte(), 0x03, 0x34, 0x01
+    0x99.toByte(), 0x04, 0x89.toByte(), 0x03, 0x01, 0x34, 0x02, 0x01
 )
 
 private val FILTERED_SHORTCUTS_PREFIX_BYTES = byteArrayOf(
@@ -264,9 +284,9 @@ val configureShortcutsPatch = rawResourcePatch(
             var sid = editor.findStringId("user_referrals")
             if (sid == null) {
                 editor.replaceStringUsingDonor(
-                    target = "STORYBOOK_ADDON_STATE",
+                    target = DONOR_ROLLBAR_DESCRIPTION,
                     replacement = "user_referrals",
-                    donor = "STORYBOOK_ADDON_STATE"
+                    donor = DONOR_ROLLBAR_DESCRIPTION
                 )
             }
             tryExclude("user_referrals")
@@ -288,18 +308,18 @@ val configureShortcutsPatch = rawResourcePatch(
             var sidDeals = editor.findStringId("amazon_deals")
             if (sidDeals == null) {
                 editor.replaceStringUsingDonor(
-                    target = "__STORYBOOK_ADDONS",
+                    target = DONOR_NITRO_DESCRIPTION,
                     replacement = "amazon_deals",
-                    donor = "__STORYBOOK_ADDONS"
+                    donor = DONOR_NITRO_DESCRIPTION
                 )
             }
             tryExclude("amazon_deals")
             var sidCamel = editor.findStringId("amazonDeals")
             if (sidCamel == null) {
                 editor.replaceStringUsingDonor(
-                    target = "__STORYBOOK_ADDONS_PREVIEW",
+                    target = DONOR_ADYEN_DESCRIPTION,
                     replacement = "amazonDeals",
-                    donor = "__STORYBOOK_ADDONS_PREVIEW"
+                    donor = DONOR_ADYEN_DESCRIPTION
                 )
             }
             tryExclude("amazonDeals")
@@ -308,10 +328,10 @@ val configureShortcutsPatch = rawResourcePatch(
             tryExclude("anywhere")
             // Pay Later Anywhere is served under cohort-specific discount names.
             for ((name, donor) in listOf(
-                "anywhere_50_pct_off" to "__STORYBOOK_PREVIEW__",
-                "anywhere_75_pct_off" to "__STORYBOOK_CLIENT_API__",
-                "anywhere_90_pct_off" to "__STORYBOOK_ADDONS_CHANNEL__",
-                "anywhere_95_pct_off" to "__STORYBOOK_STORY_STORE__"
+                "anywhere_50_pct_off" to DONOR_ROLLBAR_RN_DESCRIPTION,
+                "anywhere_75_pct_off" to DONOR_STRIPE_DESCRIPTION,
+                "anywhere_90_pct_off" to DONOR_ROMAN_AUTHOR,
+                "anywhere_95_pct_off" to DONOR_MARC_AUTHOR
             )) {
                 if (editor.findStringId(name) == null) {
                     editor.replaceStringUsingDonor(target = donor, replacement = name, donor = donor)
@@ -322,9 +342,9 @@ val configureShortcutsPatch = rawResourcePatch(
         if (hideSezzlePoints.value == true) {
             if (editor.findStringId("sezzle_points") == null) {
                 editor.replaceStringUsingDonor(
-                    target = "__STORYBOOK_ADDONS_MANAGER",
+                    target = DONOR_ROLLBAR_REPOSITORY,
                     replacement = "sezzle_points",
-                    donor = "__STORYBOOK_ADDONS_MANAGER"
+                    donor = DONOR_ROLLBAR_REPOSITORY
                 )
             }
             tryExclude("sezzle_points")

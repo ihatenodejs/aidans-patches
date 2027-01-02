@@ -4,11 +4,11 @@ import app.aidan.patches.sezzle.shared.Constants.COMPATIBILITY_SEZZLE
 import app.aidan.patches.shared.HermesBundleEditor
 import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.rawResourcePatch
-private const val PHONE_FORM_RESULT_OFFSET = 0xF05
+private const val PHONE_FORM_RESULT_OFFSET = 0x10DD
 
-private val EXPECTED_PHONE_FORM_RESULT_BYTES = byteArrayOf(0x6f, 0x31, 0x0b, 0x02, 0x0a, 0x09)
+private val EXPECTED_PHONE_FORM_RESULT_BYTES = byteArrayOf(0x6f, 0x34, 0x0c, 0x02, 0x0b, 0x0a)
 private val REPLACEMENT_PHONE_FORM_RESULT_BYTES =
-    byteArrayOf(0x94.toByte(), 0x31, 0xae.toByte(), 0x04, 0x00, 0x00)
+    byteArrayOf(0x94.toByte(), 0x34, 0xae.toByte(), 0x04, 0x00, 0x00)
 
 @Suppress("unused")
 val cleanAuthenticationPatch = rawResourcePatch(
@@ -46,12 +46,12 @@ val cleanAuthenticationPatch = rawResourcePatch(
             editor.replaceStringUsingDonor(
                 target = "Enter your mobile number to log in or sign up.",
                 replacement = replacement,
-                donor = "../src/features/login/components/loginView/components/loginForm/components/innerForm/components/authPhoneTextInput/authPhoneTextInput.stories"
+                donor = "yarn typedoc ./src/index.tsx --out ./docs/api-reference --tsconfig ./tsconfig.json --readme none --sort source-order --excludeInternal"
             )
             editor.replaceStringUsingDonor(
                 target = "Let's start with your mobile number.",
                 replacement = replacement,
-                donor = "../src/features/login/components/loginView/components/loginForm/components/innerForm/components/pinTextInput/pinTextInput.stories"
+                donor = "storeDirectory boot Avibra join-benefits fetch (sagas/index.ts:684-688) + AMP eligibility fetches (:890-900, call sites :942/:1056/:1136/:1197)"
             )
 
             // Replace the completed phone subtree with null before the social component is
