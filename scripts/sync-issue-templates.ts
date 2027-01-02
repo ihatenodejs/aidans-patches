@@ -11,7 +11,10 @@ function yamlChoice(value: string): string {
   return `        - '${value.replaceAll("'", "''")}'\n`;
 }
 
-export function syncPatchRequestApps(template: string, catalog: unknown): string {
+export function syncPatchRequestApps(
+  template: string,
+  catalog: unknown,
+): string {
   if (
     typeof catalog !== 'object' ||
     catalog === null ||

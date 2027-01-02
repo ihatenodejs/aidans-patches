@@ -9,7 +9,9 @@ const template = fs.readFileSync(
 const app = { name: "O'Brien: App", packageName: 'com.example.app' };
 
 test('checked-in form matches the published catalog', () => {
-  const catalog: unknown = JSON.parse(fs.readFileSync('patches-list.json', 'utf8'));
+  const catalog: unknown = JSON.parse(
+    fs.readFileSync('patches-list.json', 'utf8'),
+  );
   expect(syncPatchRequestApps(template, catalog)).toBe(template);
 });
 
@@ -33,5 +35,7 @@ test('rejects malformed and ambiguous catalogs and missing dropdowns', () => {
   expect(() =>
     syncPatchRequestApps(template, { apps: [{ ...app, name: 'bad\nname' }] }),
   ).toThrow();
-  expect(() => syncPatchRequestApps('not a template', { apps: [app] })).toThrow();
+  expect(() =>
+    syncPatchRequestApps('not a template', { apps: [app] }),
+  ).toThrow();
 });
