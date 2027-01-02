@@ -19,7 +19,7 @@ This document details the binary bytecode and native asset patches available for
 
 - **Name:** Add Custom Chip Store
 - **Target Package:** `com.tripledot.blackjack`
-- **Supported Versions:** `2.23.01`
+- **Supported Versions:** `2.24.01`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Composite Feature Patch (`compositeFeaturePatch`) with Extension DEX (`extendWith`)
 - **Dependencies:** None
@@ -33,17 +33,17 @@ In offline or patched environments, Blackjack's native in-game chip store is non
 
 #### Native ARM64 Hook Layer (`lib/arm64-v8a/libil2cpp.so`)
 
-1. **`BlackjackApplication.OpenShop` (Offset `0x1fae15c`):**
-   - Replaces store opening with a call to `MNAndroidNative.showDialog` (`0x3c58e0c`).
-2. **`BlackjackApplication.CheckUpdateToVersion` (Offset `0x1faf2d8`):**
+1. **`BlackjackApplication.OpenShop` (Offset `0x23fbfe0`):**
+   - Replaces store opening with a call to `NativePopupFactory.Create` (`0x45d500c`), ensuring the native popup callback is initialized, followed by a call to `Tripledot.NativePopup.AndroidNativePopup.ShowPopup` (`0x45d4bdc`).
+2. **`BlackjackApplication.CheckUpdateToVersion` (Offset `0x23fd15c`):**
    - Replaces prologue with the unified 196-byte app hook (`UNIFIED_APP_HOOK`).
-   - If input is numeric, parses the chip balance, calculates the delta against `PlayerProfile.SetDebugCredit`, and executes `BlackjackApplication.AddChips`.
-   - If input is `"skip_level"`, advances to the next level via `PlayerProfile.EarnXp` and `GoToLastPlayedTable`.
+   - If input is numeric, parses the chip balance via `System.Int64.TryParse` (`0x3ee8cf8`), calculates the delta against `PlayerProfile.SetDebugCredit` (`0x23f7d48`), and executes `BlackjackApplication.AddChips` (`0x23fc64c`).
+   - If input is `"skip_level"`, advances to the next level via `PlayerProfile.get_LevelData` (`0x23f6d54`), `PlayerProfile.EarnXp` (`0x23f7428`), and `BlackjackApplication.GoToLastPlayedTable` (`0x23fc7f4`).
 
 #### Dalvik Bytecode Hook Layer
 
-- **Class:** `Lcom/mnp/popups/NativePopupsManager;`
-- **Method:** `ShowDialog(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V`
+- **Class:** `Lcom/tripledot/NativePopup;`
+- **Method:** `ShowPopup(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V`
 - **Injected Bytecode (at instruction offset 0):**
 
   ```smali
@@ -65,7 +65,7 @@ In offline or patched environments, Blackjack's native in-game chip store is non
 
 - **Name:** Skip to Next Level
 - **Target Package:** `com.tripledot.blackjack`
-- **Supported Versions:** `2.23.01`
+- **Supported Versions:** `2.24.01`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Dalvik Bytecode Patch (`bytecodePatch`) with Extension DEX (`extendWith`)
 - **Dependencies:** None
@@ -104,7 +104,7 @@ Advancing levels in Blackjack normally requires grinding hundreds of hands to ac
 
 - **Name:** Remove Ads
 - **Target Package:** `com.tripledot.blackjack`
-- **Supported Versions:** `2.23.01`
+- **Supported Versions:** `2.24.01`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -117,17 +117,22 @@ Blackjack displays intrusive interstitial ads between hands, banners along scree
 
 #### Target File: `lib/arm64-v8a/libil2cpp.so`
 
-| Target Function                          | Offset                                                                       | Original Bytes                | Injected Replacement                                                                  | Effect                                |
-| ---------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
-| `PlayerData.get_AdsDisabled`             | `0x1f947a8`                                                                  | `00 b0 40 39 c0 03 5f d6`     | `20 00 80 52 c0 03 5f d6` (`mov w0, #1; ret`)                                         | Forces VIP ad-free status to `true`.  |
-| `BlackjackAds.TryShowInterstitial`       | `0x1fee7d4`                                                                  | `ff 43 02 d1 e9 23 04 6d`     | `00 00 80 52 c0 03 5f d6` (`mov w0, #0; ret`)                                         | Prevents interstitial triggers.       |
-| `BlackjackAds.ShowInterstitial`          | `0x1feec20`                                                                  | `ff c3 04 d1 fd 7b 0f a9 ...` | `e0 03 1f aa e1 03 1f aa e2 03 1f aa e3 03 1f aa c0 03 5f d6` (`mov x0-x3, xzr; ret`) | Returns empty ad show result.         |
-| `AdManager` ad entrypoint                | `0x3b89ed4`                                                                  | `ff 83 01 d1`                 | `c0 03 5f d6` (`ret`)                                                                 | No-ops mediation ad initialization.   |
-| `AdManager` ad entrypoint                | `0x3b8caec`                                                                  | `ff 83 01 d1`                 | `c0 03 5f d6` (`ret`)                                                                 | No-ops mediation ad request.          |
-| `AdManager` ad entrypoint                | `0x3b8ec30`                                                                  | `fe 0f 1c f8`                 | `c0 03 5f d6` (`ret`)                                                                 | No-ops mediation ad load.             |
-| `AdManager` ad entrypoint                | `0x3b8f0a4`                                                                  | `fe 0f 1e f8`                 | `c0 03 5f d6` (`ret`)                                                                 | No-ops mediation ad load callback.    |
-| `AdManager` show entrypoints (6 sites)   | `0x3b8b1fc`, `0x3b8b29c`, `0x3b8b2d4`, `0x3b8d5f0`, `0x3b8d690`, `0x3b8d6c8` | Various prologues             | `mov x0-x3, xzr; ret` (16 bytes)                                                      | Returns empty ad show result.         |
-| `LevelUpRewardScreen.watchAnAdContainer` | `0x1fdba48`                                                                  | `21 00 80 52` (`mov w1, #1`)  | `e1 03 1f 2a` (`mov w1, wzr`)                                                         | Sets container visibility to `false`. |
+| Target Function                                                              | Offset      | Original Bytes                                    | Injected Replacement                                                                  | Effect                                |
+| ---------------------------------------------------------------------------- | ----------- | ------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
+| `PlayerData.get_AdsDisabled`                                                 | `0x23e0e00` | `00 b0 40 39 c0 03 5f d6`                         | `20 00 80 52 c0 03 5f d6` (`mov w0, #1; ret`)                                         | Forces VIP ad-free status to `true`.  |
+| `BlackjackAds.TryShowInterstitial`                                           | `0x243ce44` | `ff 43 02 d1 e9 23 04 6d`                         | `00 00 80 52 c0 03 5f d6` (`mov w0, #0; ret`)                                         | Prevents interstitial triggers.       |
+| `BlackjackAds.ShowInterstitial`                                              | `0x243d290` | `ff 43 02 d1 fe 33 00 f9 f6 57 07 a9 f4 4f 08 a9` | `e0 03 1f aa e1 03 1f aa e2 03 1f aa e3 03 1f aa c0 03 5f d6` (`mov x0-x3, xzr; ret`) | Returns empty ad show result.         |
+| `Tripledot.Ads.AdManager.RequestInterstitial`                                | `0x450c9d4` | `ff 83 01 d1`                                     | `c0 03 5f d6` (`ret`)                                                                 | No-ops mediation ad initialization.   |
+| `Tripledot.Ads.AdManager.RequestRewardedVideo`                               | `0x450f5ec` | `ff 83 01 d1`                                     | `c0 03 5f d6` (`ret`)                                                                 | No-ops mediation ad request.          |
+| `Tripledot.Ads.AdManager.ShowBanner(int)`                                    | `0x4511730` | `fe 0f 1c f8`                                     | `c0 03 5f d6` (`ret`)                                                                 | No-ops mediation ad load.             |
+| `Tripledot.Ads.AdManager.ShowBanner()`                                       | `0x4511ba4` | `fe 0f 1e f8`                                     | `c0 03 5f d6` (`ret`)                                                                 | No-ops mediation ad load callback.    |
+| `Tripledot.Ads.AdManager.ShowInterstitial(String)`                           | `0x450dcfc` | `ff 83 01 d1`                                     | `mov x0-x3, xzr; ret` (20 bytes)                                                      | Returns empty ad show result.         |
+| `Tripledot.Ads.AdManager.ShowInterstitial(InterstitialPlacement)`            | `0x450dd9c` | `ff 03 01 d1`                                     | `mov x0-x3, xzr; ret` (20 bytes)                                                      | Returns empty ad show result.         |
+| `Tripledot.Ads.AdManager.ShowInterstitial(InterstitialPlacement, IAdUnit)`   | `0x450ddd4` | `ff 83 02 d1`                                     | `mov x0-x3, xzr; ret` (20 bytes)                                                      | Returns empty ad show result.         |
+| `Tripledot.Ads.AdManager.ShowRewardedVideo(String)`                          | `0x45100f0` | `ff 83 01 d1`                                     | `mov x0-x3, xzr; ret` (20 bytes)                                                      | Returns empty ad show result.         |
+| `Tripledot.Ads.AdManager.ShowRewardedVideo(RewardedVideoPlacement)`          | `0x4510190` | `ff 03 01 d1`                                     | `mov x0-x3, xzr; ret` (20 bytes)                                                      | Returns empty ad show result.         |
+| `Tripledot.Ads.AdManager.ShowRewardedVideo(RewardedVideoPlacement, IAdUnit)` | `0x45101c8` | `ff 83 02 d1`                                     | `mov x0-x3, xzr; ret` (20 bytes)                                                      | Returns empty ad show result.         |
+| `LevelUpRewardScreen.watchAnAdContainer`                                     | `0x2429ba0` | `21 00 80 52` (`mov w1, #1`)                      | `e1 03 1f 2a` (`mov w1, wzr`)                                                         | Sets container visibility to `false`. |
 
 ---
 
@@ -135,7 +140,7 @@ Blackjack displays intrusive interstitial ads between hands, banners along scree
 
 - **Name:** Remove Tracking and Analytics
 - **Target Package:** `com.tripledot.blackjack`
-- **Supported Versions:** `2.23.01`
+- **Supported Versions:** `2.24.01`
 - **Default State:** `true` (Enabled by default)
 - **Type:** Raw Binary / Asset Patch (`rawResourcePatch`)
 - **Dependencies:** None
@@ -151,20 +156,22 @@ Tripledot Blackjack embeds extensive third-party and first-party analytics libra
 Every target is patched with the ARM64 return opcode `c0 03 5f d6` (`ret`):
 
 1. **Tripledot Proprietary Analytics:**
-   - `Tripledot Analytics.SendEvent` (`0x3bf0808`)
-   - `Tripledot Analytics.SendEventInternal` (`0x3bf08b0`)
-   - `Tripledot Analytics.SendToSinks` (`0x3bf1510`)
+   - `Tripledot.Analytics.Analytics.SendEvent` (`0x4576158`)
+   - `Tripledot.Analytics.Analytics.SendEventInternal` (`0x4576200`)
+   - `Tripledot.Analytics.Analytics.SendToSinks` (`0x4576e60`)
 2. **Google Firebase Analytics:**
-   - `FirebaseAnalytics.LogEvent` variants (7 entry points): `0x20450b4`, `0x20451f4`, `0x2045344`, `0x2045484`, `0x20455c4`, `0x20456d4`, `0x2045738`
+   - `Firebase.Analytics.FirebaseAnalytics.LogEvent` overloads (7 entry points): `0x2493734`, `0x2493874`, `0x24939c4`, `0x2493b04`, `0x2493c44`, `0x2493d54`, `0x2493db8`
 3. **Firebase Crashlytics:**
-   - Crash and exception report entry points: `0x20701a8`, `0x20702f0`, `0x2070358`
+   - `Firebase.Crashlytics.Crashlytics.Log` (`0x24be828`)
+   - `Firebase.Crashlytics.Crashlytics.LogException` (`0x24be970`)
+   - `Firebase.Crashlytics.Crashlytics.LogExceptionAsFatal` (`0x24be9d8`)
 4. **Adjust Telemetry & Attribution:**
-   - `Adjust.InitSdk` (`0x1f6468c`)
-   - `Adjust` tracking and session paths (5 entry points): `0x1f665bc`, `0x1f68bdc`, `0x1f698a8`, `0x1f69910`, `0x1f6a17c`
+   - `AdjustSdk.Adjust.InitSdk` (`0x23b0c6c`)
+   - `AdjustSdk.Adjust` tracking and subscription paths (5 entry points): `TrackEvent` (`0x23b2b9c`), `TrackAdRevenue` (`0x23b51bc`), `TrackAppStoreSubscription` (`0x23b5e88`), `TrackPlayStoreSubscription` (`0x23b5ef0`), `TrackThirdPartySharing` (`0x23b675c`)
 5. **AppsFlyer Marketing Analytics:**
-   - `AppsFlyerManager.Init` (`0x3c5f74c`)
+   - `Tripledot.Analytics.AppsFlyerAnalyticsSink.Initialize` (`0x4584d38`)
 6. **Unity Engine Analytics:**
-   - `UnityEngine.Analytics.Initialize` (`0x4040958`)
+   - `Unity.Services.Analytics.AnalyticsService.Initialize` (`0x4a09928`)
 
 ---
 
@@ -172,7 +179,7 @@ Every target is patched with the ARM64 return opcode `c0 03 5f d6` (`ret`):
 
 - **Name:** Remove Internet Permissions
 - **Target Package:** `com.tripledot.blackjack`
-- **Supported Versions:** `2.23.01`
+- **Supported Versions:** `2.24.01`
 - **Default State:** `true` (Enabled by default)
 - **Type:** XML Resource Patch (`resourcePatch`)
 - **Dependencies:** None
@@ -193,7 +200,7 @@ When **Remove Broken Screens** is enabled, the patch changes the serialized `m_I
 
 - **Name:** Remove Notifications
 - **Target Package:** `com.tripledot.blackjack`
-- **Supported Versions:** `2.23.01`
+- **Supported Versions:** `2.24.01`
 - **Default State:** `true` (Enabled by default)
 - **Type:** XML Resource Patch (`resourcePatch`)
 - **Dependencies:** None
@@ -210,7 +217,7 @@ The patch edits `AndroidManifest.xml` through the XML DOM and removes every `use
 
 ## Verification & Preconditions
 
-1. Target application must be **Blackjack** (`com.tripledot.blackjack`), version `2.23.01`, signed by SHA-256 certificate `32e1c2b4c9ab0189d3e4e1c67806e6f4fc454aa758a74ccaedda8a309aa6b205`.
+1. Target application must be **Blackjack** (`com.tripledot.blackjack`), version `2.24.01`, signed by SHA-256 certificate `32e1c2b4c9ab0189d3e4e1c67806e6f4fc454aa758a74ccaedda8a309aa6b205`.
 2. Target binary `lib/arm64-v8a/libil2cpp.so` must exist and match expected prologue byte sequences at all declared offsets.
 3. Build verification: `./gradlew :patches:buildAndroid clean --no-daemon`.
-4. Metadata verification: `./gradlew generatePatchesList` confirms all 7 patches serialize correctly.
+4. Metadata verification: `./gradlew generatePatchesList` confirms all six patches serialize correctly.

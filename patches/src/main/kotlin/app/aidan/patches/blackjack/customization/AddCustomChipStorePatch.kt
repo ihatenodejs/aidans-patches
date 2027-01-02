@@ -14,12 +14,13 @@ private val OPEN_SHOP_PROLOGUE = byteArrayOf(
 )
 
 private val OPEN_SHOP_HOOK = byteArrayOf(
-    0xfe.toByte(), 0x0f, 0x1f, 0xf8.toByte(), // str x30, [sp, #-0x10]!
-    0xe0.toByte(), 0x03, 0x1f, 0xaa.toByte(), // mov x0, xzr
-    0xe1.toByte(), 0x03, 0x1f, 0xaa.toByte(), // mov x1, xzr
-    0xe2.toByte(), 0x03, 0x1f, 0xaa.toByte(), // mov x2, xzr
-    0xe3.toByte(), 0x03, 0x1f, 0xaa.toByte(), // mov x3, xzr
-    0x27, 0x9b.toByte(), 0x72, 0x94.toByte(),         // bl MNAndroidNative.showDialog (0x3c54e0c)
+    0xfe.toByte(), 0x0f, 0x1f, 0xf8.toByte(),                 // str x30, [sp, #-0x10]!
+    0x0a, 0x64, 0x87.toByte(), 0x94.toByte(),                 // bl NativePopupFactory.Create (0x45d500c)
+    0xe1.toByte(), 0x03, 0x1f, 0xaa.toByte(),                 // mov x1, xzr
+    0xe2.toByte(), 0x03, 0x1f, 0xaa.toByte(),                 // mov x2, xzr
+    0xe3.toByte(), 0x03, 0x1f, 0xaa.toByte(),                 // mov x3, xzr
+    0xe4.toByte(), 0x03, 0x1f, 0xaa.toByte(),                 // mov x4, xzr
+    0xf9.toByte(), 0x62, 0x87.toByte(), 0x94.toByte(),         // bl AndroidNativePopup.ShowPopup (0x45d4bdc)
     0xfe.toByte(), 0x07, 0x41, 0xf8.toByte(), // ldr x30, [sp], #0x10
     0xc0.toByte(), 0x03, 0x5f, 0xd6.toByte()  // ret
 )
@@ -34,7 +35,7 @@ internal val UNIFIED_APP_HOOK = byteArrayOf(
     0xf3.toByte(), 0x03, 0x00, 0xaa.toByte(),                 // mov x19, x0
     0xe0.toByte(), 0x03, 0x01, 0xaa.toByte(),                 // mov x0, x1
     0xe1.toByte(), 0x43.toByte(), 0x00, 0x91.toByte(),         // add x1, sp, #0x10
-    0x65, 0xdf.toByte(), 0x56, 0x94.toByte(),         // bl System.Int64.TryParse (0x356707c)
+    0xe3.toByte(), 0xae.toByte(), 0x6b, 0x94.toByte(), // bl System.Int64.TryParse (0x3ee8cf8)
     0xa0.toByte(), 0x02, 0x00, 0x34.toByte(),                 // cbz w0, 0x68 (_skip_level)
     0x62.toByte(), 0x1e.toByte(), 0x40, 0xf9.toByte(),         // ldr x2, [x19, #0x38]
     0xe2.toByte(), 0x04, 0x00, 0xb4.toByte(),                 // cbz x2, 0xb8 (_success)
@@ -47,21 +48,21 @@ internal val UNIFIED_APP_HOOK = byteArrayOf(
     0xec.toByte(), 0x00, 0x00, 0x54.toByte(),                 // b.gt 0x54 (add_mode)
     0xe1.toByte(), 0x0b.toByte(), 0x40, 0xf9.toByte(),         // ldr x1, [sp, #0x10]
     0x60.toByte(), 0x1e.toByte(), 0x40, 0xf9.toByte(),         // ldr x0, [x19, #0x38]
-    0xea.toByte(), 0xea.toByte(), 0xff.toByte(), 0x97.toByte(), // bl PlayerProfile.SetDebugCredit (0x1fa9ec4)
+    0xea.toByte(), 0xea.toByte(), 0xff.toByte(), 0x97.toByte(), // bl PlayerProfile.SetDebugCredit (0x23f7d48)
     0xe1.toByte(), 0x03, 0x1f, 0xaa.toByte(),                 // mov x1, xzr
     0xe3.toByte(), 0x03, 0x1f, 0x2a.toByte(),                 // mov w3, wzr
     0x02.toByte(), 0x00, 0x00, 0x14.toByte(),                 // b 0x58 (call_addchips)
     0x23.toByte(), 0x00, 0x80.toByte(), 0x52.toByte(),         // mov w3, #1 (visualize = true)
     0x02.toByte(), 0x00, 0x80.toByte(), 0x52.toByte(),         // mov w2, #0 (RewardOption.None)
     0xe0.toByte(), 0x03, 0x13, 0xaa.toByte(),                 // mov x0, x19
-    0x24.toByte(), 0xfd.toByte(), 0xff.toByte(), 0x97.toByte(), // bl BlackjackApplication.AddChips (0x1fae7c8)
+    0x24.toByte(), 0xfd.toByte(), 0xff.toByte(), 0x97.toByte(), // bl BlackjackApplication.AddChips (0x23fc64c)
     0x15.toByte(), 0x00, 0x00, 0x14.toByte(),                 // b 0xb8 (_success)
     // _skip_level (0x68):
     0x60.toByte(), 0x1e.toByte(), 0x40, 0xf9.toByte(),         // ldr x0, [x19, #0x38]
     0x20.toByte(), 0x02, 0x00, 0xb4.toByte(),                 // cbz x0, 0xb0 (_fail)
     0xf4.toByte(), 0x57.toByte(), 0xbf.toByte(), 0xa9.toByte(), // stp x20, x21, [sp, #-0x10]!
     0xf4.toByte(), 0x03, 0x00, 0xaa.toByte(),                 // mov x20, x0
-    0xe0.toByte(), 0xe6.toByte(), 0xff.toByte(), 0x97.toByte(), // bl PlayerProfile.get_LevelData (0x1fa8ed0)
+    0xe0.toByte(), 0xe6.toByte(), 0xff.toByte(), 0x97.toByte(), // bl PlayerProfile.get_LevelData (0x23f6d54)
     0x80.toByte(), 0x01, 0x00, 0xb4.toByte(),                 // cbz x0, 0xac (to ldp)
     0x01.toByte(), 0x10.toByte(), 0x40, 0xf9.toByte(),         // ldr x1, [x0, #0x20] (XPPerLevel)
     0x88.toByte(), 0x0a.toByte(), 0x40, 0xf9.toByte(),         // ldr x8, [x20, #0x10] (PlayerData)
@@ -69,9 +70,9 @@ internal val UNIFIED_APP_HOOK = byteArrayOf(
     0x01.toByte(), 0x11.toByte(), 0x00, 0xf9.toByte(),         // str x1, [x8, #0x20] (data->XP = XPPerLevel)
     0xe0.toByte(), 0x03, 0x14.toByte(), 0xaa.toByte(),         // mov x0, x20 (PlayerProfile*)
     0x21.toByte(), 0x00, 0x80.toByte(), 0xd2.toByte(),         // mov x1, #1 (bet = 1)
-    0x8d.toByte(), 0xe8.toByte(), 0xff.toByte(), 0x97.toByte(), // bl PlayerProfile.EarnXp (0x1fa95a4)
+    0x8d.toByte(), 0xe8.toByte(), 0xff.toByte(), 0x97.toByte(), // bl PlayerProfile.EarnXp (0x23f7428)
     0xe0.toByte(), 0x03, 0x13, 0xaa.toByte(),                 // mov x0, x19 (BlackjackApplication*)
-    0x7e.toByte(), 0xfd.toByte(), 0xff.toByte(), 0x97.toByte(), // bl BlackjackApplication.GoToLastPlayedTable (0x1fae970)
+    0x7e.toByte(), 0xfd.toByte(), 0xff.toByte(), 0x97.toByte(), // bl BlackjackApplication.GoToLastPlayedTable (0x23fc7f4)
     0xf4.toByte(), 0x57.toByte(), 0xc1.toByte(), 0xa8.toByte(), // ldp x20, x21, [sp], #0x10
     0x04.toByte(), 0x00, 0x00, 0x14.toByte(),                 // b 0xb8 (_success)
     0xf4.toByte(), 0x57.toByte(), 0xc1.toByte(), 0xa8.toByte(), // ldp x20, x21, [sp], #0x10
@@ -84,9 +85,9 @@ internal val UNIFIED_APP_HOOK = byteArrayOf(
     0xf3.toByte(), 0x7b.toByte(), 0xc2.toByte(), 0xa8.toByte(), // ldp x19, x30, [sp], #0x20
     0xc0.toByte(), 0x03, 0x5f, 0xd6.toByte()                  // ret
 )
-private const val OPEN_SHOP_OFFSET = 0x1fae15c
-private const val CHECK_UPDATE_OFFSET = 0x1faf2d8
-private const val NATIVE_POPUPS_MANAGER = "Lcom/mnp/popups/NativePopupsManager;"
+private const val OPEN_SHOP_OFFSET = 0x23fbfe0
+private const val CHECK_UPDATE_OFFSET = 0x23fd15c
+private const val NATIVE_POPUP = "Lcom/tripledot/NativePopup;"
 
 @Suppress("unused")
 val addCustomChipStorePatch = compositeFeaturePatch(
@@ -131,15 +132,18 @@ val addCustomChipStorePatch = compositeFeaturePatch(
     }
 
     bytecode {
-        val manager = mutableClassDefByOrNull(NATIVE_POPUPS_MANAGER)
-            ?: throw PatchException("NativePopupsManager class not found")
-        val showDialog = manager.methods.singleOrNull { method ->
-            method.name == "ShowDialog" &&
+        val nativePopup = mutableClassDefByOrNull(NATIVE_POPUP)
+            ?: throw PatchException("NativePopup class not found")
+        val showPopup = nativePopup.methods.singleOrNull { method ->
+            method.name == "ShowPopup" &&
                 method.parameterTypes == listOf("Ljava/lang/String;", "Ljava/lang/String;", "Ljava/lang/String;", "Ljava/lang/String;") &&
                 method.returnType == "V"
-        } ?: throw PatchException("NativePopupsManager.ShowDialog(String, String, String, String) method not found")
+        } ?: throw PatchException("NativePopup.ShowPopup(String, String, String, String) method not found")
+        if (showPopup.implementation == null) {
+            throw PatchException("NativePopup.ShowPopup(String, String, String, String) has no implementation")
+        }
 
-        showDialog.addInstructions(
+        showPopup.addInstructions(
             0,
             """
             invoke-static {}, Lapp/aidan/extension/blackjack/ChipBalanceDialog;->show()V
