@@ -13,7 +13,7 @@ private const val SELECTOR_SCAN_LIMIT = 4096
 private val EXPECTED_SELECTOR_PREFIX_BYTES = byteArrayOf(0x34, 0x01, 0x00, 0x3b)
 private val LOAD_CONST_FALSE_RET_R1 = byteArrayOf(0x96.toByte(), 0x01, 0x76.toByte(), 0x01)
 private val LOAD_CONST_FALSE_RET_R0 = byteArrayOf(0x96.toByte(), 0x00, 0x76.toByte(), 0x00)
-private val LOAD_CONST_NULL_RET_R0 = byteArrayOf(0x92.toByte(), 0x00, 0x76.toByte(), 0x00)
+private val LOAD_CONST_NULL_RET_R0 = byteArrayOf(0x94.toByte(), 0x00, 0x76.toByte(), 0x00)
 
 /**
  * Finds the memoized selector wrapper that returns [propertyName] and forces it to
@@ -114,7 +114,7 @@ private fun HermesBundleEditor.disableThanksBaseUrl() {
 @Suppress("unused")
 val removeAdsAndTrackingPatch = compositeFeaturePatch(
     name = "Remove Ads and Tracking",
-    description = "Removes ads (AppLovin MAX, Google Mobile Ads, Thanks network, Playtime, InBrain Surveys) and disables analytics and tracking SDKs (AppsFlyer, FullStory, Braze, Firebase Analytics, mParticle, Facebook SDK, AppCenter).",
+    description = "Removes ads (AppLovin MAX, Google Mobile Ads, Thanks network, Playtime, InBrain Surveys) and disables analytics and tracking SDKs (AppsFlyer, FullStory, Braze, Firebase Analytics, mParticle, Facebook SDK).",
     default = true
 ) {
     category("Ads")
@@ -179,7 +179,7 @@ val removeAdsAndTrackingPatch = compositeFeaturePatch(
             "show"
         )
         disableVoidMethods("Lcom/google/android/gms/ads/MobileAdsInitProvider;", "attachInfo")
-        disableVoidMethods("Lcom/google/android/gms/ads/MobileAds;", "initialize")
+        disableVoidMethods("Lcom/google/android/gms/ads/MobileAds;", "b")
         disableVoidMethods(
             "Lio/invertase/googlemobileads/ReactNativeGoogleMobileAdsModule;",
             "openAdInspector",
@@ -234,12 +234,6 @@ val removeAdsAndTrackingPatch = compositeFeaturePatch(
             "logLocation",
             "sendPushNotificationData"
         )
-        disableVoidMethods(
-            "Lcom/appsflyer/reactnative/PCAppsFlyerModule;",
-            "start",
-            "logEvent"
-        )
-
         // 7. FullStory (Session Recording & User Tracking)
         disableVoidMethods(
             "Lcom/fullstory/FS;",
@@ -309,21 +303,8 @@ val removeAdsAndTrackingPatch = compositeFeaturePatch(
         )
 
         // 10. Firebase Analytics & Performance
-        disableVoidMethods(
-            "Lcom/google/firebase/analytics/FirebaseAnalytics;",
-            "logEvent",
-            "setAnalyticsCollectionEnabled",
-            "setUserProperty",
-            "setDefaultEventParameters"
-        )
-        disableVoidMethods(
-            "Lio/invertase/firebase/analytics/ReactNativeFirebaseAnalyticsModule;",
-            "logEvent"
-        )
-        disableVoidMethods(
-            "Lcom/google/firebase/perf/FirebasePerformance;",
-            "setPerformanceCollectionEnabled"
-        )
+        disableVoidMethods("Lcom/google/firebase/analytics/FirebaseAnalytics;", "c", "e", "g", "j")
+        disableVoidMethods("LLl/d;", "g")
 
         // 11. Facebook SDK / App Events (Tracking)
         disableVoidMethods(
@@ -338,14 +319,7 @@ val removeAdsAndTrackingPatch = compositeFeaturePatch(
             "setPushNotificationsRegistrationId"
         )
 
-        // 12. AppCenter Analytics
-        disableVoidMethods("Lcom/microsoft/appcenter/analytics/Analytics;", "trackEvent")
-        disableVoidMethods(
-            "Lcom/microsoft/appcenter/reactnative/analytics/AppCenterReactNativeAnalyticsModule;",
-            "trackEvent"
-        )
-
-        // 13. Advertising ID (AAID Zeroing & Opt-out)
+        // 12. Advertising ID (AAID Zeroing & Opt-out)
         returnConstString(
             "Lcom/google/android/gms/ads/identifier/AdvertisingIdClient\$Info;",
             "getId",

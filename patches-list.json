@@ -386,7 +386,7 @@
       "signatures": [],
       "targets": [
         {
-          "version": "5.3.24",
+          "version": "5.3.28",
           "versionCodes": null,
           "isExperimental": false,
           "minSdk": 24,
@@ -412,9 +412,9 @@
         "Unlock Receipt Scanner"
       ],
       "supportedVersions": [
-        "5.3.24"
+        "5.3.28"
       ],
-      "latestSupportedVersion": "5.3.24"
+      "latestSupportedVersion": "5.3.28"
     },
     {
       "packageName": "com.sidelineswap.android",
@@ -944,7 +944,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -981,7 +981,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -1084,7 +1084,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -1306,7 +1306,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -1663,7 +1663,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -1867,7 +1867,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -2295,7 +2295,7 @@
     },
     {
       "name": "Remove Ads and Tracking",
-      "description": "Removes ads (AppLovin MAX, Google Mobile Ads, Thanks network, Playtime, InBrain Surveys) and disables analytics and tracking SDKs (AppsFlyer, FullStory, Braze, Firebase Analytics, mParticle, Facebook SDK, AppCenter).",
+      "description": "Removes ads (AppLovin MAX, Google Mobile Ads, Thanks network, Playtime, InBrain Surveys) and disables analytics and tracking SDKs (AppsFlyer, FullStory, Braze, Firebase Analytics, mParticle, Facebook SDK).",
       "default": true,
       "category": "Ads",
       "dependencies": [],
@@ -2309,7 +2309,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -2702,7 +2702,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -2793,7 +2793,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -2820,7 +2820,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -3766,7 +3766,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -3793,7 +3793,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -3926,7 +3926,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -4098,7 +4098,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -4125,7 +4125,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
@@ -4401,7 +4401,7 @@
           "signatures": null,
           "targets": [
             {
-              "version": "5.3.24",
+              "version": "5.3.28",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 24,
