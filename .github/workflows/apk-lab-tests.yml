@@ -68,6 +68,7 @@ jobs:
               - 'package.json'
               - 'bun.lock'
               - 'dependency-policy.json'
+              - '.releaserc'
               - '.prettierrc.json'
               - '.oxlintrc.json'
             ci:

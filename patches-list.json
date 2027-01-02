@@ -456,7 +456,7 @@
       ],
       "targets": [
         {
-          "version": "2.23.01",
+          "version": "2.24.01",
           "versionCodes": null,
           "isExperimental": false,
           "minSdk": 32,
@@ -472,9 +472,9 @@
         "Skip to Next Level"
       ],
       "supportedVersions": [
-        "2.23.01"
+        "2.24.01"
       ],
-      "latestSupportedVersion": "2.23.01"
+      "latestSupportedVersion": "2.24.01"
     },
     {
       "packageName": "vo.threes.free",
@@ -581,7 +581,7 @@
           ],
           "targets": [
             {
-              "version": "2.23.01",
+              "version": "2.24.01",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 32,
@@ -1896,7 +1896,7 @@
           ],
           "targets": [
             {
-              "version": "2.23.01",
+              "version": "2.24.01",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 32,
@@ -2473,7 +2473,7 @@
           ],
           "targets": [
             {
-              "version": "2.23.01",
+              "version": "2.24.01",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 32,
@@ -2675,7 +2675,7 @@
           ],
           "targets": [
             {
-              "version": "2.23.01",
+              "version": "2.24.01",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 32,
@@ -3391,7 +3391,7 @@
           ],
           "targets": [
             {
-              "version": "2.23.01",
+              "version": "2.24.01",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 32,
@@ -3899,7 +3899,7 @@
           ],
           "targets": [
             {
-              "version": "2.23.01",
+              "version": "2.24.01",
               "versionCodes": null,
               "isExperimental": false,
               "minSdk": 32,

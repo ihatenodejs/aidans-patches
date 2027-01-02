@@ -6,7 +6,7 @@
 | --------------------------- | ------------------------------------------------------------------ |
 | **Application Name**        | Blackjack                                                          |
 | **Package Name**            | `com.tripledot.blackjack`                                          |
-| **Supported Version**       | `2.23.01` (Morphe Compatibility: `2.23.01`, `minSdk` 32)           |
+| **Supported Version**       | `2.24.01` (Morphe Compatibility: `2.24.01`, `minSdk` 32)           |
 | **Analyzed Version Code**   | Null / Unconstrained in Constants                                  |
 | **Minimum SDK**             | `32` (Android 12L)                                                 |
 | **Distribution Format**     | APKM (`ApkFileType.APKM`)                                          |
@@ -23,9 +23,9 @@ Blackjack by Tripledot Studios is a mobile casino gaming application built with 
 ### 2.1 Unity IL2CPP Runtime
 
 - **Host Activity:** `com.unity3d.player.UnityPlayerActivity` manages the window surface, Android lifecycle, and input dispatching.
-- **Native Binary:** `lib/arm64-v8a/libil2cpp.so` contains all compiled Unity game classes, including `BlackjackApplication`, `PlayerProfile`, `PlayerData`, `LevelData`, `BlackjackAds`, and `AdManager`. It is built with IL2CPP metadata version 39 (Unity 6.3), which current Il2CppDumper releases do not parse; use a v39-capable extractor to resolve method names to RVAs when relocating offsets across updates. All patch offsets below are file offsets (`virtual address - 0x4000` in the `.text` segment).
+- **Native Binary:** `lib/arm64-v8a/libil2cpp.so` contains all compiled Unity game classes, including `BlackjackApplication`, `PlayerProfile`, `PlayerData`, `LevelData`, `BlackjackAds`, and `AdManager`. It is built with IL2CPP metadata version 39 (Unity 6.3), which upstream Il2CppDumper releases do not parse; use a metadata-v39-capable extractor (verified with `c01ns/Il2CppDumper` v112.0) to resolve method names to RVAs when relocating offsets across updates. All patch offsets below are file offsets (`virtual address - 0x4000` in the executable `.text`/`il2cpp` segments). Verified 2.24.01 hook file offsets: `BlackjackApplication.OpenShop` `0x23fbfe0`, `BlackjackApplication.CheckUpdateToVersion` `0x23fd15c`, `Tripledot.NativePopup.NativePopupFactory.Create` `0x45d500c`, and `Tripledot.NativePopup.AndroidNativePopup.ShowPopup` `0x45d4bdc`; the complete per-target offset tables are in [patches.md](patches.md).
 - **Unity-to-Java Messaging Bridge:**
-  - Game logic dispatches native Android dialogs via `com.mnp.popups.NativePopupsManager.ShowDialog`.
+  - Game logic dispatches native Android dialogs via `com.tripledot.NativePopup.ShowPopup`.
   - Android extensions communicate back into the Unity engine via `com.unity3d.player.UnityPlayer.UnitySendMessage(String gameObject, String methodName, String value)`.
 
 ### 2.2 Persistence & Storage
@@ -58,8 +58,8 @@ Tripledot Blackjack embeds six distinct analytics, attribution, and telemetry SD
 2. **Firebase Analytics:** Google event tracking (`FirebaseAnalytics.LogEvent` overloads).
 3. **Firebase Crashlytics:** Crash and exception reporting.
 4. **Adjust SDK:** Attribution, install referral, device telemetry, and session tracking (`Adjust.InitSdk` and tracking methods).
-5. **AppsFlyer SDK:** Mobile attribution and marketing analytics (`AppsFlyerManager.Init`).
-6. **Unity Analytics:** Engine-level telemetry and hardware metrics (`UnityEngine.Analytics.Initialize`).
+5. **AppsFlyer SDK:** Mobile attribution and marketing analytics (`Tripledot.Analytics.AppsFlyerAnalyticsSink.Initialize`).
+6. **Unity Analytics:** Engine-level telemetry and hardware metrics (`Unity.Services.Analytics.AnalyticsService.Initialize`).
 
 ---
 
@@ -74,9 +74,9 @@ Patches for Blackjack introduce two native Java extension dialogs packaged into 
                          |                      |
             onCreate hook|                      |Window.Callback touch proxy
                          v                      v
-              [ SkipLevelDialog ]      [ NativePopupsManager ]
+              [ SkipLevelDialog ]        [ NativePopup ]
               (Intercepts level HUD)            |
-                         |            ShowDialog|hook
+                         |            ShowPopup|hook
                          |                      v
                          |             [ ChipBalanceDialog ]
                          |             (Custom Store Dialog)
@@ -118,7 +118,7 @@ Patches for Blackjack introduce two native Java extension dialogs packaged into 
 
 ## 4. Patch Targets Summary
 
-1. **`Add Custom Chip Store` (`compositeFeaturePatch`):** Combines an internal ARM64 native hook in `libil2cpp.so` (redirecting `OpenShop` to `MNAndroidNative.showDialog` and repurposing `CheckUpdateToVersion` into a balance-setting and level-skip bridge) with a Dalvik hook intercepting `NativePopupsManager.ShowDialog` to present `ChipBalanceDialog`.
+1. **`Add Custom Chip Store` (`compositeFeaturePatch`):** Combines an internal ARM64 native hook in `libil2cpp.so` (redirecting `OpenShop` through `NativePopupFactory.Create` to `AndroidNativePopup.ShowPopup` and repurposing `CheckUpdateToVersion` into a balance-setting and level-skip bridge) with a Dalvik hook intercepting `NativePopup.ShowPopup` to present `ChipBalanceDialog`.
 2. **`Skip to Next Level` (`bytecodePatch`):** Hooks `UnityPlayerActivity.onCreate` to install the `SkipLevelDialog` touch proxy.
 3. **`Remove Ads` (`rawResourcePatch`):** Neutralizes ad flags, interstitial triggers, AdManager entry points, and level-up ad containers in `libil2cpp.so`.
 4. **`Remove Tracking and Analytics` (`rawResourcePatch`):** Injects ARM64 `ret` into entry points for Tripledot Analytics, Firebase Analytics, Crashlytics, Adjust, AppsFlyer, and Unity Analytics in `libil2cpp.so`.
