@@ -10,7 +10,7 @@ body:
 
         Before requesting support for a new app, please keep the following in mind:
 
-        - **Do not submit a duplicate request**: Search open and closed issues [here](https://github.com/ihatenodejs/aidans-patches/issues?q=label%3Aenhancement).
+        - **Do not submit a duplicate request**: Search open and closed issues [here](https://github.com/ihatenodejs/aidans-patches/issues?q=is%3Aissue).
         - **Check existing support**: Confirm the app is not already listed in the [README](https://github.com/ihatenodejs/aidans-patches#readme). If it is already supported and you want a new patch, use the **Patch request** template instead.
         - **Public availability**: The app must be publicly accessible on Google Play or a reputable source (e.g. APKMirror). Paid apps are not eligible.
   - type: input

@@ -100,6 +100,7 @@
         "prepareCmd": "./gradlew generatePatchesList \
           && jq '.version=\"${nextRelease.version}\"' patches-list.json > patches-list.json.tmp && mv patches-list.json.tmp patches-list.json \
           && bun scripts/generate-patches-readme.ts $GITHUB_REPOSITORY $GITHUB_REF_NAME patches-list.json README.md \
+          && bun scripts/sync-issue-templates.ts \
           && ./node_modules/.bin/prettier --write README.md"
       }
     ],
@@ -111,7 +112,8 @@
           "gradle.properties",
           "patches-bundle.json",
           "patches-list.json",
-          "README.md"
+          "README.md",
+          ".github/ISSUE_TEMPLATE/patch_request.yml"
         ],
         "message": "chore: Release v${nextRelease.version} [skip ci]\n\n${nextRelease.notes}"
       }
